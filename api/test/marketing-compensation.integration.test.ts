@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import ExcelJS from "exceljs";
 import type { Prisma } from "@prisma/client";
-import { verifyReloadConsumer } from "./reload-consumer-fixture.js";
+import { compensationReadiness } from "./marketing-compensation-fixture.js";
 import type * as CompensationEngine from "../src/services/marketing-compensation.js";
 import { decodePurchasePriceEvidence } from "../src/services/marketing-compensation-purchase-price.js";
 import type { MarketingCompensationReport } from "../src/services/marketing-compensation-types.js";
@@ -88,8 +88,9 @@ test("retail-rule compensation uses rule prefixes and exact movement prices with
   skip: !process.env.ANALYTICS_TEST_DATABASE_URL
 }, async () => {
   await withCompensationSources(async (tx, { getMarketingCompensationReport, getMarketingCompensationActivities }) => {
-      const certified = async () => ({ returnPriceIntervals: [{ from: "2026-09-01", to: "2026-10-01" }] });
-      const unverified = async () => ({ returnPriceIntervals: [] });
+      const september = [{ from: "2026-09-01", to: "2026-10-01" }];
+      const certified = async () => compensationReadiness(september, september);
+      const unverified = async () => compensationReadiness(september);
       const params = { from: new Date("2026-09-01"), to: new Date("2026-10-01"), calculationMode: "retail-rule" as const };
       const selected = { ...params, activityKey: "b", includeIncomplete: true };
       const read = () => getMarketingCompensationReport(selected, certified);
@@ -158,7 +159,21 @@ test("retail-rule compensation uses rule prefixes and exact movement prices with
       await tx.$executeRawUnsafe("update catalog_nomenklatura set shtrihkod=null");
       const noBarcode = await read();
       assert.equal(noBarcode.totals.compensation, 200);
-      assert.ok(noBarcode.activities[0].branches[0].rows[0].issues.some(i => i.code === "missing_barcode"));
+      assert.deepEqual(noBarcode.activities[0].branches[0].rows[0].issues, []);
+      assert.equal(noBarcode.activities[0].branches[0].rows[0].barcode, null);
+      await tx.$executeRawUnsafe("delete from catalog_nomenklatura");
+      const noCard = await getMarketingCompensationReport({ ...selected, includeIncomplete: false }, certified);
+      assert.deepEqual(noCard.activities[0].branches[0].rows.map(r => [r.itemKey, r.name, r.barcode, r.compensation, r.issues]),
+        [["i", "i", null, 200, []]]);
+      await tx.$executeRawUnsafe("drop table catalog_nomenklatura");
+      const noCatalog = await getMarketingCompensationReport({ ...selected, includeIncomplete: false }, certified);
+      assert.deepEqual(noCatalog.activities[0].branches[0].rows, noCard.activities[0].branches[0].rows);
+      assert.equal(noCatalog.totals.compensation, 200);
+      await tx.$executeRawUnsafe("delete from catalog_magaziny where ref_key='s1'");
+      const noBranchCard = await getMarketingCompensationReport({ ...selected, includeIncomplete: false }, certified);
+      assert.equal(noBranchCard.totals.compensation, 200);
+      assert.deepEqual(noBranchCard.activities[0].branches.map(b => [b.key, b.totals.compensation, b.issues]), [["s1", 200, []]]);
+      await tx.$executeRawUnsafe("insert into catalog_magaziny values ('s1','Один',false)");
       // A later price must become another row, not overwrite the first group.
       await tx.$executeRawUnsafe("insert into document_otchet_o_roznichnyh_prodazhah_tovary values ('r',null,'i',null,1,800,720)");
       assert.deepEqual((await read()).activities[0].branches[0].rows.map(r => r.compensation), [80, 200]);
@@ -197,22 +212,44 @@ test("retail-rule compensation uses rule prefixes and exact movement prices with
   });
 });
 
+test("compensation calculates only the first contiguous certified overlap despite later replicated movements", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
+    await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah values
+      ('covered','2026-09-10','s1',true,false),('gap','2026-09-11','s1',true,false)`);
+    await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
+      ('covered',null,'i',null,2,100,200),('gap',null,'i',null,9,100,900)`);
+    const retail = [{ from: "2026-09-10", to: "2026-09-11" }, { from: "2026-09-12", to: "2026-10-01" }];
+    // Return-price evidence across the whole month must not certify missing retail movements.
+    const readiness = async () => compensationReadiness(retail, [{ from: "2026-09-01", to: "2026-10-01" }], "reloading");
+    const report = await getMarketingCompensationReport({
+      from: new Date("2026-08-31"), to: new Date("2026-10-02"), activityKey: "b", calculationMode: "retail-rule"
+    }, readiness);
+    assert.deepEqual(report.coverage, {
+      status: "partial", requestedFrom: "2026-08-31", requestedToExclusive: "2026-10-02", from: "2026-09-10", toExclusive: "2026-09-11"
+    });
+    assert.deepEqual([report.from, report.to, report.totals.compensation], ["2026-09-10", "2026-09-11", 20]);
+    const branch = report.activities[0].branches[0];
+    assert.deepEqual(branch.rows.map(row => [row.from, row.to, row.compensation]), [["2026-09-10", "2026-09-11", 20]]);
+    assert.equal(branch.hasReturns, false);
+  });
+});
+
 test("purchase-title prices exact movements by store, dimensions and timestamp and fails closed without proof", {
   skip: !process.env.ANALYTICS_TEST_DATABASE_URL
 }, async () => {
   await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
     const returnPriceIntervals = [{ from: "2026-09-01", to: "2026-10-01" }];
-    let retailCoverage = returnPriceIntervals;
-    const retailSource = {
-      key: "retail", entity: "Document_ОтчетОРозничныхПродажах", kind: "dated" as const, floor: "2026-09-01", required: true,
-      tables: ["document_otchet_o_roznichnyh_prodazhah", "document_otchet_o_roznichnyh_prodazhah_tovary", "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary"]
-    };
+    const fullRetail = [{ from: "2026-09-01", to: "2026-10-01" }];
+    let retailCoverage = fullRetail;
     const priceSource = {
       key: "prices", entity: "Document_УстановкаЦенНоменклатуры", kind: "dated" as const, floor: "2026-08-01", required: true,
       tables: ["document_ustanovka_tsen_nomenklatury", "document_ustanovka_tsen_nomenklatury_tovary"]
     };
     const selected = { from: new Date("2026-09-01"), to: new Date("2026-10-01"), activityKey: "b", includeIncomplete: true };
-    const readRetail = () => getMarketingCompensationReport({ ...selected, calculationMode: "retail-rule" }, async () => ({ returnPriceIntervals }));
+    const readRetail = () => getMarketingCompensationReport({ ...selected, calculationMode: "retail-rule" },
+      async () => compensationReadiness(retailCoverage, returnPriceIntervals));
     const first = {
       priceTypeKey: "purchase-1", itemKey: "i", characteristicKey: null, packagingKey: null,
       documentKeys: ["first"], effectiveAt: "2026-08-30T13:00:00", price: "600", currency: "KZT",
@@ -222,10 +259,10 @@ test("purchase-title prices exact movements by store, dimensions and timestamp a
     const valid = { version: 2, scopes: [first, second] };
     let evidence: unknown = valid;
     let priceCoverage = [{ from: "2026-08-01", to: "2026-09-01" }, { from: "2026-09-01", to: "2026-10-01" }];
-    const read = (params: Omit<typeof selected, "activityKey"> & { activityKey?: string } = selected) => getMarketingCompensationReport(params, async () => ({
-      coverageSources: [{ source: priceSource, intervals: priceCoverage }, { source: retailSource, intervals: retailCoverage }],
-      returnPriceIntervals: []
-    }), decodePurchasePriceEvidence(JSON.stringify(evidence) ?? ""));
+    const read = (params: Omit<typeof selected, "activityKey"> & { activityKey?: string } = selected) => getMarketingCompensationReport(params, async () => {
+      const readiness = compensationReadiness(retailCoverage);
+      return { ...readiness, coverageSources: [...readiness.coverageSources, { source: priceSource, intervals: priceCoverage }] };
+    }, decodePurchasePriceEvidence(JSON.stringify(evidence) ?? ""));
     const zero = "00000000-0000-0000-0000-000000000000";
     const summarize = async () => {
       const report = await read();
@@ -317,14 +354,16 @@ test("purchase-title prices exact movements by store, dimensions and timestamp a
 
     await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-29 12:00' where ref_key='r'");
     retailCoverage = [{ from: "2026-09-01", to: "2026-09-30" }];
-    const uncoveredMovement = await summarize();
-    assert.deepEqual(uncoveredMovement.totals, { compensation: null, knownCompensation: 300, incompleteRows: 1 });
-    assert.equal(uncoveredMovement.hasSales && uncoveredMovement.hasReturns, true);
-    assert.ok(hasIssue(uncoveredMovement, "retail_movement_unverified"));
-    assert.ok(uncoveredMovement.rows.some(r => r.quantity === -1 && r.price === 500 && r.compensation === null
-      && hasIssue(r, "retail_movement_unverified") && !hasIssue(r, "return_price_unverified")));
-    assert.equal((await readRetail()).totals.compensation, 120);
-    retailCoverage = returnPriceIntervals;
+    const clipped = await read({ ...selected, from: new Date("2026-08-25"), to: new Date("2026-10-02") });
+    assert.deepEqual(clipped.coverage, {
+      status: "partial", requestedFrom: "2026-08-25", requestedToExclusive: "2026-10-02", from: "2026-09-01", toExclusive: "2026-09-30"
+    });
+    const coveredMovement = clipped.activities[0].branches[0];
+    assert.deepEqual(coveredMovement.totals, { compensation: 300, knownCompensation: 300, incompleteRows: 0 });
+    assert.deepEqual(coveredMovement.rows.map(r => [r.quantity, r.price, r.compensation]), [[2, 600, 300]]);
+    assert.equal(coveredMovement.hasReturns, false);
+    assert.equal((await readRetail()).totals.compensation, 200);
+    retailCoverage = fullRetail;
     await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-30 00:30' where ref_key='r'");
 
     for (const altered of [
@@ -436,18 +475,17 @@ test("purchase-title prices exact movements by store, dimensions and timestamp a
     assert.equal(netZero.hasSales, true);
     assert.equal(netZero.hasReturns, true);
 
-    // Both promotions receive the same two movements at the same price, but
-    // each keeps its own rate and stable verified-before-unverified row order.
+    // Both promotions receive the same certified movement and retain their own rate.
+    // The return at the excluded boundary must not contribute to either scope.
     await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-29 12:00' where ref_key='r'");
     retailCoverage = [{ from: "2026-09-01", to: "2026-09-30" }];
     const pooledPurchase = await read({ from: selected.from, to: selected.to, includeIncomplete: true });
     for (const [key, rate, known] of [["a", 26, 312], ["b", 10, 120]] as const) {
       const rows = pooledPurchase.activities.find(a => a.key === key)!.branches.find(b => b.key === "s1")!.rows;
-      assert.deepEqual(rows.map(r => [r.price, r.discountPct, r.quantity, r.compensation]),
-        [[600, rate, 2, known], [600, rate, -2, null]]);
+      assert.deepEqual(rows.map(r => [r.price, r.discountPct, r.quantity, r.compensation]), [[600, rate, 2, known]]);
     }
-    assert.deepEqual(pooledPurchase.totals, { compensation: null, knownCompensation: 432, incompleteRows: 2 });
-    retailCoverage = returnPriceIntervals;
+    assert.deepEqual(pooledPurchase.totals, { compensation: 432, knownCompensation: 432, incompleteRows: 0 });
+    retailCoverage = fullRetail;
     await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-30 00:30' where ref_key='r'");
 
     await tx.$executeRawUnsafe("drop table document_ustanovka_tsen_nomenklatury_tovary");
@@ -461,8 +499,8 @@ test("purchase-title prices exact movements by store, dimensions and timestamp a
     const unverifiedInactivity = await summarize();
     assert.deepEqual(unverifiedInactivity.rows, []);
     assert.equal(unverifiedInactivity.totals.compensation, null);
-    assert.ok(hasIssue(unverifiedInactivity, "retail_movement_unverified"));
-    retailCoverage = returnPriceIntervals;
+    assert.ok(hasIssue(unverifiedInactivity, "missing_quantity"));
+    retailCoverage = fullRetail;
     assert.deepEqual(noMovements.rows, []);
     assert.equal(noMovements.hasSales || noMovements.hasReturns, false);
     assert.equal((await read()).totals.compensation, 0);
@@ -495,9 +533,8 @@ test("one October promotion batches complete overlapping scopes without losing k
     const params = { from: new Date("2026-10-01"), to: new Date("2026-11-01"), activityKey: "outside",
       calculationMode: "retail-rule" as const, includeIncomplete: true };
     try {
-      const report = await getMarketingCompensationReport(params, async () => ({
-        returnPriceIntervals: [{ from: "2026-10-01", to: "2026-11-01" }]
-      }));
+      const october = [{ from: "2026-10-01", to: "2026-11-01" }];
+      const report = await getMarketingCompensationReport(params, async () => compensationReadiness(october, october));
       assert.ok(batches.length > 1 && batches.every(n => n <= 4096), `candidate batches: ${batches}`);
       const activity = report.activities[0], branch = activity.branches[0];
       // Existing October 1 sale of 'i': 1000 × 0.10; otherwise a net-zero movement and an unknown overlap.
@@ -512,7 +549,7 @@ test("one October promotion batches complete overlapping scopes without losing k
       assert.ok(overlap[0].issues.some(i => i.code === "conflicting_percentage"));
       let reads = 0;
       await assert.rejects(getMarketingCompensationReport(params, async () => ({
-        binding: String(++reads), returnPriceIntervals: []
+        ...compensationReadiness(october, october), binding: String(++reads)
       })), {statusCode: 503});
     } finally {
       restore();
@@ -541,7 +578,8 @@ test("consecutive promotions share bounded valuation queries without sharing fin
     await tx.$executeRawUnsafe(`insert into catalog_nomenklatura values ('zz-late','Поздний товар',null,'002',false)`);
     await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values ('r',null,'zz-late',null,4,200,null)`);
     const params = { from: new Date("2026-09-01"), to: new Date("2026-10-01"), calculationMode: "retail-rule" as const };
-    const certified = async () => ({ returnPriceIntervals: [{ from: "2026-09-01", to: "2026-10-01" }] });
+    const september = [{ from: "2026-09-01", to: "2026-10-01" }];
+    const certified = async () => compensationReadiness(september, september);
     const { batches, restore } = observeValuationBatches(prisma);
     try {
       const report = await getMarketingCompensationReport({ ...params, includeIncomplete: true }, certified);
@@ -571,6 +609,3 @@ test("consecutive promotions share bounded valuation queries without sharing fin
   });
 });
 
-test("reload readiness refuses uncached compensation JSON and workbook before computation", { skip: !process.env.ANALYTICS_TEST_DATABASE_URL }, async () => {
-  await verifyReloadConsumer("/compensations", "all", "uncached");
-});

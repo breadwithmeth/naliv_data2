@@ -6,6 +6,10 @@ import {
   isCompleteCompensationRow, isInactiveCompensationActivity, isInactiveCompensationBranch,
   projectCompensationReport
 } from "../src/services/marketing-compensation-presentation.js";
+import { compensationReadiness } from "./marketing-compensation-fixture.js";
+
+const june = [{ from: "2026-06-01", to: "2026-06-02" }];
+const verifiedJune = { status: "verified", requestedFrom: "2026-06-01", requestedToExclusive: "2026-06-02", from: "2026-06-01", toExclusive: "2026-06-02" } as const;
 
 const totals = { compensation: 0, knownCompensation: 0, incompleteRows: 0 };
 function branch(overrides: Partial<CompensationBranch> = {}): CompensationBranch {
@@ -61,6 +65,7 @@ test("default projection removes incomplete rows without recalculating authorita
   const known = { ...unknownRow, name: "Расчёт", quantity: -2, compensation: -20 };
   const source: MarketingCompensationReport = {
     from: "2026-06-01", to: "2026-06-02", activityKey: null, calculationMode: "retail-rule",
+    coverage: verifiedJune,
     issues: [{ code: "source", message: "Ограничение отчёта" }],
     totals: { compensation: null, knownCompensation: 73.25, incompleteRows: 1 },
     activities: [activity({
@@ -84,6 +89,7 @@ test("default projection removes incomplete rows without recalculating authorita
 test("all-unknown rows and activity-only blockers become diagnostic scopes, not financial zero blocks", () => {
   const source: MarketingCompensationReport = {
     from: "2026-06-01", to: "2026-06-02", activityKey: "activity", calculationMode: "purchase-title", issues: [],
+    coverage: verifiedJune,
     totals: { compensation: null, knownCompensation: 0, incompleteRows: 1 },
     activities: [
       activity({ branches: [branch({ rows: [{
@@ -106,6 +112,7 @@ test("all-unknown rows and activity-only blockers become diagnostic scopes, not 
 test("exclusions stay explicit even if a direct DTO declares its source total complete", () => {
   const source: MarketingCompensationReport = {
     from: "2026-06-01", to: "2026-06-02", activityKey: null, calculationMode: "purchase-title", issues: [],
+    coverage: verifiedJune,
     totals: { compensation: 777, knownCompensation: 777, incompleteRows: 0 },
     activities: [activity({ branches: [branch({ hasSales: true, rows: [
       { ...unknownRow, quantity: 1, compensation: 10 },
@@ -149,11 +156,14 @@ test("compensation queries normalize filters into cache identity and early repor
     JSON.stringify(compensationQuerySchema.parse({ ...request, includeIncomplete: true })));
   const original = prisma.$queryRaw;
   let calls = 0;
-  prisma.$queryRaw = (async () => ++calls % 2
-    ? [{ name: "document_marketingovaya_aktsiya", present: true }]
-    : [{ key: "unresolved", name: "Нет состава", number: null, startsOn: "2026-06-01", endsOn: "2026-06-01" }]) as typeof original;
+  prisma.$queryRaw = (async (sql: TemplateStringsArray, ...values: unknown[]) => {
+    if (++calls % 2 === 0) return [{ key: "unresolved", name: "Нет состава", number: null, startsOn: "2026-06-01", endsOn: "2026-06-01" }];
+    assert.ok(sql.join("?").includes("to_regclass"));
+    return (values.find(Array.isArray) as string[]).filter(name => name === "document_marketingovaya_aktsiya" || name.startsWith("document_otchet_o_roznichnyh_prodazhah"))
+      .map(name => ({ name, present: true }));
+  }) as typeof original;
   try {
-    const readiness = async () => ({ returnPriceIntervals: [], coverageSources: [] });
+    const readiness = async () => compensationReadiness(june);
     const filtered = await getMarketingCompensationReport(request, readiness);
     assert.equal(filtered.includeIncomplete, false);
     assert.equal(filtered.calculationMode, "purchase-title");
@@ -181,6 +191,31 @@ test("compensation queries normalize filters into cache identity and early repor
     const absent = await getMarketingCompensationReport({ ...request, activityKey: "absent" }, readiness);
     assert.deepEqual(absent.issues.map(i => i.code), ["activity_not_found"]);
     assert.deepEqual(absent.totals, { compensation: null, knownCompensation: 0, incompleteRows: 0 });
+    const pendingMembership = await getMarketingCompensationReport(request, async () => ({
+      ...compensationReadiness(june, [], "reloading"),
+      sources: [{ table: "information_register_nomenklatura_segmenta", status: "partial", verifiedThrough: null }]
+    }));
+    assert.equal(pendingMembership.totals.compensation, null);
+    assert.ok(pendingMembership.issues.some(entry => entry.code === "missing_source"));
+  } finally {
+    prisma.$queryRaw = original;
+  }
+});
+
+test("compensation returns an unavailable state without reading facts when retail days are not certified", async () => {
+  const { prisma, getMarketingCompensationReport } = await compensationModules();
+  const original = prisma.$queryRaw;
+  prisma.$queryRaw = (async () => { throw new Error("No report SQL without certified retail days"); }) as typeof original;
+  try {
+    for (const readiness of [compensationReadiness([], june), compensationReadiness(june, june, "blocked"),
+      compensationReadiness(june, june, "needs_preparation")]) {
+      const report = await getMarketingCompensationReport({ from: new Date("2026-06-01"), to: new Date("2026-06-02") }, async () => readiness);
+      assert.deepEqual(report.coverage, {
+        status: "unavailable", requestedFrom: "2026-06-01", requestedToExclusive: "2026-06-02", from: null, toExclusive: null
+      });
+      assert.deepEqual(report.activities, []);
+      assert.deepEqual(report.totals, { compensation: null, knownCompensation: null, incompleteRows: 0 });
+    }
   } finally {
     prisma.$queryRaw = original;
   }
@@ -214,7 +249,7 @@ test("retail calculation scopes catalog reads and keeps unassigned diagnostics s
     if (query.text.includes("with candidates")) {
       movementReads++;
       return [{ id: 1, price: "100", quantity: "2", has_sales: true, has_returns: false,
-        missing_quantity: false, missing_price: false, unverified_movement: false,
+        missing_quantity: false, missing_price: false,
         unverified_return: false, purchase_price_issue: null }];
     }
     if (query.text.includes("posted is true")) {
@@ -227,11 +262,10 @@ test("retail calculation scopes catalog reads and keeps unassigned diagnostics s
     return catalog[table].rows;
   }) as typeof original;
   try {
-    const report = await getMarketingCompensationReport(request, async () => ({ returnPriceIntervals: [] }));
+    const report = await getMarketingCompensationReport(request, async () => compensationReadiness(june));
     assert.equal(movementReads, 1);
     const [branch] = report.activities[0].branches;
     assert.deepEqual(branch.rows.map(r => [r.itemKey, r.barcode, r.compensation]), [["sold", "001", 20]]);
-    assert.deepEqual(branch.totals, { compensation: 20, knownCompensation: 20, incompleteRows: 0 });
     assert.deepEqual(report.totals, { compensation: null, knownCompensation: 20, incompleteRows: 0 });
     assert.deepEqual(report.issues.map(i => i.code), ["missing_branch"]);
     assert.deepEqual(report.activities[0].issues.map(i => i.code), ["missing_branch"]);

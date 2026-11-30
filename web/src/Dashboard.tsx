@@ -2990,6 +2990,11 @@ function MarketingReportBody({ report, view }: { report: MarketingReport; view: 
   const [expandedStores, setExpandedStores] = useState<Record<string, boolean>>({});
 
   const summary = report.summary;
+  const { status: coverageStatus, from, toExclusive, requestedFrom, requestedToExclusive } = report.reloadCoverage;
+  const inclusivePeriod = (start: string, end: string) => {
+    const lastDay = new Date(Date.parse(end) - 86_400_000).toISOString().slice(0, 10);
+    return `${formatDate(`${start}T00:00:00`)} — ${formatDate(`${lastDay}T00:00:00`)}`;
+  };
 
   const sortedPromotions = useMemo(() => {
     const filtered =
@@ -3066,7 +3071,10 @@ function MarketingReportBody({ report, view }: { report: MarketingReport; view: 
 
   return (
     <>
-      <ReloadCoverageNotice coverage={report.reloadCoverage} />
+      <p className={`metric-note${coverageStatus === "partial" ? " warning" : ""}`} role="note">
+        Данные за {inclusivePeriod(from, toExclusive)}, включительно.
+        {coverageStatus === "partial" ? ` Выбран период ${inclusivePeriod(requestedFrom, requestedToExclusive)}. Остальные даты не вошли в расчёт.` : ""}
+      </p>
       {view === "summary" ? <>
       <section className="metric-grid report-metric-grid six-metrics" aria-label="Метрики маркетинга">
         <MetricCard

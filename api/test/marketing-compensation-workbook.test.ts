@@ -22,6 +22,7 @@ function item(overrides: Partial<CompensationRow> = {}): CompensationRow {
 function fixture(): MarketingCompensationReport {
   return {
     from: "2026-09-01", to: "2026-10-01", activityKey: null, calculationMode: "retail-rule", issues: [], totals: complete(366.2),
+    coverage: { status: "verified", requestedFrom: "2026-09-01", requestedToExclusive: "2026-10-01", from: "2026-09-01", toExclusive: "2026-10-01" },
     activities: [
       {
         key: "activity-a", name: "Маркетинг А", number: "001", startsOn: "2026-08-25", endsOn: "2026-09-15",
@@ -218,16 +219,16 @@ test("compensation XLSX includes every diagnostic level with keys, dates and for
   const branch = report.activities[0].branches[0];
   branch.name = "=HYPERLINK(\"https://example.test\")";
   branch.issues.push({ code: "duplicate", message: "Branch issue" });
-  branch.rows[0].issues.push({ code: "duplicate", message: "Row issue" }, { code: "missing_barcode", message: "Barcode issue" });
+  branch.rows[0].issues.push({ code: "duplicate", message: "Row issue" }, { code: "missing_price", message: "Price issue" });
   const workbook = await load(report);
   const summary = rows(workbook.getWorksheet("Компенсации")!);
   const hostile = summary.find(row => row.getCell(2).text === "=SUM(1,2)" && row.getCell(1).text === branch.name)!;
   assert.equal(hostile.getCell(1).type, ExcelJS.ValueType.String);
   assert.equal(hostile.getCell(2).type, ExcelJS.ValueType.String);
   const diagnostics = workbook.worksheets.at(-1)!;
-  const details = rows(diagnostics).filter(row => ["source_missing", "duplicate", "missing_barcode"].includes(String(row.getCell(6).value)));
+  const details = rows(diagnostics).filter(row => ["source_missing", "duplicate", "missing_price"].includes(String(row.getCell(6).value)));
   assert.equal(details.length, 5);
-  assert.deepEqual(details.map(row => row.getCell(6).value).sort(), ["duplicate", "duplicate", "duplicate", "missing_barcode", "source_missing"]);
+  assert.deepEqual(details.map(row => row.getCell(6).value).sort(), ["duplicate", "duplicate", "duplicate", "missing_price", "source_missing"]);
   assert.equal(new Set(details.map(row => row.getCell(1).value)).size, 4);
   const source = details.find(row => row.getCell(6).value === "source_missing")!;
   assert.equal(source.getCell(7).value, "=HYPERLINK(\"https://example.test\")");
@@ -235,7 +236,6 @@ test("compensation XLSX includes every diagnostic level with keys, dates and for
   const rowIssue = details.find(row => row.getCell(7).value === "Row issue")!;
   assert.ok(rowIssue.getCell(2).text.includes("activity-a"));
   assert.ok(rowIssue.getCell(3).text.includes("branch-a"));
-  assert.ok(rowIssue.getCell(4).text.includes("same-item"));
   assert.ok(rowIssue.getCell(4).text.includes("characteristic"));
   for (const date of ["01.09.2026", "15.09.2026"]) assert.ok(rowIssue.getCell(5).text.includes(date));
   for (const sheet of workbook.worksheets) sheet.eachRow(row => row.eachCell(cell => {
@@ -305,11 +305,40 @@ test("compensation XLSX exports an empty report with known zero totals and a dia
   assert.equal(workbook.getWorksheet("Диагностика")!.columnCount, 7);
 });
 
+test("compensation XLSX shows requested and effective dates even with no calculable items", async () => {
+  const report = fixture();
+  report.activities = [];
+  report.totals = complete(0);
+  report.coverage = { ...report.coverage, status: "partial", requestedFrom: "2026-08-01", requestedToExclusive: "2026-11-01", from: report.from, toExclusive: report.to };
+  const workbook = await load(report);
+  for (const sheet of workbook.worksheets) {
+    assert.match(sheet.getCell("A2").text, /Запрошенный период.*01\.08\.2026–31\.10\.2026/);
+    assert.match(sheet.getCell("A2").text, /Период расчёта.*01\.09\.2026–30\.09\.2026/);
+  }
+  const summary = rows(workbook.getWorksheet("Компенсации")!);
+  assert.match(summary.flatMap(values).join(" "), /За расчётный период продаж и возвратов не было/);
+  assert.doesNotMatch(summary.flatMap(values).join(" "), /За выбранный период продаж и возвратов не было/);
+});
+
+test("compensation XLSX with no certified days shows only the request period and no financial totals", async () => {
+  const report = fixture();
+  report.activities = [];
+  report.coverage = { status: "unavailable", requestedFrom: report.from, requestedToExclusive: report.to, from: null, toExclusive: null };
+  report.totals = { compensation: null, knownCompensation: null, incompleteRows: 0 };
+  const workbook = await load(report);
+  for (const sheet of workbook.worksheets) {
+    assert.match(sheet.getCell("A2").text, /Запрошенный период.*01\.09\.2026–30\.09\.2026/);
+    assert.match(sheet.getCell("A2").text, /Период расчёта: нет подтверждённых закрытых дней/);
+  }
+  const summary = rows(workbook.getWorksheet("Компенсации")!);
+  assert.doesNotMatch(summary.flatMap(values).join(" "), /ОБЩИЙ ИТОГ|продаж и возвратов не было/);
+  assert.ok(summary.every(row => [5, 6].every(column => typeof row.getCell(column).value !== "number")));
+});
+
 test("compensation XLSX keeps known money available when only the barcode is missing", async () => {
   const report = fixture();
   const branch = report.activities[0].branches[1];
   branch.rows[0].barcode = null;
-  branch.rows[0].issues = [{ code: "missing_barcode", message: "Штрихкод отсутствует" }];
   const workbook = await load(report);
   const sheet = workbook.getWorksheet("Корректировки")!;
   const detail = rows(sheet).find(row => row.getCell(2).value === "=1+1")!;

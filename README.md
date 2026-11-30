@@ -648,13 +648,14 @@ add `reloadReadiness` outside their longer report caches:
 between the manifest's required recovery jobs and verified ledger rows; missing,
 mismatched or unreadable metadata is `blocked`, never ready. `verifiedThrough` is
 the first uncertified day from the source floor. Until the five recovered sources
-are ready, inventory, nomenclature, all turnover endpoints, compensation
-activities/JSON/XLSX, presentation XLSX, store-stock, store-performance,
-lost-sales and purchasing return HTTP 503 with `Cache-Control: no-store` and
+are ready, inventory, nomenclature, all turnover endpoints, the compensation
+activity list, presentation XLSX, store-stock, store-performance, lost-sales
+and purchasing return HTTP 503 with `Cache-Control: no-store` and
 `{"error":"…","code":"ANALYTICS_RELOAD_INCOMPLETE"}`. Sales and year comparison
-are certified per completed day against receipts, income and marketing against
-retail reports; a window that also contains the current open day keeps its query
-and adds root `reloadCoverage` with `status:"partial",reason:"open_period"`. Year
+are certified per completed day against receipts, income against retail reports.
+Marketing overview uses the first continuous verified retail interval in the
+requested period and displays its actual bounds; no overlap yields HTTP 503.
+Other partially covered open periods add `reloadCoverage` with `status:"partial",reason:"open_period"`. Year
 comparison certifies the current and previous periods independently in JSON and
 XLSX; an uncovered period keeps its n/a values with `unavailable` certification.
 Settings, losses, acquiring, cash articles, supplier terms and money position
@@ -669,7 +670,11 @@ the activity-list request nor the calculation. Select the inclusive period and
 click **«Загрузить отчёт»** to calculate all activities. To filter by an activity,
 first click **«Загрузить список акций»**, select it, then load the report.
 Once ready, **«Открыть отчёт»** opens the loaded result without a new request.
-**«Скачать Excel»** uses the same filters without opening the preview.
+**«Скачать Excel»** uses the same filters and calculated period without opening the preview.
+If the requested period is only partly certified, the report uses the first
+continuous overlap with verified closed retail days, shows both periods, and
+does not count unverified days as zero sales. If there is no such overlap,
+the preview shows that data is unavailable, without a monetary total.
 The authenticated admin/marketing endpoints are:
 
 - `GET /api/marketing/compensations/activities?from=2026-09-01&to=2026-10-01`
@@ -679,7 +684,7 @@ The authenticated admin/marketing endpoints are:
 API periods are half-open, midnight calendar dates, at most 366 days; omit
 `activityKey` for all activities. Activity and rule end calendar days are
 included. Quantities are posted, non-deleted retail-report sales minus return
-lines within the intersection of the requested, activity and rule periods.
+lines within the intersection of the calculated, activity and rule periods.
 Identical membership/rules do not duplicate quantity within an activity;
 separate activities remain independent. Items and characteristics come from the
 current `information_register_nomenklatura_segmenta` snapshot. Returns use
@@ -742,13 +747,11 @@ Only compensation amounts are totaled across products. Net quantities remain
 on item rows; kilograms, litres and pieces are not combined into a branch,
 activity or general quantity total.
 
-Missing source tables, segment/rule/branch, price, percentage or quantity prevent
-an apparently complete financial total. The known subtotal is labeled separately;
-no reports for a branch/interval are not treated as measured zero. Missing
-master barcode produces a diagnostic but does not itself invalidate money.
-The currently published 1C metadata exposes no authoritative item-card barcode
-source; receipt barcodes are deliberately not substituted. An additional 1C
-publication/source is needed to populate those barcodes.
+Missing source tables, segment/rule/branch identity, price, percentage or quantity
+prevent an apparently complete financial total. The known subtotal is labeled
+separately; no reports for a branch/interval are not treated as measured zero.
+A missing barcode or product label does not invalidate a calculable movement
+with a known item key. Receipt barcodes are not substituted for item-card barcodes.
 
 На сайте сначала показаны фактический период, итог и компактный список акций.
 Магазины, товары и расчёт каждой ценовой строки раскрываются по запросу.

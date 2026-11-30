@@ -20,7 +20,6 @@ process.once('message', async (job: HeavyReport) => {
   body.pipe(process.stdout, {end: false});
   const headers = (values: Record<string, string>) => { send({headers: values}); };
   try {
-    await assertReloadReady({kind: 'all'});
     if (job.kind === 'compensation-preview' || job.kind === 'compensation-xlsx') {
       const report = await getMarketingCompensationReport(compensationQuerySchema.parse(job.query));
       if (job.kind === 'compensation-xlsx') {
@@ -32,6 +31,7 @@ process.once('message', async (job: HeavyReport) => {
         await writeReportJson(report, body);
       }
     } else {
+      await assertReloadReady({kind: 'all'});
       await deliverTurnover(job.kind, job.query, body, headers);
     }
     if (!body.writableEnded) body.end();

@@ -307,6 +307,7 @@ test("compensation workbook oracle comes from same-parameter JSON including barc
   const totals = { compensation: null, knownCompensation: -3, incompleteRows: 1 };
   const report = {
     from: "2026-06-01", to: "2026-06-02", activityKey: "activity", calculationMode: "retail-rule", includeIncomplete: true, totals, issues: [],
+    coverage: { status: "verified", requestedFrom: "2026-06-01", requestedToExclusive: "2026-06-02", from: "2026-06-01", toExclusive: "2026-06-02" },
     activities: [{
       key: "activity", name: "Реальная акция", number: "001", startsOn: "2026-06-01", endsOn: "2026-06-02",
       from: "2026-06-01", to: "2026-06-02", totals, issues: [],

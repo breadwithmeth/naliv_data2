@@ -564,7 +564,7 @@ export type MarketingStore = {
 
 export type MarketingReport = {
   period: SalesPeriod;
-  reloadCoverage: ReloadCoverage;
+  reloadCoverage: ReloadCoverage & { from: string; toExclusive: string };
   summary: {
     totalRevenue: number;
     totalReports: number;

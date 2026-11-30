@@ -46,6 +46,7 @@ function inactiveActivity(): CompensationActivity {
 function report(activities: CompensationActivity[] = [activity("sales", "Акция с продажами"), inactiveActivity()]): MarketingCompensationReport {
   return {
     from: "2026-11-01", to: "2026-11-04", activityKey: null, calculationMode: "purchase-title", activities,
+    coverage: { status: "verified", requestedFrom: "2026-11-01", requestedToExclusive: "2026-11-04", from: "2026-11-01", toExclusive: "2026-11-04" },
     // Server totals deliberately differ from fixture rows: presentation must not aggregate money.
     totals: totals(987.65), issues: []
   };
@@ -168,8 +169,9 @@ test("activity stores and product calculation are closed initially and technical
     branches: [branch({ rows: [row(), row({ price: 125, unitCompensation: 25, compensation: 250 })] })]
   })]);
   const html = render(data);
-  assert.match(html, /aria-expanded="false"[^>]*>Магазины<\/button>/);
-  assert.doesNotMatch(html, /<table|Товар с разными ценами|characteristic-1|0012345678901|private-document-17/);
+  assert.match(html, /<table[^>]*aria-label="Акции"/);
+  assert.match(html, /aria-expanded="false"[^>]*>.*Компактная акция.*<\/button>/);
+  assert.doesNotMatch(html, /Товар с разными ценами|characteristic-1|0012345678901|private-document-17/);
   assert.match(html, /01\.11\.2026 — 03\.11\.2026/);
   assert.doesNotMatch(html, /04\.11\.2026/);
 });
@@ -212,7 +214,7 @@ test("default results exclude all-unusable scopes and distinguish filtered empti
   data.activityKey = "unknown";
   data.totals = totals(null, 0, 1);
   const html = render(data);
-  assert.doesNotMatch(html, /<h3[^>]*>Неизвестная акция|За выбранный период продаж и возвратов не было|Итого компенсация<\/dt><dd>Не рассчитано/);
+  assert.doesNotMatch(html, /<span>Неизвестная акция<\/span>|За выбранный период продаж и возвратов не было|Итого компенсация<\/dt><dd>Не рассчитано/);
   assert.match(html, /Нет строк с полным расчётом/);
   assert.match(html, /Исключено строк без полного расчёта: 1/);
   assert.match(html, /Включить строки без полного расчёта/);
@@ -220,7 +222,7 @@ test("default results exclude all-unusable scopes and distinguish filtered empti
   assert.match(overall(html), /0,00\s*₸/);
   data.includeIncomplete = true;
   const restored = render(data);
-  assert.match(restored, /<h3[^>]*>Неизвестная акция/);
+  assert.match(restored, /<span>Неизвестная акция<\/span>/);
   assert.match(overall(restored), /Итого компенсация<\/dt><dd>Не рассчитано/);
 });
 
@@ -373,7 +375,7 @@ test("activity-only blockers remain diagnosable without default financial scope 
   })]);
   data.totals = totals(null);
   const html = render(data);
-  assert.doesNotMatch(html, /<h3[^>]*>Область без филиала/);
+  assert.doesNotMatch(html, /<span>Область без филиала<\/span>/);
   assert.match(html, /Нет строк с полным расчётом|блоков без расчёта: 1/);
   assert.match(html, /Не определён филиал активности/);
   assert.doesNotMatch(overall(html), /Итого компенсация|Не рассчитано/);

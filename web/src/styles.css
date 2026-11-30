@@ -3432,18 +3432,24 @@ select:focus {
   background: #dbe8ff;
 }
 
-.compensation-heading,
-.compensation-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+.compensation-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #dce4ef;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.compensation-configuration {
+  display: grid;
+  gap: 10px;
   min-width: 0;
 }
 
-.compensation-heading > div,
-.compensation-toolbar > * {
+.compensation-heading,
+.compensation-toolbar {
   min-width: 0;
 }
 
@@ -3453,9 +3459,7 @@ select:focus {
   font-weight: 650;
 }
 
-.compensation-note,
-.compensation-scroll-hint,
-.compensation-row-note {
+.compensation-note {
   margin: 0;
   color: #667085;
   font-size: 13px;
@@ -3520,23 +3524,38 @@ select:focus {
   background: #f2f4f7;
 }
 
-.compensation-toolbar {
+.compensation-toolbar,
+.compensation-preview-controls {
+  display: flex;
+  flex-wrap: wrap;
   align-items: end;
-  justify-content: flex-start;
-  padding: 16px 0;
-  border-top: 1px solid #e0e6ee;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.compensation-toolbar {
+  padding-bottom: 12px;
   border-bottom: 1px solid #e0e6ee;
+}
+
+.compensation-preview-controls {
+  gap: 8px 20px;
+}
+
+.compensation-preview-controls > .compensation-field {
+  max-width: 24rem;
 }
 
 .compensation-field {
   display: grid;
+  min-width: 0;
   flex: 1 1 300px;
   gap: 6px;
   max-width: 580px;
   font-weight: 500;
 }
 
-.compensation-field select {
+.compensation-field :is(select, input) {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -3546,6 +3565,10 @@ select:focus {
   color: #1d2939;
   background: #ffffff;
   font-size: 14px;
+}
+
+.compensation-field input[type="search"] {
+  padding-inline: 12px;
 }
 
 .compensation-toolbar > .compensation-note {
@@ -3561,6 +3584,25 @@ select:focus {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
+}
+
+.compensation-coverage {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.compensation-coverage strong {
+  color: #344054;
+  font-weight: 600;
+}
+
+.compensation-dialog-header {
+  align-items: flex-start;
+}
+
+.compensation-dialog-header .compensation-incomplete {
+  color: #7a430d;
 }
 
 .compensation-method,
@@ -3614,7 +3656,8 @@ select:focus {
 
 .compensation-results {
   display: grid;
-  gap: 20px;
+  align-content: start;
+  gap: 14px;
   min-width: 0;
   flex: 1;
   min-height: 0;
@@ -3629,17 +3672,13 @@ select:focus {
 }
 
 .compensation-summary h3,
-.compensation-activity h3,
-.compensation-activity h4,
-.compensation-activity h5,
 .compensation-empty h3 {
   margin: 0;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.compensation-summary h3,
-.compensation-activity h3 {
+.compensation-summary h3 {
   font-size: 18px;
 }
 
@@ -3647,10 +3686,16 @@ select:focus {
   margin-top: 6px;
 }
 
+.compensation-summary {
+  min-width: 0;
+  padding: 0 0 12px;
+  border-bottom: 1px solid #e0e6ee;
+}
+
 .compensation-total-block {
   display: grid;
-  gap: 10px;
-  margin-top: 14px;
+  gap: 6px;
+  margin-top: 10px;
 }
 
 .compensation-totals,
@@ -3693,66 +3738,46 @@ select:focus {
   line-height: 1.6;
 }
 
-.compensation-activity-heading {
-  display: grid;
-  gap: 14px;
-  min-width: 0;
+.compensation-dialog [hidden] {
+  display: none;
 }
 
-.compensation-branch,
-.compensation-activity-total {
-  min-width: 0;
-  margin-top: 24px;
-  padding-top: 20px;
-  border-top: 1px solid #e0e6ee;
+.compensation-period-column {
+  font-variant-numeric: tabular-nums;
 }
 
-.compensation-branch h4,
-.compensation-activity-total h4 {
-  font-size: 16px;
-}
-
-.compensation-branch > .compensation-issues,
-.compensation-branch > .compensation-note {
-  margin-top: 12px;
-}
-
-.compensation-scroll-hint {
-  margin: 12px 0 8px;
-}
-
-.compensation-table-scroll {
-  container-type: inline-size;
-  max-width: 100%;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  border: 1px solid #e0e6ee;
-  border-radius: 6px;
-}
-
-.compensation-table-scroll:focus-visible {
-  outline: 3px solid #2864d8;
-  outline-offset: 3px;
+.compensation-row-meta {
+  display: none;
+  margin: -3px 0 5px;
+  padding-left: 22px;
+  color: #475467;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
 }
 
 .compensation-table {
   width: 100%;
-  min-width: 640px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 13px;
 }
 
-.compensation-table caption {
-  padding: 10px 12px;
-  color: #475467;
-  background: #f8fafc;
-  text-align: left;
+.compensation-activities {
+  border: 1px solid #e0e6ee;
 }
+
+.compensation-activities > thead .compensation-period-column { width: 24%; }
+.compensation-activities > thead .num { width: 27%; }
+.compensation-activities > thead .compensation-stores-column { width: 14%; }
+.compensation-stores > thead .num { width: 38%; }
+.compensation-products > thead .num { width: 25%; }
 
 .compensation-table th,
 .compensation-table td {
-  padding: 12px;
+  padding: 8px 12px;
   border-top: 1px solid #e4e9f0;
+  overflow-wrap: anywhere;
   text-align: left;
   vertical-align: top;
 }
@@ -3763,7 +3788,7 @@ select:focus {
   font-weight: 600;
 }
 
-.compensation-table tbody tr:hover {
+.compensation-table tbody tr:not(.compensation-detail):hover {
   background: #f8fafc;
 }
 
@@ -3772,58 +3797,71 @@ select:focus {
   font-variant-numeric: tabular-nums;
 }
 
-.compensation-table td.num {
-  white-space: nowrap;
-}
-
-.compensation-barcode {
-  min-width: 140px;
-  font-variant-numeric: tabular-nums;
-}
-
 .compensation-table .compensation-item {
-  min-width: 260px;
-  width: 28%;
+  padding-block: 0;
   font-weight: 500;
-  overflow-wrap: anywhere;
 }
 
-.compensation-row-note {
+.compensation-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #194185;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+
+.compensation-disclosure svg {
+  flex: none;
+}
+
+.compensation-disclosure span {
+  min-width: 0;
+}
+
+.compensation-disclosure:hover span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.compensation-static-name {
   display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  font-weight: 400;
-  white-space: normal;
-}
-
-.compensation-item .compensation-issues {
-  margin-top: 10px;
-}
-
-.compensation-missing {
-  color: #667085;
+  padding: 8px 0 8px 22px;
 }
 
 .compensation-line-total {
   font-weight: 600;
 }
 
-.compensation-branch-total {
-  margin-top: 16px;
+.compensation-detail > td {
+  background: #f8fafc;
 }
 
-.compensation-branch-total h5 {
-  color: #475467;
-  font-size: 14px;
+.compensation-detail-content {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding-left: 16px;
+}
+
+.compensation-detail-content > .compensation-table {
+  background: #ffffff;
 }
 
 .compensation-empty,
 .compensation-error {
   display: grid;
   justify-items: start;
-  gap: 12px;
+  gap: 6px;
   min-width: 0;
-  padding: 20px;
+  padding: 12px;
   border: 1px solid #e0e6ee;
   border-radius: 6px;
   background: #ffffff;
@@ -3893,27 +3931,51 @@ select:focus {
   background: #fff8f7;
 }
 
-@media (max-width: 700px) {
-  .compensation-heading {
-    align-items: flex-start;
+@media (max-width: 640px) {
+  .compensation-form {
+    padding: 12px;
   }
 
-  .compensation-heading > div,
-  .compensation-heading > .compensation-button,
-  .compensation-field,
-  .compensation-toolbar > .compensation-note {
+  .compensation-configuration > .compensation-toolbar > .compensation-field {
     flex-basis: 100%;
     max-width: 100%;
   }
 
-  .compensation-heading > .compensation-button {
-    width: 100%;
+  .compensation-activities {
+    table-layout: auto;
   }
 
-  .compensation-totals,
+  .compensation-activities :is(.compensation-period-column, .compensation-stores-column) {
+    display: none;
+  }
+
+  .compensation-activities > thead .num {
+    width: 43%;
+  }
+
+  .compensation-products > thead .num {
+    width: 28%;
+  }
+
+  .compensation-table :is(th, td) {
+    padding-inline: 6px;
+  }
+
+  .compensation-row-meta {
+    display: block;
+  }
+
+  .compensation-detail-content {
+    padding-left: 0;
+  }
+
   .compensation-periods {
+    gap: 8px 16px;
+  }
+
+  .compensation-totals {
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
   }
 
   .compensation-totals > div {
@@ -3964,22 +4026,9 @@ select:focus {
 }
 
 .turnover-workspace details > summary:focus-visible,
-.compensation-workspace .compensation-button:focus-visible,
-.compensation-workspace .compensation-field select:focus-visible,
-.compensation-workspace input:focus-visible,
-.compensation-workspace details > summary:focus-visible {
+:is(.compensation-workspace, .compensation-dialog) :is(.compensation-button, .compensation-disclosure, input, select, details > summary):focus-visible {
   outline: 3px solid #2864d8;
   outline-offset: 3px;
-}
-
-.compensation-workspace .compensation-activity {
-  min-width: 0;
-  padding: 16px 0;
-  border-top: 1px solid #e0e6ee;
-}
-
-.compensation-activity-row > div:first-child {
-  flex: 1 1 260px;
 }
 
 .compensation-scope-total {
@@ -4030,39 +4079,6 @@ select:focus {
   padding-left: 0;
 }
 
-.compensation-table-compact .compensation-item {
-  min-width: 220px;
-  width: auto;
-}
-
-.compensation-calculation > td {
-  white-space: normal;
-  background: #f8fafc;
-}
-
-.compensation-calculation-content {
-  position: sticky;
-  left: 12px;
-  max-width: calc(100cqi - 24px);
-}
-
-.compensation-calculation .compensation-method,
-.compensation-calculation .compensation-issues {
-  margin-top: 12px;
-}
-
-@media (max-width: 700px) {
-  .compensation-workspace .compensation-activity-row > .compensation-scope-total,
-  .compensation-workspace .compensation-branch > .compensation-heading > .compensation-scope-total {
-    flex: 1 1 180px;
-  }
-
-  .compensation-workspace .compensation-activity-row > .compensation-button,
-  .compensation-workspace .compensation-branch > .compensation-heading > .compensation-button {
-    flex: 0 1 auto;
-    width: auto;
-  }
-}
 
 @media (max-width: 640px) {
   .turnover-form > .turnover-download-actions {

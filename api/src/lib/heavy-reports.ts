@@ -66,7 +66,7 @@ async function streamWorker(worker: URL, res: Response, report: HeavyReport, che
 }
 
 /** Per API instance: one live report process and one cancellable waiting request. No report body is cached. */
-export function createHeavyReportSender(worker: URL, guard: () => Promise<void>, checkMemory?: (reserve: number) => void) {
+export function createHeavyReportSender(worker: URL, guard: (report: HeavyReport) => Promise<void>, checkMemory?: (reserve: number) => void) {
   let busy = false;
   let wake: (() => void) | undefined;
   return async (res: Response, report: HeavyReport) => {
@@ -87,7 +87,7 @@ export function createHeavyReportSender(worker: URL, guard: () => Promise<void>,
     try {
       if (res.destroyed) return;
       checkMemory?.(100_000_000);
-      await guard();
+      await guard(report);
       if (!res.destroyed) {
         checkMemory?.(100_000_000);
         await streamWorker(worker, res, report, checkMemory);
@@ -102,4 +102,6 @@ export function createHeavyReportSender(worker: URL, guard: () => Promise<void>,
 
 const worker = new URL(import.meta.url.endsWith('.ts') ? './heavy-report-worker.ts' : './heavy-report-worker.js', import.meta.url);
 const deployed = process.env.NODE_ENV === 'production' || (process.platform === 'linux' && worker.pathname.endsWith('.js'));
-export const sendHeavyReport = createHeavyReportSender(worker, () => assertReloadReady({kind: 'all'}), deployed ? checkReportMemory : undefined);
+export const sendHeavyReport = createHeavyReportSender(worker, async (report) => {
+  if (report.kind !== 'compensation-preview' && report.kind !== 'compensation-xlsx') await assertReloadReady({kind: 'all'});
+}, deployed ? checkReportMemory : undefined);

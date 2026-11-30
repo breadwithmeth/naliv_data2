@@ -1,3 +1,5 @@
+import type { RetailReportCoverage } from "./retail-report-coverage.js";
+
 export type CompensationIssue = { code: string; message: string };
 export type CompensationCalculationMode = "purchase-title" | "retail-rule";
 export type CompensationTotals = {
@@ -38,8 +40,10 @@ export type CompensationExcludedDiagnostic = {
 };
 export type MarketingCompensationReport = {
   from: string; to: string; activityKey: string | null;
+  coverage: RetailReportCoverage;
   calculationMode: CompensationCalculationMode;
-  activities: CompensationActivity[]; totals: CompensationTotals;
+  activities: CompensationActivity[];
+  totals: Omit<CompensationTotals, "knownCompensation"> & { knownCompensation: number | null };
   issues: CompensationIssue[];
   includeIncomplete?: boolean;
   excludedIncompleteRows?: number;

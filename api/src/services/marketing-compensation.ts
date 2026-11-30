@@ -6,7 +6,8 @@ import type { CompensationActivity, CompensationActivityOption, CompensationBran
 import { getReloadReadiness, readReloadReadiness, type ReloadReadinessState } from "./reload-readiness.js";
 import { projectCompensationReport } from "./marketing-compensation-presentation.js";
 import { parseCompensationTitlePercentage } from "./marketing-compensation-percentage.js";
-import { loadPurchasePriceEvidence, purchasePriceCte, PURCHASE_PRICE_SOURCES, verifiedCompensationCoverage, type PurchasePriceEvidenceSnapshot } from "./marketing-compensation-purchase-price.js";
+import { loadPurchasePriceEvidence, purchasePriceCte, PURCHASE_PRICE_SOURCES, type PurchasePriceEvidenceSnapshot } from "./marketing-compensation-purchase-price.js";
+import { getCertifiedRetailCoverage, RETAIL_REPORT_TABLES } from "./retail-report-coverage.js";
 
 const ZERO = "00000000-0000-0000-0000-000000000000";
 const DAY = 86_400_000;
@@ -19,9 +20,7 @@ const names = {
   membership: "information_register_nomenklatura_segmenta",
   stores: "catalog_magaziny",
   items: "catalog_nomenklatura",
-  reports: "document_otchet_o_roznichnyh_prodazhah",
-  sales: "document_otchet_o_roznichnyh_prodazhah_tovary",
-  returns: "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary"
+  ...RETAIL_REPORT_TABLES
 } as const;
 function table(name: string) {
   return Prisma.raw(`"${config.PGSCHEMA.replaceAll('"', '""')}"."${name}"`);
@@ -37,7 +36,7 @@ export const compensationQuerySchema = compensationPeriodSchema.and(z.object({
 }));
 type Period = { from: Date; to: Date };
 type Params = Period & Omit<MarketingCompensationRequest, "from" | "to">;
-type Readiness = Pick<ReloadReadinessState, "returnPriceIntervals"> & Partial<Pick<ReloadReadinessState, "coverageSources" | "binding">>;
+type Readiness = Pick<ReloadReadinessState, "returnPriceIntervals" | "coverageSources" | "status"> & Partial<Pick<ReloadReadinessState, "binding" | "sources">>;
 type Json = Record<string, unknown>;
 const ref = (v: unknown): string | null => typeof v === "string" && v && v !== ZERO ? v : null;
 const text = (v: unknown): string | null => typeof v === "string" && v.trim() ? v.trim() : null;
@@ -122,9 +121,9 @@ type RateWindow = Window & { discountPct: string | null; conflict: boolean };
 type Schedule = RateWindow & { branchKeys: (string | null)[] };
 type Candidate = RateWindow & {
   id: number; branchKey: string | null; itemKey: string; characteristicKey: string | null;
-  branch: CompensationBranch; hasStore: boolean;
+  branch: CompensationBranch;
 };
-type DiagnosticWindow = Window & { activityKey: string; segmentKey: string };
+type DiagnosticWindow = Window & { activityKey: string; segmentKey: string; branchKeys: (string | null)[] };
 // Only SQL fragments owned by this module are identifiers; every scope value is bound.
 function loadRows(name: string, columns: Prisma.Sql, predicate: Prisma.Sql) {
   return prisma.$queryRaw<Json[]>`select ${columns} from ${table(name)} where ${predicate}`;
@@ -238,15 +237,15 @@ async function queueCandidates(
       const store = storeByKey.get(branchKey);
       let branch = branches.get(branchKey);
       if (!branch) {
-        branch = { key: branchKey, name: text(store?.description) ?? "Не определён филиал", rows: [],
+        branch = { key: branchKey, name: text(store?.description) ?? (branchKey === null ? "Не определён филиал" : "Филиал без названия"), rows: [],
           hasSales: false, hasReturns: false, totals: totals([]), issues: [] };
-        if (!store) branch.issues.push(issue("missing_branch", "Филиал отсутствует в справочнике магазинов."));
+        if (branchKey === null) branch.issues.push(issue("missing_branch", "Не определён филиал активности."));
         branches.set(branchKey, branch);
         activity.branches.push(branch);
       }
       for (const { from, to, discountPct, conflict } of rateWindows(windows)) {
         batch.push({ id: batch.length, branchKey, itemKey: member.item, characteristicKey: member.characteristic || null,
-          from, to, discountPct, conflict, branch, hasStore: !!store });
+          from, to, discountPct, conflict, branch });
         if (batch.length === CANDIDATE_BATCH_SIZE) await flush();
       }
     }
@@ -254,27 +253,29 @@ async function queueCandidates(
 }
 
 /** One period-wide orphan check on compact rule windows, independent of batch boundaries, quantity and assigned store. */
+// An explicitly assigned branch is valid by movement identity even if its display card is absent.
 async function unassignedActivities(windows: DiagnosticWindow[], period: Window) {
   if (!windows.length) return new Set<string>();
   const rows = await prisma.$queryRaw<Array<{ key: string }>>`
     with orphan_reports as materialized (
-      select r.ref_key, r.date from ${table(names.reports)} r where r.posted is true and r.deletion_mark is not true
+      select r.ref_key, r.date, r.magazin_key as branch from ${table(names.reports)} r where r.posted is true and r.deletion_mark is not true
         and r.date >= ${period.from}::timestamp and r.date < ${period.to}::timestamp
         and not exists (select 1 from ${table(names.stores)} s where s.ref_key = r.magazin_key and s.deletion_mark is not true)
     ), orphan_movements as (
-      select r.date, l.nomenklatura_key as item, coalesce(nullif(l.harakteristika_key, ${ZERO}), '') as characteristic
+      select r.branch, r.date, l.nomenklatura_key as item, coalesce(nullif(l.harakteristika_key, ${ZERO}), '') as characteristic
       from orphan_reports r join ${table(names.sales)} l on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
       union all
-      select r.date, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${ZERO}), '')
+      select r.branch, r.date, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${ZERO}), '')
       from orphan_reports r join ${table(names.returns)} l on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
     ), windows as (
       select distinct * from jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
-        as w("activityKey" text, "segmentKey" text, "from" timestamp, "to" timestamp)
+        as w("activityKey" text, "segmentKey" text, "from" timestamp, "to" timestamp, "branchKeys" text[])
     )
     select distinct w."activityKey" as key from windows w join ${table(names.membership)} m on m.segment_key = w."segmentKey"
       join orphan_movements o on o.item = m.nomenklatura_key and o.characteristic = coalesce(nullif(m.harakteristika_key, ${ZERO}), '')
       and o.date >= w."from" and o.date < w."to" where m.nomenklatura_key not in ('', ${ZERO})
-      and exists (select 1 from orphan_reports)
+    group by w."activityKey", o.branch, o.date, o.item, o.characteristic
+    having bool_or(o.branch = any(w."branchKeys")) is not true
   `;
   return new Set(rows.map(r => r.key));
 }
@@ -305,12 +306,12 @@ function hasReport(days: string[] | undefined, window: Window) {
 type CalculatedSource = {
   id: number; quantity: string | null; missing_quantity: boolean;
   price: string | null; has_sales: boolean; has_returns: boolean;
-  unverified_movement: boolean; unverified_return: boolean; missing_price: boolean;
+  unverified_return: boolean; missing_price: boolean;
   purchase_price_issue: keyof typeof purchasePriceMessages | null;
 };
 type BatchContext = {
-  purchaseTitle: boolean; salesReady: boolean; available: Set<string>; readiness: Readiness;
-  retailCoverage: Window[] | null; daysByBranch: Map<string, string[]>; purchaseEvidence?: PurchasePriceEvidenceSnapshot;
+  purchaseTitle: boolean; available: Set<string>; readiness: Readiness;
+  daysByBranch: Map<string, string[]>; purchaseEvidence?: PurchasePriceEvidenceSnapshot;
 };
 
 /** Segments come from the materialized 1C membership register, not guessed XML conditions. */
@@ -322,12 +323,21 @@ export async function getMarketingCompensationReport(
   const params = compensationQuerySchema.parse(input);
   const purchaseTitle = params.calculationMode === "purchase-title";
   const readiness = await reloadReader();
-  const available = await availableSources(purchaseTitle);
+  const certified = getCertifiedRetailCoverage(readiness, params);
+  const available = certified.status === "unavailable" ? new Set<string>() : await availableSources(purchaseTitle);
+  const coverage = Object.values(RETAIL_REPORT_TABLES).every(name => available.has(name)) ? certified
+    : { ...certified, status: "unavailable" as const, from: null, toExclusive: null };
   const report: MarketingCompensationReport = {
-    from: iso(params.from), to: iso(params.to), activityKey: params.activityKey ?? null, includeIncomplete: params.includeIncomplete,
+    from: coverage.from ?? coverage.requestedFrom, to: coverage.toExclusive ?? coverage.requestedToExclusive,
+    coverage, activityKey: params.activityKey ?? null, includeIncomplete: params.includeIncomplete,
     calculationMode: params.calculationMode,
-    activities: [], totals: totals([]), issues: []
+    activities: [], totals: { compensation: null, knownCompensation: null, incompleteRows: 0 }, issues: []
   };
+  if (coverage.status === "unavailable") {
+    report.issues.push(issue("retail_coverage_unavailable", "В запрошенном периоде нет подтверждённых закрытых дней розничных продаж и возвратов."));
+    return projectCompensationReport(report);
+  }
+  const effective = { from: new Date(coverage.from), to: new Date(coverage.toExclusive) };
   const finish = async () => {
     if (readiness.binding !== undefined) {
       // Bypass the short-lived metadata cache: a reload during the last batch must invalidate the result.
@@ -336,13 +346,15 @@ export async function getMarketingCompensationReport(
     }
     return projectCompensationReport(report);
   };
-  for (const name of Object.values(names)) if (!available.has(name)) {
-    report.issues.push(issue("missing_source", `Не загружен источник 1С: ${name}. Выполните обновление данных.`));
+  const required = [names.activities, names.rules, names.activityStores, names.discounts, names.segments, names.membership, names.stores];
+  const missing = required.filter(name => !available.has(name) || readiness.sources?.some(source =>
+    source.table === name && source.status !== "verified" && source.status !== "empty"));
+  for (const name of missing) {
+    report.issues.push(issue("missing_source", `Источник 1С не загружен или не подтверждён: ${name}.`));
   }
-  const options = await activityOptions(params, available, params.activityKey);
-  if (params.activityKey && !options.length) report.issues.push(issue("activity_not_found", "Активность не найдена в выбранном периоде."));
-  const required = [names.activities, names.rules, names.activityStores, names.discounts, names.segments, names.membership, names.stores, names.items];
-  if (required.some(n => !available.has(n))) {
+  const options = await activityOptions(effective, available, params.activityKey);
+  if (params.activityKey && !options.length) report.issues.push(issue("activity_not_found", "Активность не найдена в расчётном периоде."));
+  if (missing.length) {
     report.activities = options.map(a => ({ ...a, from: report.from, to: report.to, branches: [], totals: totals([], true), issues: [issue("missing_source", "Расчёт недоступен: состав активности или сегмента не загружен.")] }));
     report.totals = totals([], true);
     return finish();
@@ -351,9 +363,6 @@ export async function getMarketingCompensationReport(
     report.totals = totals([], report.issues.length > 0);
     return finish();
   }
-  const retailSources = [names.reports, names.sales, names.returns];
-  const salesReady = retailSources.every(n => available.has(n));
-  const retailCoverage = purchaseTitle ? verifiedCompensationCoverage(readiness.coverageSources, "retail", retailSources) : null;
   const orphanWindows: DiagnosticWindow[] = [];
   // Keep activity resolution separate, but share the expensive history scan across small scopes.
   // Pending candidates retain their output branch, not the activity's composition or membership pages.
@@ -361,9 +370,9 @@ export async function getMarketingCompensationReport(
   let batchContext: BatchContext | undefined;
   const flush = async () => {
     batchContext ??= {
-      salesReady, readiness, purchaseTitle, retailCoverage, available,
-      daysByBranch: salesReady ? await reportDays(report) : new Map(),
-      purchaseEvidence: purchaseTitle && salesReady ? purchaseEvidence ?? await loadPurchasePriceEvidence() : undefined
+      readiness, purchaseTitle, available,
+      daysByBranch: await reportDays(report),
+      purchaseEvidence: purchaseTitle ? purchaseEvidence ?? await loadPurchasePriceEvidence() : undefined
     };
     await appendBatch(batch, batchContext);
     batch.length = 0;
@@ -373,8 +382,8 @@ export async function getMarketingCompensationReport(
     const allStoreKeys = [...storeByKey.keys()].filter((k): k is string => k !== null);
     const start = boundary(option.startsOn);
     const end = boundary(option.endsOn, true);
-    const from = Math.max(params.from.getTime(), start ?? params.from.getTime());
-    const to = Math.min(params.to.getTime(), end ?? params.to.getTime());
+    const from = Math.max(effective.from.getTime(), start ?? effective.from.getTime());
+    const to = Math.min(effective.to.getTime(), end ?? effective.to.getTime());
     const activity: CompensationActivity = { ...option, from: iso(new Date(from)), to: iso(new Date(to)), branches: [], totals: totals([]), issues: [] };
     report.activities.push(activity);
     if (start === null || end === null) activity.issues.push(issue("missing_activity_dates", "Не определён период действия активности."));
@@ -408,7 +417,7 @@ export async function getMarketingCompensationReport(
       const existing = schedules.get(segmentKey);
       if (existing) existing.push(schedule);
       else schedules.set(segmentKey, [schedule]);
-      if (salesReady) orphanWindows.push({ activityKey: option.key, segmentKey, from: fromDay, to: toDay });
+      orphanWindows.push({ activityKey: option.key, segmentKey, from: fromDay, to: toDay, branchKeys });
     }
     await queueCandidates(schedules, activity, storeByKey, batch, flush);
     activity.issues = [...new Map(activity.issues.map(i => [i.code + i.message, i])).values()];
@@ -434,7 +443,7 @@ export async function getMarketingCompensationReport(
   return finish();
 }
 
-function valueBatch(candidates: Candidate[], { purchaseTitle, available, readiness, retailCoverage, purchaseEvidence }: BatchContext) {
+function valueBatch(candidates: Candidate[], { purchaseTitle, available, readiness, purchaseEvidence }: BatchContext) {
   const itemKeys = new Set<string>(), branchKeys = new Set<string>();
   let from = candidates[0].from, to = candidates[0].to;
   for (const c of candidates) {
@@ -479,12 +488,7 @@ function valueBatch(candidates: Candidate[], { purchaseTitle, available, readine
             null::text as purchase_price_issue
           from matched
         )`;
-  const verifyMovement = retailCoverage ? Prisma.sql`,
-        not exists (
-          select 1 from jsonb_to_recordset(${JSON.stringify(retailCoverage)}::jsonb) as i("from" date, "to" date)
-          where m.date::date >= i."from" and m.date::date < i."to"
-        ) as unverified_movement`
-      : Prisma.sql`, false as unverified_movement,
+  const verifyReturn = Prisma.sql`,
         m.kind = 'return' and not exists (
           select 1 from jsonb_to_recordset(${JSON.stringify(readiness.returnPriceIntervals)}::jsonb) as i("from" text, "to" text)
           where m.date >= i."from"::timestamp and m.date < i."to"::timestamp
@@ -494,11 +498,10 @@ function valueBatch(candidates: Candidate[], { purchaseTitle, available, readine
   const matched = purchaseTitle ? Prisma.sql`
         select m.magazin_key, m.date, m.nomenklatura_key, m.characteristic, sum(quantity) as quantity,
           bool_or(quantity is null) as missing_quantity, ${hasSales} as has_sales, ${hasReturns} as has_returns
-          ${verifyMovement}
         from movements m where ${nonzero} and exists (select 1 from candidates c where ${inScope})
         group by m.magazin_key, m.date, m.nomenklatura_key, m.characteristic
       ` : Prisma.sql`
-        select c.id, m.* ${verifyMovement}
+        select c.id, m.* ${verifyReturn}
         from candidates c join movements m on ${inScope} where ${nonzero}
       `;
   const attributed = purchaseTitle ? Prisma.sql`priced m join candidates c on ${inScope}` : Prisma.sql`priced`;
@@ -514,40 +517,34 @@ function valueBatch(candidates: Candidate[], { purchaseTitle, available, readine
         ${purchaseTitle ? Prisma.sql`bool_or(has_sales)` : hasSales} as has_sales,
         ${purchaseTitle ? Prisma.sql`bool_or(has_returns)` : hasReturns} as has_returns,
         bool_or(unverified_return) as unverified_return, bool_or(missing_price) as missing_price,
-        unverified_movement, purchase_price_issue
-      from ${attributed} group by id, known_price, unverified_movement, purchase_price_issue
+        purchase_price_issue
+      from ${attributed} group by id, known_price, purchase_price_issue
   `;
 }
 
 async function appendBatch(candidates: Candidate[], context: BatchContext) {
-  const { daysByBranch, purchaseTitle, retailCoverage } = context;
-  const calculated = context.salesReady ? await valueBatch(candidates, context) : [];
+  const { daysByBranch, purchaseTitle, available } = context;
+  const calculated = await valueBatch(candidates, context);
   // Group arrival order can change with the query plan. Break ties for rows
   // with the same candidate and price without building an index for empty windows.
-  calculated.sort((a, b) => a.id - b.id || Number(a.unverified_movement) - Number(b.unverified_movement)
-    || (a.purchase_price_issue ?? "").localeCompare(b.purchase_price_issue ?? ""));
+  calculated.sort((a, b) => a.id - b.id || (a.purchase_price_issue ?? "").localeCompare(b.purchase_price_issue ?? ""));
   const movedItems = new Set<string | null>();
   for (const source of calculated) movedItems.add(candidates[source.id].itemKey);
-  const itemByKey = indexRows(await loadByKeys(names.items, Prisma.sql`ref_key, description, naimenovanie_polnoe,
-    to_jsonb(catalog_nomenklatura)->>'shtrihkod' as shtrihkod, to_jsonb(catalog_nomenklatura)->>'barcode' as barcode`, Prisma.sql`ref_key`, movedItems));
+  const itemByKey = available.has(names.items) ? indexRows(await loadByKeys(names.items, Prisma.sql`ref_key, description, naimenovanie_polnoe,
+    to_jsonb(catalog_nomenklatura)->>'shtrihkod' as shtrihkod, to_jsonb(catalog_nomenklatura)->>'barcode' as barcode`, Prisma.sql`ref_key`, movedItems)) : undefined;
   let sourceIndex = 0;
   for (const c of candidates) {
-    const { branch, hasStore } = c;
+    const { branch } = c;
     if (!hasReport(c.branchKey === null ? undefined : daysByBranch.get(c.branchKey), c)) {
       addIssue(branch.issues, "missing_quantity", `Нет отчётов продаж филиала за интервал [${c.from}, ${c.to}); отсутствие движений не подтверждено.`);
-    }
-    if (retailCoverage && !retailCoverage.some(interval => interval.from <= c.from && c.to <= interval.to)) {
-      addIssue(branch.issues, "retail_movement_unverified", `Полнота движений продаж и возвратов филиала за интервал [${c.from}, ${c.to}) не подтверждена.`);
     }
     while (calculated[sourceIndex]?.id === c.id) {
       const source = calculated[sourceIndex++];
       branch.hasSales ||= source.has_sales;
       branch.hasReturns ||= source.has_returns;
-      const item = itemByKey.get(c.itemKey);
+      const item = itemByKey?.get(c.itemKey);
       const issues: CompensationIssue[] = [];
       const barcode = text(item?.shtrihkod) ?? text(item?.barcode);
-      if (!barcode) issues.push(issue("missing_barcode", "Нет штрихкода карточки номенклатуры в опубликованных данных 1С."));
-      if (!item) issues.push(issue("missing_item", "Номенклатура отсутствует в справочнике."));
       const rate = decimal(c.discountPct);
       if (purchaseTitle) {
         const code = c.conflict ? "conflicting_percentage" : rate === null ? "missing_percentage" : null;
@@ -558,11 +555,10 @@ async function appendBatch(candidates: Candidate[], context: BatchContext) {
       if (source.missing_price) issues.push(issue("missing_price", "Нет корректной цены до скидки в строке продажи/возврата 1С."));
       if (source.unverified_return) issues.push(issue("return_price_unverified", "Цена возврата за этот день ещё не подтверждена сверкой источника и назначения."));
       if (source.purchase_price_issue) issues.push(issue(source.purchase_price_issue, purchasePriceMessages[source.purchase_price_issue]));
-      if (source.unverified_movement) issues.push(issue("retail_movement_unverified", "Движение продажи или возврата за этот день не подтверждено сверкой источника и назначения."));
-      const quantity = !hasStore || source.missing_quantity ? null : decimal(source.quantity);
+      const quantity = source.missing_quantity ? null : decimal(source.quantity);
       if (quantity === null) issues.push(issue("missing_quantity", "Количество движения не определено."));
       const unit = price !== null && rate !== null ? price.mul(rate).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) : null;
-      const compensation = unit !== null && quantity !== null && item && hasStore && !source.unverified_movement ? money(quantity.mul(unit)) : null;
+      const compensation = unit !== null && quantity !== null ? money(quantity.mul(unit)) : null;
       branch.rows.push({ itemKey: c.itemKey, characteristicKey: c.characteristicKey,
         name: text(item?.naimenovanie_polnoe) ?? text(item?.description) ?? c.itemKey, barcode,
         price: price?.toNumber() ?? null, discountPct: rate?.toNumber() ?? null,

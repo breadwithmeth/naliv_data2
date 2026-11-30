@@ -74,8 +74,11 @@ async function setDates(page: Page, to: string) {
 
 function emptyReport(route: Route): MarketingCompensationReport {
   const params = query(route);
+  const from = params.get("from")!;
+  const to = params.get("to")!;
   return {
-    from: params.get("from")!, to: params.get("to")!, activityKey: params.get("activityKey"),
+    from, to, activityKey: params.get("activityKey"),
+    coverage: { status: "verified", requestedFrom: from, requestedToExclusive: to, from, toExclusive: to },
     calculationMode: params.get("calculationMode") === "retail-rule" ? "retail-rule" : "purchase-title",
     includeIncomplete: params.get("includeIncomplete") === "true",
     activities: [], totals: { compensation: 0, knownCompensation: 0, incompleteRows: 0 }, issues: []
@@ -145,6 +148,7 @@ test("compensation opens and edits without GETs; report and promo list load and 
 
   await loadList(page).click();
   const firstList = await at(3);
+  assert.equal(await selector(page).evaluate(el => document.activeElement === el), true);
   assert.equal(new URL(firstList.request().url()).pathname, listPath);
   assert.deepEqual(Object.fromEntries(query(firstList)), { from: "2026-11-01", to: "2026-11-04" });
   await firstList.fulfill({ status: 503, json: { error: "Test list failure" } });
@@ -241,4 +245,113 @@ test("late compensation work cannot reappear after date A → B → A, filter ch
   assert.equal((await calls()).at(-1)?.aborted, true);
   assert.equal(await loadReport(page).isEnabled(), true);
   assert.equal(await openReport(page).count(), 0);
+});
+
+test("partial coverage keeps search and drill-down local and pins Excel to the dates shown in the report", async t => {
+  const { page, at, calls } = await session(t);
+  await setDates(page, "2026-11-06");
+  await page.getByRole("switch").check();
+  await page.getByRole("checkbox", { name: /Включить строки без полного расчёта/ }).check();
+  await loadReport(page).click();
+  const route = await at(0);
+  const data = emptyReport(route);
+  data.from = "2026-11-02";
+  data.to = "2026-11-05";
+  data.coverage = { ...data.coverage, status: "partial", from: data.from, toExclusive: data.to };
+  data.totals = { compensation: null, knownCompensation: 987.65, incompleteRows: 1 };
+  const full = {
+    ...activity, name: "Акция Напитки", endsOn: "2026-11-06", from: data.from, to: data.to, issues: [],
+    totals: { compensation: 120, knownCompensation: 120, incompleteRows: 0 },
+    branches: [{
+      key: "shop-a", name: "Магазин Север", hasSales: true, hasReturns: false, issues: [],
+      totals: { compensation: 120, knownCompensation: 120, incompleteRows: 0 },
+      rows: [{
+        itemKey: "item-a", characteristicKey: null, name: "Товар без штрихкода", barcode: null,
+        price: 100, quantity: 6, discountPct: 20, unitCompensation: 20, compensation: 120,
+        from: data.from, to: data.to, issues: []
+      }]
+    }]
+  };
+  data.activities = [full, {
+    ...full, key: "activity-b", name: "Акция Снеки",
+    totals: { compensation: null, knownCompensation: 73.25, incompleteRows: 1 }
+  }];
+  await route.fulfill({ json: data });
+  const requested = /Запрошено: 01\.11\.2026 — 06\.11\.2026/;
+  const certified = /В расчёте: 02\.11\.2026 — 04\.11\.2026/;
+  await page.getByText(requested).waitFor();
+  await page.getByText(certified).waitFor();
+  await openReport(page).click();
+
+  const dialog = page.getByRole("dialog", { name: "Компенсации" });
+  await dialog.getByText(requested).waitFor();
+  await dialog.getByText(certified).waitFor();
+  const table = dialog.getByRole("table", { name: "Акции", exact: true });
+  const snack = table.getByRole("row").filter({ hasText: "Акция Снеки" });
+  assert.match(await snack.innerText(), /73,25\s*₸/);
+  assert.match(await snack.innerText(), /Рассчитанная часть/);
+  assert.match(await result(page).innerText(), /987,65\s*₸/);
+  await page.setViewportSize({ width: 375, height: 800 });
+
+  const search = dialog.getByRole("searchbox", { name: "Поиск по акциям" });
+  await search.fill("  нАПИТКИ  ");
+  await snack.waitFor({ state: "hidden" });
+  assert.match(await result(page).innerText(), /987,65\s*₸/, "local search must not turn the server subtotal into a filtered total");
+  const drinks = table.getByRole("button", { name: "Акция Напитки" });
+  await table.getByRole("row").filter({ hasText: "Акция Напитки" }).getByText(/02\.11\.2026 — 04\.11\.2026 · Магазинов: 1/).waitFor();
+  await drinks.press("Enter");
+  await table.getByRole("button", { name: "Магазин Север" }).click();
+  const product = table.getByRole("button", { name: "Товар без штрихкода" });
+  await product.click();
+  const calculation = table.getByText("Компенсация на единицу", { exact: true });
+  await calculation.waitFor();
+  const viewport = dialog.getByRole("region", { name: "Результаты отчёта" });
+  assert.equal(await viewport.evaluate(el => el.scrollWidth <= el.clientWidth), true, "expanded tables must fit on mobile");
+  await search.fill("совпадений нет");
+  await dialog.getByText("Акции не найдены").waitFor();
+  await search.fill("напитки");
+  await calculation.waitFor();
+  await dialog.getByRole("button", { name: "Закрыть" }).click();
+  await openReport(page).click();
+  assert.equal(await search.inputValue(), "напитки");
+  await calculation.waitFor();
+  await dialog.getByRole("button", { name: "Закрыть" }).click();
+
+  await excel(page).click();
+  const workbook = await at(1);
+  assert.deepEqual(Object.fromEntries(query(workbook)), {
+    from: "2026-11-02", to: "2026-11-05", calculationMode: "retail-rule", includeIncomplete: "true"
+  });
+  assert.deepEqual((await calls()).map(call => call.path), [reportPath, excelPath]);
+  await workbook.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="partial.xlsx"' }, body: "fixture" });
+});
+
+test("unavailable coverage is inspectable without totals or export, with focus carried through loading", async t => {
+  const { page, at, calls } = await session(t);
+  await setDates(page, "2026-11-06");
+  await loadReport(page).press("Enter");
+  const route = await at(0);
+  const cancel = page.getByRole("button", { name: "Отменить", exact: true });
+  await cancel.waitFor();
+  assert.equal(await cancel.evaluate(el => document.activeElement === el), true);
+  const data = emptyReport(route);
+  data.coverage = { ...data.coverage, status: "unavailable", from: null, toExclusive: null };
+  data.totals = { compensation: null, knownCompensation: null, incompleteRows: 0 };
+  await route.fulfill({ json: data });
+  await openReport(page).waitFor();
+  assert.equal(await openReport(page).evaluate(el => document.activeElement === el), true);
+  const unavailable = "В запрошенном периоде нет подтверждённых дней. Компенсация не рассчитана.";
+  await page.getByText(unavailable, { exact: true }).waitFor();
+  assert.equal(await excel(page).count(), 0);
+  await openReport(page).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Компенсации" });
+  await dialog.getByText(unavailable, { exact: true }).waitFor();
+  await dialog.getByText(/Запрошено: 01\.11\.2026 — 06\.11\.2026/).waitFor();
+  assert.equal(await dialog.getByText(/^В расчёте:/).count(), 0);
+  assert.equal(await result(page).count(), 0);
+  assert.doesNotMatch(await dialog.innerText(), /0,00\s*₸/);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await openReport(page).evaluate(el => document.activeElement === el), true);
+  assert.deepEqual(await calls(), [{ path: reportPath, aborted: false }]);
 });

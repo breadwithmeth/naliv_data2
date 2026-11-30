@@ -3,9 +3,11 @@ import { once } from "node:events";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import cookieParser from "cookie-parser";
+import ExcelJS from "exceljs";
 import express from "express";
 import { ZodError } from "zod";
-process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/nalivdata";
+// Compensation uses a child process; the connection must never inherit a real DSN.
+process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:1/nalivdata?connect_timeout=1";
 process.env.APP_ADMIN_EMAIL ??= "admin@test.local";
 process.env.APP_ADMIN_PASSWORD ??= "admin-test-password";
 process.env.APP_MARKETING_EMAIL ??= "marketing@test.local";
@@ -44,7 +46,7 @@ test("real affected routes authorize and validate before refusing missing reload
   const marketing = `${sessionCookieName}=${signSession({ email: "marketing@test.local", role: "marketing" })}`;
   const get = (path: string, cookie = admin) => fetch(`http://127.0.0.1:${address.port}${path}`, { headers: cookie ? { cookie } : {} });
   const dates = "from=2026-06-01&to=2026-06-02";
-  const paths = ["/api/inventory", "/api/nomenclature", "/api/reports/sales", "/api/reports/income", "/api/marketing", "/api/marketing/compensations/activities", "/api/marketing/compensations", "/api/marketing/compensations.xlsx", "/api/reports/presentation.xlsx", "/api/reports/turnover", "/api/reports/turnover/row", "/api/reports/turnover.xlsx", "/api/reports/year-comparison", "/api/reports/year-comparison.xlsx", "/api/management/store-stock", "/api/management/store-performance", "/api/management/lost-sales", "/api/management/purchasing"];
+  const paths = ["/api/inventory", "/api/nomenclature", "/api/reports/sales", "/api/reports/income", "/api/marketing", "/api/marketing/compensations/activities", "/api/reports/presentation.xlsx", "/api/reports/turnover", "/api/reports/turnover/row", "/api/reports/turnover.xlsx", "/api/reports/year-comparison", "/api/reports/year-comparison.xlsx", "/api/management/store-stock", "/api/management/store-performance", "/api/management/lost-sales", "/api/management/purchasing"];
   try {
     assert.equal((await get("/api/inventory?from=not-a-date", "")).status, 401);
     assert.equal((await get("/api/inventory?from=not-a-date", marketing)).status, 403);
@@ -55,6 +57,25 @@ test("real affected routes authorize and validate before refusing missing reload
       assert.equal(response.headers.get("cache-control"), "no-store", path);
       assert.equal((await response.json()).code, "ANALYTICS_RELOAD_INCOMPLETE", path);
     }
+    const compensation = "/api/marketing/compensations";
+    assert.equal((await get(`${compensation}?${dates}`, "")).status, 401);
+    assert.equal((await get(`${compensation}?from=not-a-date`, marketing)).status, 400);
+    const preview = await get(`${compensation}?${dates}`, marketing);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("cache-control"), "no-store");
+    const json = await preview.json();
+    assert.deepEqual(json.coverage, { status: "unavailable", requestedFrom: "2026-06-01", requestedToExclusive: "2026-06-02", from: null, toExclusive: null });
+    assert.deepEqual(json.totals, { compensation: null, knownCompensation: null, incompleteRows: 0 });
+    assert.deepEqual(json.activities, []);
+
+    const download = await get(`${compensation}.xlsx?${dates}`, marketing);
+    assert.equal(download.status, 200);
+    assert.equal(download.headers.get("cache-control"), "no-store");
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await download.arrayBuffer()));
+    const summary = workbook.getWorksheet("Компенсации")!;
+    assert.match(summary.getCell("A2").text, /Запрошенный период.*01\.06\.2026/);
+    assert.match(summary.getCell("A2").text, /Период расчёта: нет подтверждённых закрытых дней/);
     assert.equal((await get("/api/reports/turnover/options")).status, 503);
     assert.equal(financialReads, 0);
   } finally { await promisify(server.close.bind(server))(); prisma.$queryRaw = query; prisma.$queryRawUnsafe = unsafe; await prisma.$disconnect(); }

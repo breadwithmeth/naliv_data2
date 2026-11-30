@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { once } from "node:events";
+import { promisify } from "node:util";
+import cookieParser from "cookie-parser";
+import express from "express";
+import { installReloadFixture } from "./reload-fixture.js";
+
 const ZERO_REF = "00000000-0000-0000-0000-000000000000";
 
 // 1C keeps the composition of a nomenclature segment inside the catalog's
@@ -41,10 +47,11 @@ test("marketing attributes retail lines to promotions by store, period, item and
   const { getMarketingReport } = await import("../src/services/marketing.js");
   const { config } = await import("../src/config.js");
   config.PGSCHEMA = "pg_temp";
-  const original = prisma.$queryRaw;
+  const original = prisma.$queryRaw, originalUnsafe = prisma.$queryRawUnsafe;
 
   try {
     await prisma.$transaction(async (tx) => {
+      const fixture = await installReloadFixture(tx);
       await tx.$executeRawUnsafe(`create temp table document_marketingovaya_aktsiya (
         ref_key text, number text, naimenovanie_aktsii text, date timestamp,
         data_nachala_deystviya timestamp, data_okonchaniya_deystviya timestamp,
@@ -59,12 +66,11 @@ test("marketing attributes retail lines to promotions by store, period, item and
         znachenie_skidki_natsenki numeric, segment_nomenklatury_predostavleniya_key text) on commit drop`);
       await tx.$executeRawUnsafe(`create temp table catalog_segmenty_nomenklatury (
         ref_key text, shema_komponovki_dannyh_base64_data text) on commit drop`);
-      await tx.$executeRawUnsafe(`create temp table document_otchet_o_roznichnyh_prodazhah (
-        _id integer, ref_key text, date timestamp, deletion_mark boolean,
-        posted boolean, summa_dokumenta numeric, magazin_key text) on commit drop`);
-      await tx.$executeRawUnsafe(`create temp table document_otchet_o_roznichnyh_prodazhah_tovary (
-        _id integer, _parent_ref_key text, nomenklatura_key text, kolichestvo numeric,
-        tsena numeric, summa numeric, protsent_skidki_natsenki numeric) on commit drop`);
+      await tx.$executeRawUnsafe(`alter table document_otchet_o_roznichnyh_prodazhah
+        add _id integer, add deletion_mark boolean, add posted boolean, add summa_dokumenta numeric, add magazin_key text`);
+      await tx.$executeRawUnsafe(`alter table document_otchet_o_roznichnyh_prodazhah_tovary
+        add _id integer, add nomenklatura_key text, add kolichestvo numeric,
+        add tsena numeric, add summa numeric, add protsent_skidki_natsenki numeric`);
       for (const table of ["catalog_magaziny", "catalog_nomenklatura"]) {
         await tx.$executeRawUnsafe(
           `create temp table ${table} (ref_key text, description text, deletion_mark boolean) on commit drop`
@@ -99,7 +105,8 @@ test("marketing attributes retail lines to promotions by store, period, item and
         ('seg3', '${segmentSchema(["aaaaaaaa-4444-4444-4444-444444444444"])}'),
         ('seg4', '${segmentSchema(["aaaaaaaa-9999-9999-9999-999999999999"])}')`);
 
-      await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah values
+      await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah
+        (_id, ref_key, date, deletion_mark, posted, summa_dokumenta, magazin_key) values
         (1, 'r1', '2026-09-05', false, true, 400, 's1'),
         (2, 'r2', '2026-09-10', false, true, 100, 's2'),
         (3, 'r4', '2026-09-20', false, true, 100, 's1'),
@@ -109,7 +116,8 @@ test("marketing attributes retail lines to promotions by store, period, item and
         (7, 'r7', '2026-08-20', false, true, 100, 's2'),
         (8, 'r3', '2026-10-05', false, true, 100, 's1'),
         (9, 'r0', '2026-09-06', true, true, 5000, 's1')`);
-      await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
+      await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary
+        (_id, _parent_ref_key, nomenklatura_key, kolichestvo, tsena, summa, protsent_skidki_natsenki) values
         (101, 'r1', 'aaaaaaaa-1111-1111-1111-111111111111', 1, 100, 88.89, 0),
         (102, 'r1', 'aaaaaaaa-2222-2222-2222-222222222222', 2, 100, 177.78, 0),
         (103, 'r1', 'aaaaaaaa-3333-3333-3333-333333333333', 1, 100, 88.89, 0),
@@ -231,9 +239,52 @@ test("marketing attributes retail lines to promotions by store, period, item and
       assert.equal(empty.summary.totalRevenue, 0);
       assert.equal(empty.summary.promoRevenue, 0);
       assert.deepEqual(empty.promotions, []);
+
+      await fixture.verify();
+      await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah
+        (ref_key, date, posted, summa_dokumenta, magazin_key) values
+        ('certified','2026-06-02T15:00:00',true,123,'s1'),
+        ('uncertified','2026-06-03T15:00:00',true,456,'s1')`);
+      config.PGSCHEMA = fixture.namespace;
+      // Capture the fixture transaction method before overriding the singleton.
+      const queryFixture = tx.$queryRawUnsafe.bind(tx);
+      prisma.$queryRawUnsafe = ((sql: string, ...values: unknown[]) => queryFixture(
+        sql.replaceAll('"ops".', `"${fixture.namespace}".`),
+        ...values.map(value => typeof value === "string" && value.startsWith("ops.analytics_") ? `${fixture.namespace}.${value.slice(4)}` : value)
+      )) as typeof prisma.$queryRawUnsafe;
+      // These imports read the test configuration only after the scoped environment is set.
+      const { marketingRouter } = await import("../src/routes/marketing.js");
+      const { sessionCookieName, signSession } = await import("../src/middleware/auth.js");
+      const { getReloadReadiness } = await import("../src/services/reload-readiness.js");
+      const readiness = await getReloadReadiness();
+      assert.equal(readiness.status, "ready", readiness.binding);
+      const app = express();
+      app.use(cookieParser());
+      app.use("/api/marketing", marketingRouter);
+      const server = app.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      try {
+        const response = await fetch(`http://127.0.0.1:${address.port}/api/marketing?from=2026-05-31&to=2026-06-04`, {
+          headers: { cookie: `${sessionCookieName}=${signSession({email: "marketing@test.local", role: "marketing"})}` }
+        });
+        const body = await response.text();
+        assert.equal(response.status, 200, body.replaceAll(/<[^>]*>/g, " ").slice(0, 1600));
+        const payload = JSON.parse(body);
+        assert.equal(payload.summary.totalRevenue, 123, "exclude the physically present but unverified day");
+        assert.deepEqual(payload.reloadCoverage, {
+          status: "partial", requestedFrom: "2026-05-31", requestedToExclusive: "2026-06-04",
+          from: "2026-06-01", toExclusive: "2026-06-03", verifiedThrough: "2026-06-03", reason: "reloading"
+        });
+      } finally {
+        await promisify(server.close.bind(server))();
+      }
     }, { timeout: 30000 });
   } finally {
     prisma.$queryRaw = original;
+    prisma.$queryRawUnsafe = originalUnsafe;
+    config.PGSCHEMA = "pg_temp";
     await prisma.$disconnect();
   }
 });
