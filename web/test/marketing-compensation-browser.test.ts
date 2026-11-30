@@ -12,6 +12,7 @@ const compensationPath = "/#marketing/compensations";
 const activity = { key: "activity-a", name: "Акция А", number: null, startsOn: "2026-11-01", endsOn: "2026-11-03" } satisfies CompensationActivityOption;
 const loadReport = (page: Page) => page.getByRole("button", { name: "Загрузить отчёт", exact: true });
 const loadList = (page: Page) => page.getByRole("button", { name: "Загрузить список акций", exact: true });
+const openReport = (page: Page) => page.getByRole("button", { name: "Открыть отчёт", exact: true });
 const excel = (page: Page) => page.getByRole("button", { name: "Скачать Excel", exact: true });
 const selector = (page: Page) => page.getByRole("combobox", { name: "Акция", exact: true });
 const result = (page: Page) => page.getByRole("region", { name: "Общий итог компенсаций" });
@@ -94,7 +95,8 @@ test("compensation opens and edits without GETs; report and promo list load and 
   assert.deepEqual(await calls(), [], "mount must not start either endpoint");
   assert.equal(await selector(page).isEnabled(), true);
   assert.equal(await selector(page).locator("option:checked").textContent(), "Все акции");
-  assert.equal(await excel(page).isEnabled(), false);
+  assert.equal(await openReport(page).count(), 0);
+  assert.equal(await excel(page).count(), 0);
 
   await setDates(page, "2026-11-03");
   await page.getByRole("checkbox", { name: /Включить строки без полного расчёта/ }).check();
@@ -108,25 +110,47 @@ test("compensation opens and edits without GETs; report and promo list load and 
     from: "2026-11-01", to: "2026-11-04", calculationMode: "purchase-title", includeIncomplete: "true"
   });
   await page.getByRole("progressbar", { name: "Загрузка отчёта" }).waitFor();
-  assert.equal(await excel(page).isEnabled(), false);
+  assert.equal(await openReport(page).count(), 0);
+  assert.equal(await excel(page).count(), 0);
   await firstReport.fulfill({ status: 503, json: { error: "Test report failure" } });
   const reportError = page.getByRole("alert").filter({ hasText: "Не удалось загрузить компенсации" });
   await reportError.getByRole("button", { name: "Повторить" }).click();
   const secondReport = await at(1);
   assert.equal(secondReport.request().url(), firstReport.request().url());
   await secondReport.fulfill({ json: emptyReport(secondReport) });
+  await openReport(page).waitFor();
+  assert.equal(await result(page).count(), 0, "loading must not open the preview");
+  const downloaded = page.waitForEvent("download");
+  await excel(page).click();
+  const workbook = await at(2);
+  assert.equal(new URL(workbook.request().url()).pathname, excelPath);
+  assert.deepEqual(Object.fromEntries(query(workbook)), Object.fromEntries(query(secondReport)));
+  await workbook.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="compensation.xlsx"' }, body: "fixture" });
+  assert.equal((await downloaded).suggestedFilename(), "compensation.xlsx");
+  assert.equal(await result(page).count(), 0, "Excel does not open the preview");
+
+  await openReport(page).click();
+  const dialog = page.getByRole("dialog", { name: "Компенсации" });
+  const close = dialog.getByRole("button", { name: "Закрыть" });
   await result(page).waitFor();
-  assert.equal(await excel(page).isEnabled(), true);
-  assert.deepEqual((await calls()).map(call => call.path), [reportPath, reportPath]);
+  assert.equal(await close.evaluate(el => document.activeElement === el), true);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await openReport(page).evaluate(el => document.activeElement === el), true);
+  await openReport(page).click();
+  await result(page).waitFor();
+  await close.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual((await calls()).map(call => call.path), [reportPath, reportPath, excelPath], "opening and reopening reuse the loaded report");
 
   await loadList(page).click();
-  const firstList = await at(2);
+  const firstList = await at(3);
   assert.equal(new URL(firstList.request().url()).pathname, listPath);
   assert.deepEqual(Object.fromEntries(query(firstList)), { from: "2026-11-01", to: "2026-11-04" });
   await firstList.fulfill({ status: 503, json: { error: "Test list failure" } });
   const listError = page.getByRole("alert").filter({ hasText: "Не удалось загрузить список акций" });
   await listError.getByRole("button", { name: "Повторить" }).click();
-  const secondList = await at(3);
+  const secondList = await at(4);
   assert.equal(secondList.request().url(), firstList.request().url());
   await secondList.fulfill({ json: { activities: [activity] } });
   await selector(page).locator(`option[value="${activity.key}"]`).waitFor({ state: "attached" });
@@ -135,8 +159,9 @@ test("compensation opens and edits without GETs; report and promo list load and 
   await selector(page).selectOption(activity.key);
   await frame(page);
   assert.equal(await result(page).count(), 0);
-  assert.equal(await excel(page).isEnabled(), false);
-  assert.deepEqual((await calls()).map(call => call.path), [reportPath, reportPath, listPath, listPath]);
+  assert.equal(await openReport(page).count(), 0);
+  assert.equal(await excel(page).count(), 0);
+  assert.deepEqual((await calls()).map(call => call.path), [reportPath, reportPath, excelPath, listPath, listPath]);
 });
 
 test("late compensation work cannot reappear after date A → B → A, filter changes or navigation", async t => {
@@ -162,12 +187,13 @@ test("late compensation work cannot reappear after date A → B → A, filter ch
   assert.equal(await selector(page).locator('option[value="stale"]').count(), 0);
   assert.equal(await page.getByRole("progressbar", { name: "Загрузка отчёта" }).isVisible(), true);
   assert.equal(await result(page).count(), 0);
-  assert.equal(await excel(page).isEnabled(), false);
+  assert.equal(await openReport(page).count(), 0);
+  assert.equal(await excel(page).count(), 0);
 
   await currentList.fulfill({ json: { activities: [activity] } });
   await selector(page).locator(`option[value="${activity.key}"]`).waitFor({ state: "attached" });
   await currentReport.fulfill({ json: emptyReport(currentReport) });
-  await result(page).waitFor();
+  await openReport(page).waitFor();
   const downloads: string[] = [];
   page.on("download", download => { downloads.push(download.suggestedFilename()); });
   await excel(page).click();
@@ -186,7 +212,8 @@ test("late compensation work cannot reappear after date A → B → A, filter ch
   await deliver(page, workbook, { contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="stale.xlsx"' }, body: "stale" });
   assert.deepEqual(downloads, []);
   assert.equal(await result(page).count(), 0);
-  assert.equal(await excel(page).isEnabled(), false);
+  assert.equal(await openReport(page).count(), 0);
+  assert.equal(await excel(page).count(), 0);
 
   await setDates(page, "2026-11-04");
   assert.equal(await selector(page).locator("option").count(), 1);
@@ -204,5 +231,14 @@ test("late compensation work cannot reappear after date A → B → A, filter ch
   assert.equal((await calls()).length, 8);
   assert.equal(await result(page).count(), 0);
   assert.equal(await selector(page).locator("option").count(), 1);
-  assert.equal(await excel(page).isEnabled(), false);
+  assert.equal(await openReport(page).count(), 0);
+  assert.equal(await excel(page).count(), 0);
+  await loadReport(page).click();
+  const cancelled = await at(8);
+  await page.getByRole("progressbar", { name: "Загрузка отчёта" }).waitFor();
+  await page.getByRole("button", { name: "Отменить", exact: true }).click();
+  await deliver(page, cancelled, { json: emptyReport(cancelled) });
+  assert.equal((await calls()).at(-1)?.aborted, true);
+  assert.equal(await loadReport(page).isEnabled(), true);
+  assert.equal(await openReport(page).count(), 0);
 });

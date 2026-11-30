@@ -252,7 +252,6 @@ test("default filtered result cannot promote an authoritative source amount to a
 test("include-incomplete control is visible and unchecked before loading any result", () => {
   const html = renderToStaticMarkup(createElement(MarketingCompensation, { dateRange: { from: "2026-11-01", to: "2026-11-03" } }));
   assert.match(html, /<input type="checkbox"\/><span>Включить строки без полного расчёта/);
-  assert.ok(html.indexOf("Включить строки без полного расчёта") < html.indexOf("compensation-results"));
 });
 
 test("calculation starts in purchase-title mode with a named, unchecked legacy switch", () => {
@@ -260,7 +259,6 @@ test("calculation starts in purchase-title mode with a named, unchecked legacy s
   assert.match(html, /<input[^>]*type="checkbox"[^>]*role="switch"[^>]*\/><span[^>]*>Прежний расчёт: розничная цена и процент из правила<\/span>/);
   assert.doesNotMatch(html, /<input[^>]*role="switch"[^>]*checked/);
   assert.match(html, /Закупочная цена · Процент из названия акции/);
-  assert.match(html, /<button[^>]*disabled[^>]*>.*Скачать Excel<\/button>/);
 });
 
 test("the result identifies precisely the financial basis the service actually returned", () => {

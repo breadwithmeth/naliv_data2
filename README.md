@@ -668,6 +668,8 @@ attribution is unchanged. Opening the page or changing filters starts neither
 the activity-list request nor the calculation. Select the inclusive period and
 click **«Загрузить отчёт»** to calculate all activities. To filter by an activity,
 first click **«Загрузить список акций»**, select it, then load the report.
+Once ready, **«Открыть отчёт»** opens the loaded result without a new request.
+**«Скачать Excel»** uses the same filters without opening the preview.
 The authenticated admin/marketing endpoints are:
 
 - `GET /api/marketing/compensations/activities?from=2026-09-01&to=2026-10-01`

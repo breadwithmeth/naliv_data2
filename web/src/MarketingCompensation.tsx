@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Download } from "lucide-react";
 import { api, ReportTransfer } from "./api";
 import { ReportProgress } from "./ReportProgress";
@@ -201,6 +201,56 @@ export function CompensationResults({ report: source, showInactive, includeIncom
   </>;
 }
 
+function CompensationPreview({ report, includeIncomplete, open, onClose, opener }: {
+  report: MarketingCompensationReport; includeIncomplete: boolean; open: boolean;
+  onClose: () => void; opener: RefObject<HTMLButtonElement | null>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const scrollArea = useRef<HTMLDivElement>(null);
+  const scrollTop = useRef(0);
+  const headingId = useId();
+  const [showInactive, setShowInactive] = useState(false);
+  const inactiveCount = useMemo(() => report.activities.reduce((count, activity) => {
+    if (isInactiveCompensationActivity(activity)) return count + 1;
+    return count + (activity.issues.length ? 0 : activity.branches.filter(isInactiveCompensationBranch).length);
+  }, 0), [report.activities]);
+
+  useLayoutEffect(() => {
+    const surface = dialog.current;
+    const viewport = scrollArea.current;
+    if (!open || !surface || !viewport) return;
+    const { scrollX, scrollY } = window;
+    const trigger = opener.current;
+    surface.showModal();
+    closeButton.current?.focus({ preventScroll: true });
+    viewport.scrollTop = scrollTop.current;
+    return () => {
+      scrollTop.current = viewport.scrollTop;
+      surface.close();
+      trigger?.focus({ preventScroll: true });
+      window.scrollTo(scrollX, scrollY);
+    };
+  }, [open, opener]);
+
+  return <dialog ref={dialog} className="compensation-dialog" aria-labelledby={headingId}
+    onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onClose={(event) => { if (open && !event.currentTarget.open) onClose(); }}>
+    <header className="compensation-dialog-header">
+      <div><h2 id={headingId}>Компенсации</h2><p>{periodLabel(report.from, report.to)}</p></div>
+      <button ref={closeButton} type="button" className="compensation-button" onClick={onClose}>Закрыть</button>
+    </header>
+    <div ref={scrollArea} className="compensation-results" role="region" aria-label="Результаты отчёта" tabIndex={0}>
+      <label className="compensation-inactive-toggle">
+        <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
+        <span>Показать без движений ({formatNumber(inactiveCount)})</span>
+        <span className="compensation-note">Акции и магазины с подтверждённым отсутствием продаж и возвратов</span>
+      </label>
+      <CompensationResults report={report} showInactive={showInactive} includeIncomplete={includeIncomplete} />
+    </div>
+  </dialog>;
+}
+
 export function MarketingCompensation({ dateRange }: { dateRange: InclusiveDateRange }) {
   const [settings, setSettings] = useState<ReportSettings>({ includeIncomplete: false, calculationMode: "purchase-title" });
   // A new period discards all period-specific choices and work, but keeps calculation settings.
@@ -220,9 +270,10 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
   const [state, setState] = useState<LoadResult<{
     report: MarketingCompensationReport; filters: MarketingCompensationFilters;
   }> | { status: "loading"; transfer: ReportTransfer } | null>(null);
-  const [showInactive, setShowInactive] = useState(false);
+  const [view, setView] = useState<"unopened" | "open" | "closed">("unopened");
   const [download, setDownload] = useState<DownloadState | null>(null);
   const requests = useRef<{ options?: AbortController; report?: AbortController; excel?: AbortController }>({});
+  const openButton = useRef<HTMLButtonElement>(null);
   const ready = state?.status === "success" ? state.data : null;
   const report = ready?.report;
   const { calculationMode, includeIncomplete } = settings;
@@ -230,11 +281,6 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
   const basis = compensationBases[mode];
   const activities = options?.status === "success" ? options.data : [];
   const optionsPending = options?.status === "loading";
-  const reportPending = state?.status === "loading";
-  const inactiveCount = report?.activities.reduce((count, activity) => {
-    if (isInactiveCompensationActivity(activity)) return count + 1;
-    return count + (activity.issues.length ? 0 : activity.branches.filter(isInactiveCompensationBranch).length);
-  }, 0) ?? 0;
 
   useLayoutEffect(() => {
     const active = requests.current;
@@ -252,6 +298,13 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
     setDownload(null);
   }
 
+  function cancelReport() {
+    requests.current.report?.abort();
+    requests.current.report = undefined;
+    setState(null);
+    setView("unopened");
+  }
+
   function invalidateFilters() {
     const active = requests.current;
     if (active.options) {
@@ -259,11 +312,8 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
       active.options = undefined;
       setOptions(null);
     }
-    active.report?.abort();
-    active.report = undefined;
+    cancelReport();
     clearDownload();
-    setState(null);
-    setShowInactive(false);
   }
 
   async function loadActivities() {
@@ -286,9 +336,7 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
 
   async function loadReport() {
     const active = requests.current;
-    if (active.report) return;
-    clearDownload();
-    setShowInactive(false);
+    if (active.report || ready) return;
     const filters = { ...dateRange, activityKey: activityKey || undefined, ...settings };
     const controller = new AbortController();
     active.report = controller;
@@ -336,9 +384,6 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
   return <section className="reports-section compensation-workspace" aria-labelledby={headingId}>
     <div className="compensation-heading">
       <div><h2 id={headingId}>Компенсации</h2><p className="compensation-note">Итоги по акциям. Магазины и расчёт товаров — по запросу.</p></div>
-      <button type="button" className="compensation-button" disabled={!ready || download?.status === "loading"} onClick={downloadExcel}>
-        <Download size={17} aria-hidden="true" />{download?.status === "loading" ? "Готовим Excel…" : "Скачать Excel"}
-      </button>
     </div>
     <div className="compensation-toolbar">
       <label className="compensation-field" htmlFor={selectorId}><span>Акция</span>
@@ -379,10 +424,22 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
       <span className="compensation-note">Отбор применяется к сайту и Excel; отсутствие штрихкода не исключает строку</span>
     </label>
     <div className="compensation-actions">
-      <button type="button" className="compensation-button compensation-primary" disabled={reportPending} onClick={loadReport}>Загрузить отчёт</button>
-      {!state && options?.status !== "success" && <p className="compensation-note">Для отчёта по всем акциям список загружать не нужно.</p>}
+      {ready ? <>
+        <button ref={openButton} type="button" className="compensation-button compensation-primary"
+          onClick={() => setView("open")}>Открыть отчёт</button>
+        <button type="button" className="compensation-button" disabled={download?.status === "loading"} onClick={downloadExcel}>
+          <Download size={17} aria-hidden="true" />{download?.status === "loading" ? "Формируем Excel…" : "Скачать Excel"}
+        </button>
+        {download?.status === "loading" && <button type="button" className="compensation-button" onClick={clearDownload}>Отменить</button>}
+        <p className="compensation-note" role="status">Отчёт загружен · {periodLabel(ready.report.from, ready.report.to)}</p>
+      </> : state?.status === "loading" ? <>
+        <ReportProgress transfer={state.transfer} />
+        <button type="button" className="compensation-button" onClick={cancelReport}>Отменить</button>
+      </> : <>
+        <button type="button" className="compensation-button compensation-primary" onClick={loadReport}>Загрузить отчёт</button>
+        {!state && options?.status !== "success" && <p className="compensation-note">Для отчёта по всем акциям список загружать не нужно.</p>}
+      </>}
     </div>
-    {state?.status === "loading" && <ReportProgress transfer={state.transfer} />}
     {download?.status === "loading" && <ReportProgress transfer={download.transfer} excel />}
     {download?.status === "success" ? <p className="compensation-note" role="status">{download.message}</p> : null}
     {download?.status === "error" ? <div className="compensation-error" role="alert">
@@ -405,20 +462,12 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
         <p>Один товар может входить в несколько активностей: компенсация рассчитывается для каждой отдельно, без распределения продаж между активностями.</p>
       </div>
     </details>
-    <div className="compensation-results" aria-busy={reportPending}>
-      {state?.status === "error" ? <div className="compensation-error" role="alert">
-        <p>Не удалось загрузить компенсации. Повторите попытку.</p>
-        <button type="button" className="compensation-button" onClick={loadReport}>Повторить</button>
-        <details className="compensation-method"><summary>Подробности ошибки</summary><div><p>{state.error}</p></div></details>
-      </div> : null}
-      {report ? <>
-        <label className="compensation-inactive-toggle">
-          <input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
-          <span>Показать без движений ({formatNumber(inactiveCount)})</span>
-          <span className="compensation-note">Акции и магазины с подтверждённым отсутствием продаж и возвратов</span>
-        </label>
-        <CompensationResults report={report} showInactive={showInactive} includeIncomplete={includeIncomplete} />
-      </> : null}
-    </div>
+    {state?.status === "error" && <div className="compensation-error" role="alert">
+      <p>Не удалось загрузить компенсации. Повторите попытку.</p>
+      <button type="button" className="compensation-button" onClick={loadReport}>Повторить</button>
+      <details className="compensation-method"><summary>Подробности ошибки</summary><div><p>{state.error}</p></div></details>
+    </div>}
+    {ready && view !== "unopened" && <CompensationPreview report={ready.report} includeIncomplete={includeIncomplete}
+      open={view === "open"} onClose={() => setView("closed")} opener={openButton} />}
   </section>;
 }

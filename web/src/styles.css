@@ -2979,7 +2979,7 @@ select:focus {
   border: 0;
 }
 
-.turnover-dialog {
+:is(.turnover-dialog, .compensation-dialog) {
   width: calc(100% - 24px);
   max-width: none;
   height: calc(100dvh - 24px);
@@ -2988,38 +2988,38 @@ select:focus {
   padding: 12px;
   border: 1px solid #dce4ef;
   border-radius: 8px;
-  background: var(--turnover-paper);
-  color: var(--turnover-ink);
+  background: var(--turnover-paper, #ffffff);
+  color: var(--turnover-ink, #172033);
   overflow: hidden;
 }
 
-:root:has(.turnover-dialog:modal) {
+:root:has(.turnover-dialog:modal, .compensation-dialog:modal) {
   overflow: hidden;
 }
 
-.turnover-dialog::backdrop {
+:is(.turnover-dialog, .compensation-dialog)::backdrop {
   background: rgb(23 32 51 / 42%);
 }
 
-.turnover-dialog[open] {
+:is(.turnover-dialog, .compensation-dialog)[open] {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.turnover-dialog-header {
+:is(.turnover-dialog-header, .compensation-dialog-header) {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.turnover-dialog-header > .turnover-button {
+:is(.turnover-dialog-header, .compensation-dialog-header) > :is(.turnover-button, .compensation-button) {
   flex: none;
 }
 
 @media (max-width: 640px) {
-  .turnover-dialog {
+  :is(.turnover-dialog, .compensation-dialog) {
     width: 100%;
     height: 100dvh;
     padding: 8px;
@@ -3087,16 +3087,16 @@ select:focus {
   }
 }
 
-.turnover-dialog-header h2 {
+:is(.turnover-dialog-header, .compensation-dialog-header) h2 {
   margin: 0;
   font-size: 20px;
   font-weight: 650;
   line-height: 1.25;
 }
 
-.turnover-dialog-header p {
+:is(.turnover-dialog-header, .compensation-dialog-header) p {
   margin: 2px 0 0;
-  color: var(--turnover-muted);
+  color: var(--turnover-muted, #667085);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -3616,6 +3616,16 @@ select:focus {
   display: grid;
   gap: 20px;
   min-width: 0;
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.compensation-results:focus-visible {
+  outline: 2px solid #2864d8;
+  outline-offset: -2px;
 }
 
 .compensation-summary h3,
