@@ -6,7 +6,7 @@ import { compensationQuerySchema, getMarketingCompensationReport } from '../serv
 import { writeMarketingCompensationWorkbook } from '../services/marketing-compensation-workbook.js';
 import { assertReloadReady } from '../services/reload-readiness.js';
 import { deliverTurnover } from '../services/turnover-delivery.js';
-import { stringifyJson } from './http.js';
+import { writeReportJson } from './report-json.js';
 import type { HeavyReport, WorkerMessage } from './heavy-reports.js';
 
 // stdout is exclusively the response body; application and Prisma diagnostics go to stderr.
@@ -28,9 +28,8 @@ process.once('message', async (job: HeavyReport) => {
           'Content-Disposition': `attachment; filename="marketing-compensations_${report.from}_${report.to}_${report.calculationMode}.xlsx"`});
         await writeMarketingCompensationWorkbook(report, body);
       } else {
-        const json = stringifyJson(report);
         headers({'Content-Type': 'application/json; charset=utf-8'});
-        body.end(json);
+        await writeReportJson(report, body);
       }
     } else {
       await deliverTurnover(job.kind, job.query, body, headers);

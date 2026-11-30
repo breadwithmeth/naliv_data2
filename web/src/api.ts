@@ -1116,14 +1116,15 @@ async function request<T>(url: string, init?: RequestInit, transfer?: ReportTran
 }
 
 async function responseError(response: Response): Promise<Error> {
-  let message = response.status >= 500
-    ? "Не удалось получить данные. Повторите попытку позже."
+  let message = response.status === 503 ? "Сервис временно недоступен (HTTP 503)."
+    : response.status >= 500 ? "Не удалось получить данные. Повторите попытку позже."
     : "Не удалось выполнить запрос";
-  let code: "ANALYTICS_RELOAD_INCOMPLETE" | undefined;
+  let code: "ANALYTICS_RELOAD_INCOMPLETE" | "REPORT_UNAVAILABLE" | undefined;
   try {
     const body: unknown = await response.json();
     if (typeof body === "object" && body !== null) {
-      if ("code" in body && body.code === "ANALYTICS_RELOAD_INCOMPLETE") {
+      if (response.status === 503 && "code" in body &&
+          (body.code === "ANALYTICS_RELOAD_INCOMPLETE" || body.code === "REPORT_UNAVAILABLE")) {
         code = body.code;
       }
       if ((response.status < 500 || code) && "error" in body &&

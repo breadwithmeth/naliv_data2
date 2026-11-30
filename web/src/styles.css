@@ -3847,6 +3847,7 @@ select:focus {
 }
 
 .report-progress-line strong { font-weight: 600; }
+.report-progress-line [role="timer"] { white-space: nowrap; }
 .report-progress-size, .report-progress-line [role="timer"] { color: #475467; }
 
 .report-progress-track {
@@ -3871,7 +3872,7 @@ select:focus {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .report-progress-track::after { animation: none; margin-inline: auto; }
+  .report-progress-track { display: none; }
 }
 
 .compensation-error {

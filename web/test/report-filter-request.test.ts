@@ -36,3 +36,13 @@ test("incomplete-row selection reaches compensation and turnover preview and Exc
     globalThis.fetch = originalFetch;
   }
 });
+
+test("a 503 with no public report reason preserves the status without exposing upstream diagnostics", async t => {
+  for (const response of [Response.json({ error: "private database detail" }, { status: 503 }),
+    new Response("private proxy detail", { status: 503 })]) {
+    const fetch = t.mock.method(globalThis, "fetch", async () => response);
+    await assert.rejects(api.turnoverWorkbook({ from: "2026-11-01", to: "2026-12-01", mode: "quantity" }), (error: Error) =>
+      error.message.includes("503") && !error.message.includes("private"));
+    fetch.mock.restore();
+  }
+});

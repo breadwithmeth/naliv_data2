@@ -1,6 +1,5 @@
 import type { Writable } from "node:stream";
-import { finished } from "node:stream/promises";
-import { stringifyJson } from "../lib/http.js";
+import { writeReportJson } from "../lib/report-json.js";
 import { getTurnoverPreview, getTurnoverReport, getTurnoverRow, turnoverQuerySchema } from "./turnover.js";
 import { writeTurnoverWorkbook } from "./turnover-workbook.js";
 
@@ -24,9 +23,7 @@ export async function deliverTurnover(
     return;
   }
 
-  const json = stringifyJson(kind === "turnover-preview" ? await getTurnoverPreview(params) : await getTurnoverRow(params));
+  const report = kind === "turnover-preview" ? await getTurnoverPreview(params) : await getTurnoverRow(params);
   headers({});
-  const flushed = finished(output, { readable: false, cleanup: true });
-  output.end(json);
-  await flushed;
+  await writeReportJson(report, output);
 }

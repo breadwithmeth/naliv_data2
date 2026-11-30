@@ -16,7 +16,7 @@ import { nomenclatureRouter } from "./routes/nomenclature.js";
 import { reportsRouter } from "./routes/reports.js";
 import { syncRouter } from "./routes/sync.js";
 import { turnoverRouter } from "./routes/turnover.js";
-import { sendReloadIncompleteError } from "./lib/http.js";
+import { ReportUnavailableError, sendReloadIncompleteError } from "./lib/http.js";
 
 const app = express();
 app.use(compression({ threshold: 1024 }));
@@ -94,7 +94,8 @@ app.use(
     const statusCode = knownError.statusCode ?? 500;
 
     res.status(statusCode).json({
-      error: knownError.message || "Внутренняя ошибка сервера"
+      error: knownError.message || "Внутренняя ошибка сервера",
+      ...(error instanceof ReportUnavailableError ? { code: error.code } : {})
     });
   }
 );

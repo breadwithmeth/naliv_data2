@@ -22,7 +22,7 @@ export function ReportProgress({ transfer, excel = false }: { transfer: ReportTr
     <div className="report-progress-line">
       <strong role="status">{receiving ? (excel ? "Получаем файл Excel" : "Получаем данные отчёта")
         : (excel ? "Ожидаем файл Excel" : "Ожидаем отчёт от сервера")}</strong>
-      <span role="timer" aria-label="Прошло времени">{elapsed}</span>
+      <span role="timer" aria-label="Прошло времени">Прошло {elapsed}</span>
     </div>
     <div className="report-progress-track" role="progressbar" aria-label={excel ? "Загрузка Excel" : "Загрузка отчёта"} />
     {receiving && <span className="report-progress-size">Получено: {dataSize(transfer.receivedBytes)}</span>}

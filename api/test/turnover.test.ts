@@ -7,10 +7,35 @@ import {
   chronologicalAverage, completeTurnoverReport, isCompleteTurnoverDailyRow, isCompleteTurnoverRow,
   salesChange, sumNullable, turnoverRatios, turnoverSales
 } from "../src/services/turnover-domain.js";
-import type { TurnoverPreviewRow } from "../src/services/turnover-types.js";
+import { AtomicTurnoverCalendar } from "../src/services/turnover-history.js";
+import type { TurnoverDailyRow, TurnoverPreviewRow } from "../src/services/turnover-types.js";
 
 // These regressions catch doubled endpoint columns, invented gap balances,
 // division by zero, and percentages against returns-only comparison bases.
+
+test("retained SKU histories preserve source units, fractional returns, independent gaps and daily entry flags", () => {
+  const dates = ["2026-11-01", "2026-11-02", "2026-11-03"];
+  const calendar = new AtomicTurnoverCalendar(dates);
+  const days: TurnoverDailyRow[] = [
+    { date: dates[0]!, unit: "л", unitKey: "litre", quantity: 1 / 3, stockCost: null,
+      salesQty: -0, salesCost: 0, revenue: 0, weight: 0.5 },
+    { date: dates[1]!, unit: "л", unitKey: "litre", quantity: 1 / 3, stockCost: 3.125, stockCostFromEntry: true,
+      salesQty: -0.125, salesCost: -1.25, revenue: null, weight: 1 },
+    { date: dates[2]!, unit: "л", unitKey: "litre", quantity: null, stockCost: null,
+      salesQty: 0, salesCost: null, revenue: 0, weight: 0.5 }
+  ];
+  const sourceDays = days.map(day => ({ ...day }));
+  const row = { daily: sourceDays };
+  calendar.retain(row, sourceDays);
+  sourceDays.length = 0; // The input packet can be released before this SKU is read.
+  const secondDays = days.map(day => ({ ...day, unit: "шт", unitKey: "piece" }));
+  const second = { daily: secondDays };
+  calendar.retain(second, secondDays);
+  assert.deepEqual(row.daily, days);
+  assert.deepEqual(second.daily, secondDays);
+  assert.deepEqual(row.daily, days, "reading another SKU must not overwrite this history");
+  assert.deepEqual(JSON.parse(JSON.stringify(row)), JSON.parse(JSON.stringify({ daily: days })));
+});
 
 test("chronological average uses only positive closing balances and preserves half-weight endpoints", () => {
   assert.equal(chronologicalAverage([10, 30, 50]), 30);
@@ -416,6 +441,21 @@ test("default turnover population is filtered before daily, grouping and totals,
     assert.equal(originalTransfers.transfers[0].quantity, 29);
     assert.equal(originalTransfers.transfers[0].fromStoreKey, "key:s");
     assert.equal(originalTransfers.transfers[0].toStoreKey, "key:r");
+    await t.test("summary preview discards analytics without changing transfer recommendations, risk scope or store totals", async () => {
+      for (const risk of ["all", "deficit"] as const) {
+        const selection = { ...request, includeIncomplete: true, profile: "summary" as const, sort: "name" as const, risk };
+        const report = await getTurnoverReport(selection, reloadReader);
+        const preview = await getTurnoverPreview(selection, reloadReader);
+        assert.equal(preview.transfers[0]?.quantity, 29, "including incomplete rows retains counterparts outside the risk filter");
+        assert.deepEqual(preview.transfers, report.transfers);
+        assert.deepEqual(preview.summary, report.summary);
+        assert.deepEqual(preview.totals, report.totals);
+        assert.deepEqual(preview.rows.map(row => [row.key, row.primaryAction, row.daily]),
+          report.rows.map(row => [row.key, row.recommendations[0]?.action ?? null, row.daily]));
+        assert.ok(preview.rows.length > 0);
+        assert.equal("windows" in preview.rows[0]!, false);
+      }
+    });
   } finally {
     prisma.$queryRaw = originalQuery;
     prisma.$transaction = originalTransaction;

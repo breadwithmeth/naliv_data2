@@ -896,6 +896,9 @@ is held by the API. The options endpoints remain light and use the normal cache.
 Both report screens show an indeterminate bar and elapsed time while waiting for a preview
 or Excel file, then show the amount of response data actually received by the browser.
 Neither elapsed time nor received bytes is a percentage of the server-side calculation.
+With reduced motion the screens omit the moving track and keep the elapsed timer and byte count.
+Memory and queue refusals before response headers include a public reason (`REPORT_UNAVAILABLE`).
+The UI shows it instead of treating it as an unknown proxy or database error.
 
 Turnover reads facts for at most 32 SKU keys at a time, keeping all selected stores and
 both periods together in one repeatable-read transaction. Compensation processes one
@@ -903,9 +906,13 @@ promotion at a time: it pages item/characteristic memberships, resolves overlapp
 rules for the same scope, then values up to 4,096 candidate windows per SQL batch.
 Purchase evidence and the branch/day coverage calendar are shared across batches.
 Neither calculation adds independently computed daily or store reports to make a monthly total.
-These are limits on keys, not bytes: history for one key, report-wide metadata, rollups,
-diagnostics and output rows still consume memory. A full response must fit the worker;
-HTTP 503 or an interrupted download is not a successful report.
+The standard store/SKU summary keeps daily values in compact storage. Its preview
+discards calculation-only fields after the SKU batch; clients still receive daily objects
+with the same dates, nulls and values. Turnover and compensation JSON is serialized
+in chunks with backpressure rather than constructing one string for the entire response.
+These are not fixed byte limits: per-SKU facts, metadata, rollups, diagnostics and
+the retained result still consume worker memory. HTTP 503 or an interrupted download
+is not a successful report.
 
 October 2026 replay (Windows, local PostgreSQL copy of the production report inputs):
 both previews and both workbooks completed for the whole month. Sampled RSS for the API
@@ -915,13 +922,14 @@ after, with no surviving child. Closing a live preview connection reaped its wor
 old/new JSON and workbook cell parity was verified on a smaller real monthly selection,
 not claimed for that failed full run. These measurements do not certify Linux cgroup usage.
 
-**Deployment requirement for `data1b`:** set the new runtime container's hard memory limit
-in Coolify to `950m` (996,147,200 bytes) and disable swap for the container if swap is available.
-Do not shrink a live 2 GiB process in place. With no verifiable cgroup v2 `memory.max`
-at or below 1,000,000,000 bytes the production API refuses heavy reports (503).
+**Deployment requirement for `data2b`:** deploy the updated API before increasing the
+runtime container limit: older versions refuse a cap above 1,000,000,000 bytes. In Coolify
+set Max Memory Limit and Max Swap Limit to `1144m` (1,199,570,944 bytes, no extra swap)
+and redeploy. Without a verifiable cgroup v2 `memory.max` at or below 1,200,000,000 bytes
+the production API refuses heavy reports (503).
 It reserves 100 MB of headroom before starting, bounds worker V8 old space to 256 MiB
-and samples total container `memory.current` every 100 ms, stopping a worker at 700 MB
-(or 85% of a smaller cap). 700 MB is a target, not an instantaneous hard bound.
+and samples total container `memory.current` every 100 ms, stopping a worker at 900 MB
+or 85% of the container limit, whichever is lower. This is a target, not an instantaneous hard bound.
 A stopped download after headers is interrupted, not marked complete. The DB, frontend,
 build container and other replicas are outside this limit.
 

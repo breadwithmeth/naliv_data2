@@ -11,10 +11,11 @@ import {
 } from "./turnover-stores.js";
 import { businessToday, evaluateCoverage, getReloadReadiness, readReloadReadiness, type ReloadReadinessState } from "./reload-readiness.js";
 import { isExcludedTurnoverItem } from "./turnover-exclusions.js";
+import { AtomicTurnoverCalendar } from "./turnover-history.js";
 import { buildTurnoverRootGroups, compareTurnoverPresentationRows, turnoverUnitLabels } from "./turnover-presentation.js";
 import type {
   TurnoverDailyRow, TurnoverNorms, TurnoverOption, TurnoverPolicy, TurnoverPreview, TurnoverReport,
-  TurnoverOptions, TurnoverRequest, TurnoverRow, TurnoverRowDetail, TurnoverSales, TurnoverTotal, TurnoverTotals, TurnoverWindow
+  TurnoverOptions, TurnoverPreviewRow, TurnoverRequest, TurnoverRow, TurnoverRowDetail, TurnoverSales, TurnoverTotal, TurnoverTotals, TurnoverWindow
 } from "./turnover-types.js";
 
 const DAY = 86_400_000;
@@ -864,9 +865,14 @@ function aggregateRows(rows: TurnoverRow[], key: string, name: string, days: num
 
 const PIECE_TOTAL_KEY = "unit:pieces";
 
+type Atom = TurnoverRow | TurnoverPreviewRow;
+type TotalInputs = Pick<TurnoverRow, "comparisonSales" | "excessQty" | "deficitQty" | "recommendedOrderQty" |
+  "openOrderQty" | "stagnantCost" | "costCoveragePct">;
+type PreviewInputs = TotalInputs & { velocity: number | null };
+
 function buildTurnoverTotals(
-  visibleAtomic: TurnoverRow[], unitByRow: ReadonlyMap<string, string>, dailyByUnit: ReadonlyMap<string, TurnoverDailyRow>,
-  pieceUnitKeys: ReadonlySet<string>, params: NormalizedTurnoverRequest
+  visibleAtomic: Atom[], unitByRow: ReadonlyMap<string, string>, dailyByUnit: ReadonlyMap<string, TurnoverDailyRow>,
+  pieceUnitKeys: ReadonlySet<string>, params: NormalizedTurnoverRequest, inputs: (row: Atom) => TurnoverRow | PreviewInputs
 ): TurnoverTotals {
   const addDay = (target: Map<string, TurnoverDailyRow>, day: TurnoverDailyRow, quantityCompatible: boolean, label: string, key?: string) => {
     const existing = target.get(day.date);
@@ -890,21 +896,24 @@ function buildTurnoverTotals(
   const retainDaily = params.profile === "sample" || splitStores;
   const days = dayCount(params.from, params.to);
   const denominator = Math.max(1, days - 1);
-  const total = (members: TurnoverRow[], quantityCompatible: boolean, label: string | null, daily: TurnoverDailyRow[]): TurnoverTotal => {
+  const total = (members: Atom[], quantityCompatible: boolean, label: string | null, daily: TurnoverDailyRow[]): TurnoverTotal => {
     daily.sort((left, right) => left.date.localeCompare(right.date));
-    const sum = (get: (row: TurnoverRow) => number | null) => members.length ? sumNullable(members.map(get)) : null;
-    const quantity = (get: (row: TurnoverRow) => number | null) => quantityCompatible ? sum(get) : null;
-    const sales = (property: "periodSales" | "comparisonSales") => turnoverSales(
-      quantity((row) => row[property].quantity), sum((row) => row[property].cost), sum((row) => row[property].revenue), denominator
+    const sum = (get: (row: Atom) => number | null) => members.length ? sumNullable(members.map(get)) : null;
+    const quantity = (get: (row: Atom) => number | null) => quantityCompatible ? sum(get) : null;
+    const sales = (get: (row: Atom) => TurnoverSales) => turnoverSales(
+      quantity((row) => get(row).quantity), sum((row) => get(row).cost), sum((row) => get(row).revenue), denominator
     );
-    const periodSales = sales("periodSales");
-    const comparisonSales = sales("comparisonSales");
+    const periodSales = sales(row => row.periodSales);
+    const comparisonSales = sales(row => inputs(row).comparisonSales);
     const averageQty = quantityCompatible ? chronologicalStock(daily, day => day.quantity).average : null;
     const averageCost = chronologicalStock(daily, day => day.stockCost).average;
     const quantityRatio = turnoverRatios(periodSales.quantity, averageQty, days);
     const costRatio = turnoverRatios(periodSales.cost, averageCost, days);
     const closingQty = quantity((row) => row.closingQty);
-    const velocity = quantity((row) => row.windows.find((window) => window.days === params.horizon)?.sales.averageDailyQty ?? null);
+    const velocity = quantity(row => {
+      const data = inputs(row);
+      return "velocity" in data ? data.velocity : data.windows.find(window => window.days === params.horizon)?.sales.averageDailyQty ?? null;
+    });
     const stockDays = closingQty !== null && velocity !== null && velocity > 0 ? closingQty / velocity : null;
     const openingCost = sum((row) => row.openingCost);
     const closingCost = sum((row) => row.closingCost);
@@ -920,15 +929,15 @@ function buildTurnoverTotals(
       turnoverQty: quantityRatio.coefficient, turnoverQtyDays: quantityRatio.days,
       turnoverCost: costRatio.coefficient, turnoverCostDays: costRatio.days,
       stockDays: stockDays !== null && Number.isFinite(stockDays) ? stockDays : null,
-      excessQty: quantity((row) => row.excessQty), deficitQty: quantity((row) => row.deficitQty),
-      recommendedOrderQty: quantity((row) => row.recommendedOrderQty), openOrderQty: quantity((row) => row.openOrderQty),
+      excessQty: quantity((row) => inputs(row).excessQty), deficitQty: quantity((row) => inputs(row).deficitQty),
+      recommendedOrderQty: quantity((row) => inputs(row).recommendedOrderQty), openOrderQty: quantity((row) => inputs(row).openOrderQty),
       stagnantCost: {
-        d30: sum((row) => row.stagnantCost.d30), d60: sum((row) => row.stagnantCost.d60), d90: sum((row) => row.stagnantCost.d90)
+        d30: sum((row) => inputs(row).stagnantCost.d30), d60: sum((row) => inputs(row).stagnantCost.d60), d90: sum((row) => inputs(row).stagnantCost.d90)
       }
     };
   };
-  function scope(members: TurnoverRow[], sourceDays: ReadonlyMap<string, TurnoverDailyRow>) {
-    const groups = new Map<string, { unit: string; rows: TurnoverRow[]; daily: TurnoverDailyRow[] }>();
+  function scope(members: Atom[], sourceDays: ReadonlyMap<string, TurnoverDailyRow>) {
+    const groups = new Map<string, { unit: string; rows: Atom[]; daily: TurnoverDailyRow[] }>();
     let unknownUnit = false;
     for (const row of members) {
       const token = unitByRow.get(row.key)!;
@@ -961,7 +970,7 @@ function buildTurnoverTotals(
   const reportTotals = scope(visibleAtomic, dailyByUnit);
   const byStore: TurnoverTotals["byStore"] = [];
   if (splitStores) {
-    const storeRows = new Map<string | null, TurnoverRow[]>();
+    const storeRows = new Map<string | null, Atom[]>();
     for (const row of visibleAtomic) {
       const members = storeRows.get(row.storeKey);
       if (members) members.push(row); else storeRows.set(row.storeKey, [row]);
@@ -1049,15 +1058,22 @@ function resolveTurnoverPeriod(
   };
 }
 
+type Output = { kind: "report" | "detail"; rows: TurnoverRow[] } | { kind: "preview"; rows: TurnoverPreviewRow[] };
+type ReportWith<O extends Output> = Omit<TurnoverReport, "rows"> & { rows: O["rows"] };
+
 export async function getTurnoverReport(request: TurnoverRequest, reloadReader = getReloadReadiness): Promise<TurnoverReport> {
-  return loadTurnoverReport(request, reloadReader);
+  return loadTurnoverReport(request, reloadReader, { kind: "report", rows: [] as TurnoverRow[] });
 }
 
 export async function getTurnoverPreview(request: TurnoverRequest, reloadReader = getReloadReadiness): Promise<TurnoverPreview> {
-  const report = await loadTurnoverReport(request, reloadReader, true);
-  return {
-    ...report,
-    rows: report.rows.map(row => ({
+  return loadTurnoverReport(request, reloadReader, { kind: "preview", rows: [] as TurnoverPreviewRow[] });
+}
+
+function previewRow(row: TurnoverRow): TurnoverPreviewRow {
+  // Copy the compact accessor itself, not the expanded days or a closure over
+  // the full row (which would keep all windows and recommendation text alive).
+  const daily = Object.getOwnPropertyDescriptor(row, "daily")!;
+  const result: TurnoverPreviewRow = {
       key: row.key, name: row.name, sku: row.sku, article: row.article,
       storeKey: row.storeKey, storeName: row.storeName, categoryName: row.categoryName, unit: row.unit,
       rootGroupKey: row.rootGroupKey, rootGroupName: row.rootGroupName,
@@ -1069,25 +1085,26 @@ export async function getTurnoverPreview(request: TurnoverRequest, reloadReader 
       ...(row.closingCostFromEntry ? { closingCostFromEntry: true } : {}),
       turnoverQtyDays: row.turnoverQtyDays, turnoverCost: row.turnoverCost,
       turnoverCostDays: row.turnoverCostDays, stockDays: row.stockDays, risks: row.risks,
-      daily: row.daily,
+      daily: daily.value,
       primaryAction: row.recommendations[0]?.action ?? null
-    }))
   };
+  if (daily.get) Object.defineProperty(result, "daily", daily);
+  return result;
 }
 
-async function loadTurnoverReport(request: TurnoverRequest, reloadReader: typeof getReloadReadiness, preview = false): Promise<TurnoverReport> {
+async function loadTurnoverReport<O extends Output>(request: TurnoverRequest, reloadReader: typeof getReloadReadiness, output: O): Promise<ReportWith<O>> {
   const query = turnoverQuerySchema.parse(request);
   const readiness = await reloadReader();
   const { params, requestedTo } = resolveTurnoverPeriod(query, readiness);
-  return buildBoundReport(params, requestedTo, readiness, preview, reloadReader);
+  return buildBoundReport(params, requestedTo, readiness, output, reloadReader);
 }
 
-async function buildBoundReport(
+async function buildBoundReport<O extends Output>(
   params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: ReloadReadinessState,
-  preview: boolean, reader: typeof getReloadReadiness
-): Promise<TurnoverReport> {
+  output: O, reader: typeof getReloadReadiness
+): Promise<ReportWith<O>> {
   const report = await prisma.$transaction(
-    db => buildTurnoverReport(params, requestedTo, readiness, preview, db),
+    db => buildTurnoverReport(params, requestedTo, readiness, output, db),
     { isolationLevel: "RepeatableRead", timeout: 600_000 }
   ).catch((error: unknown) => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010"
@@ -1105,9 +1122,9 @@ async function buildBoundReport(
   return report;
 }
 
-async function buildTurnoverReport(
-  params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: ReloadReadinessState, preview: boolean, db: SourceClient
-): Promise<TurnoverReport> {
+async function buildTurnoverReport<O extends Output>(
+  params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: ReloadReadinessState, output: O, db: SourceClient
+): Promise<ReportWith<O>> {
   const sourceTo = params.to > params.comparisonTo ? params.to : params.comparisonTo;
   const period = { from: new Date(params.from), to: new Date(params.to) };
   const certifyIdleStock = IDLE_STOCK_SOURCES.every(({ key, entity, tables }) => {
@@ -1120,7 +1137,7 @@ async function buildTurnoverReport(
   // The web preview adds valuation to the quantity population. Standard
   // quantity workbooks only need sales cost for their existing sales sheet.
   const includeStockCosts = params.mode !== "quantity";
-  const includePreviewStockCosts = preview && standardQuantity;
+  const includePreviewStockCosts = output.kind !== "report" && standardQuantity;
   const includeSalesCosts = params.mode !== "quantity" || standardQuantity;
   // A compatible predecessor ledger can lack the four retained columns.
   const includeStockEntry = (includeStockCosts || includePreviewStockCosts)
@@ -1268,6 +1285,12 @@ async function buildTurnoverReport(
   const reportDaily = new Map<string, TurnoverDailyRow>();
   const groupedDaily = new Map<string, Map<string, TurnoverDailyRow>>();
   const atomicRows: TurnoverRow[] = [];
+  const standardHistory = params.profile === "summary" && params.groupBy === "sku" && params.sort === "name"
+    ? new AtomicTurnoverCalendar(calendar(params.from, params.to)) : undefined;
+  const compactPreview = standardHistory && output.kind === "preview"
+    ? { rows: output.rows, inputs: new Map<TurnoverPreviewRow, PreviewInputs>() } : undefined;
+  const inputs = (row: Atom) => "windows" in row ? row : compactPreview!.inputs.get(row)!;
+  const transfers: TurnoverReport["transfers"] = [];
   let excludedIncompleteRows = 0;
   let missingPeriodSales = false, missingWindowSales = false, missingMoney = false;
   const idleNetworkSkus = new Set<string>();
@@ -1574,6 +1597,7 @@ async function buildTurnoverReport(
       missingUnit ||= pair.unit.startsWith("Единица не указана");
       unknownStore ||= pair.store === UNKNOWN;
     }
+    const batchRows: TurnoverRow[] = [];
     const collect = (pair: Pair, row: TurnoverRow, eligible: boolean, networkIdle: boolean) => {
       if (params.excludeZero && !row.idleStock && !(networkIdle && row.closingQty !== 0) && isZeroTurnoverRow(row, params.mode)) return;
       missingPeriodSales ||= row.periodSales.quantity === null;
@@ -1594,10 +1618,11 @@ async function buildTurnoverReport(
       }
       const keepDaily = !consolidateStores && (params.auditGroup === row.key
         || (params.profile === "full" && retainSkuAudit)
-        || (params.profile === "summary" && params.groupBy === "sku" && params.sort === "name"));
+        || Boolean(standardHistory));
       if (!keepDaily) row.daily = [];
+      else if (standardHistory) standardHistory.retain(row, row.daily);
       unitByRow.set(row.key, pair.unitToken);
-      atomicRows.push(row);
+      batchRows.push(row);
     };
     if (!consolidateStores) {
       for (const pair of selectedPairs) {
@@ -1623,29 +1648,51 @@ async function buildTurnoverReport(
         rows.forEach((row, i) => collect(pairs[i]!, row, idle || (active && eligible[i]!), idle));
       }
     }
+    // SKU partitions are disjoint and contain all stores of each item. Resolve
+    // transfers before dropping the workbook-only fields of preview rows.
+    if (params.profile !== "sample") {
+      const planned = planTurnoverTransfers(params.includeIncomplete ? batchRows : riskFiltered(batchRows));
+      if (planned.length) {
+        const transferRows = new Map<string, TurnoverRow>();
+        for (const row of batchRows) transferRows.set(`${row.storeKey}\u0000${row.sku}\u0000${row.unit}`, row);
+        for (const transfer of planned) {
+          transfers.push(transfer);
+          for (const store of [transfer.fromStoreKey, transfer.toStoreKey]) {
+            const row = transferRows.get(`${store}\u0000${transfer.sku}\u0000${transfer.unit}`);
+            if (row) row.recommendations.push({ code: "transfer", action: "Рассмотреть межфилиальное перемещение",
+              reason: `${transfer.fromStoreName} → ${transfer.toStoreName}: ${transfer.quantity.toFixed(3)} ${transfer.unit}; альтернатива закупке, ограничена излишком отправителя и потребностью получателя с учётом открытых заказов.` });
+          }
+        }
+      }
+    }
+    for (const row of batchRows) {
+      if (!compactPreview) { atomicRows.push(row); continue; }
+      const preview = previewRow(row);
+      compactPreview.rows.push(preview);
+      compactPreview.inputs.set(preview, {
+        comparisonSales: row.comparisonSales, excessQty: row.excessQty, deficitQty: row.deficitQty,
+        recommendedOrderQty: row.recommendedOrderQty, openOrderQty: row.openOrderQty, costCoveragePct: row.costCoveragePct,
+        stagnantCost: row.stagnantCost, velocity: row.windows.find(window => window.days === params.horizon)!.sales.averageDailyQty
+      });
+    }
   }
 
+  function riskFiltered<R extends Atom>(rows: R[]): R[] {
+    const risk = params.risk;
+    return risk === "all" ? rows : rows.filter(row => row.risks.includes(risk));
+  }
   for (let offset = 0; offset < source.batchSkus.length; offset += FACT_BATCH_SKUS) {
     const keys = source.batchSkus.slice(offset, offset + FACT_BATCH_SKUS);
     processBatch(await queryPacket<FactBatch>(db, sourceSql(keys)));
   }
-  const visibleAtomic = params.risk === "all" ? atomicRows : atomicRows.filter((row) => row.risks.includes(params.risk as Exclude<typeof params.risk, "all">));
-  const transfers = params.profile === "sample" ? [] : planTurnoverTransfers(params.includeIncomplete ? atomicRows : visibleAtomic);
-  const transferRows = new Map(atomicRows.map((row) => [`${row.storeKey}\u0000${row.sku}\u0000${row.unit}`, row]));
-  for (const transfer of transfers) {
-    for (const store of [transfer.fromStoreKey, transfer.toStoreKey]) {
-      const row = transferRows.get(`${store}\u0000${transfer.sku}\u0000${transfer.unit}`);
-      if (row) row.recommendations.push({ code: "transfer", action: "Рассмотреть межфилиальное перемещение",
-        reason: `${transfer.fromStoreName} → ${transfer.toStoreName}: ${transfer.quantity.toFixed(3)} ${transfer.unit}; альтернатива закупке, ограничена излишком отправителя и потребностью получателя с учётом открытых заказов.` });
-    }
-  }
+  const visibleFull = riskFiltered(atomicRows);
   let rows: TurnoverRow[];
-  if (params.groupBy === "sku" && !consolidateStores) rows = visibleAtomic;
+  if (params.groupBy === "sku" && !consolidateStores) rows = visibleFull;
   else if (params.groupBy === "day") {
     rows = [];
   } else {
     const grouped = new Map<string, { name: string; rows: TurnoverRow[] }>();
-    for (const row of visibleAtomic) {
+    for (const row of visibleFull) {
       const name = consolidateStores ? row.name : params.groupBy === "store" ? row.storeName : params.groupBy === "category" ? row.categoryName : row.brandName;
       const key = rollupKey(row, unitByRow.get(row.key)!);
       const group = grouped.get(key);
@@ -1675,7 +1722,14 @@ async function buildTurnoverReport(
     if (left !== null && right !== null && left !== right) return (params.sort === "stock-cost" || params.sort === "no-movement") ? right - left : left - right;
     return a.name.localeCompare(b.name, "ru") || a.key.localeCompare(b.key);
   });
-  const totals = buildTurnoverTotals(visibleAtomic, unitByRow, reportDaily, pieceUnitKeys, params);
+  const allAtoms: Atom[] = compactPreview?.rows ?? atomicRows;
+  // Name sorting used to sort the visible atomic array in place. Keep that
+  // order for additions (also in the unfiltered summary) down to the last bit.
+  const visiblePreview = compactPreview && riskFiltered(compactPreview.rows)
+    .sort((a, b) => compareTurnoverPresentationRows(a, b, true));
+  const visibleAtomic = visiblePreview ?? visibleFull;
+  const displayRows = visiblePreview ?? rows;
+  const totals = buildTurnoverTotals(visibleAtomic, unitByRow, reportDaily, pieceUnitKeys, params, inputs);
   if (includePreviewStockCosts) missingMoney = visibleAtomic.some(row => row.averageCost === null || row.periodSales.cost === null);
   const expectedDates = calendar(params.from, params.to);
   const missingStockDates = expectedDates.filter((date) => !snapshots.has(shiftDate(date, 1)));
@@ -1686,8 +1740,8 @@ async function buildTurnoverReport(
     if (!standardQuantity) warningSet.add("Итоги рассчитаны по включённым товарам и магазинам. В выборку входят и остатки без продаж и закупок. Нерассчитанные значения не заменены нулями.");
     if (excludedIncompleteRows) warningSet.add(`Исключено строк без полного расчёта: ${excludedIncompleteRows}. Включите строки без полного расчёта, чтобы проверить исходные данные.`);
   }
-  if (!atomicRows.length) warningSet.add("Фильтрам не соответствуют наблюдаемые остатки, продажи или открытые заказы; отсутствие строк не доказывает нулевые продажи до начала доступной истории.");
-  if (params.auditGroup && !rows.some((row) => row.key === params.auditGroup)) warningSet.add("Строка запрошенного дневного аудита не найдена в текущем составе отчёта; сформируйте отчёт заново.");
+  if (!allAtoms.length) warningSet.add("Фильтрам не соответствуют наблюдаемые остатки, продажи или открытые заказы; отсутствие строк не доказывает нулевые продажи до начала доступной истории.");
+  if (params.auditGroup && !displayRows.some((row) => row.key === params.auditGroup)) warningSet.add("Строка запрошенного дневного аудита не найдена в текущем составе отчёта; сформируйте отчёт заново.");
   if (requestedTo) {
     const day = (value: string) => value.split("-").reverse().join(".");
     warningSet.add(`Период сокращён до последнего загруженного и проверенного дня ${day(shiftDate(params.to, -1))}: дни ${day(params.to)}–${day(shiftDate(requestedTo, -1))} ещё не завершены или не загружены, по ним нет отчётов о продажах и снимков остатков.`);
@@ -1715,24 +1769,26 @@ async function buildTurnoverReport(
   const optionSort = (values: TurnoverOption[]) => values.sort((a, b) => a.name.localeCompare(b.name, "ru") || a.key.localeCompare(b.key));
   categoryOptions.set(UNKNOWN, "Категория не указана");
   brandOptions.set(UNKNOWN, "Бренд не указан");
-  const stockCost = atomicRows.length ? sumNullable(atomicRows.map(row => row.closingCost))
+  const stockCost = allAtoms.length ? sumNullable(allAtoms.map(row => row.closingCost))
     : !excludedIncompleteRows && snapshots.has(params.to) ? 0 : null;
-  const costCoverages = atomicRows.map((row) => row.costCoveragePct);
-  const sumFrozen = (threshold: "d30" | "d60" | "d90") => atomicRows.length
-    ? sumNullable(atomicRows.map((row) => row.stagnantCost[threshold])) : !excludedIncompleteRows && snapshots.has(params.to) ? 0 : null;
+  const costCoverages = allAtoms.map(row => inputs(row).costCoveragePct);
+  const sumFrozen = (threshold: "d30" | "d60" | "d90") => allAtoms.length
+    ? sumNullable(allAtoms.map((row) => inputs(row).stagnantCost[threshold])) : !excludedIncompleteRows && snapshots.has(params.to) ? 0 : null;
+  if (output.kind === "preview") output.rows = visiblePreview ?? rows.map(previewRow);
+  else output.rows = rows;
   return {
     params, comparison: { from: params.comparisonFrom, to: params.comparisonTo, days: expectedDates.length }, norms: params.norms,
-    rows, daily: retainReportDaily ? [...reportDaily.values()].sort((a, b) => a.date.localeCompare(b.date) || a.unit.localeCompare(b.unit, "ru")) : [], transfers,
+    rows: output.rows, daily: retainReportDaily ? [...reportDaily.values()].sort((a, b) => a.date.localeCompare(b.date) || a.unit.localeCompare(b.unit, "ru")) : [], transfers,
     totals, excludedIncompleteRows, populationFiltered: params.includeIncomplete ? undefined : true,
     summary: {
-      rowCount: params.groupBy === "day" ? reportDaily.size : rows.length,
-      totalRowCount: atomicRows.length, skuCount: new Set(atomicRows.map((row) => row.sku)).size,
+      rowCount: params.groupBy === "day" ? reportDaily.size : output.rows.length,
+      totalRowCount: allAtoms.length, skuCount: new Set(allAtoms.map((row) => row.sku)).size,
       stockCost,
-      ...(stockCost !== null && atomicRows.some(row => row.closingCostFromEntry) ? { stockCostFromEntry: true } : {}),
-      noSalesCount: atomicRows.filter((row) => row.risks.includes("no-sales")).length,
-      overstockCount: atomicRows.filter((row) => row.risks.includes("overstock")).length,
-      deficitCount: atomicRows.filter((row) => row.risks.includes("deficit")).length,
-      stagnantCount: atomicRows.filter((row) => row.risks.includes("stagnant")).length,
+      ...(stockCost !== null && allAtoms.some(row => row.closingCostFromEntry) ? { stockCostFromEntry: true } : {}),
+      noSalesCount: allAtoms.filter((row) => row.risks.includes("no-sales")).length,
+      overstockCount: allAtoms.filter((row) => row.risks.includes("overstock")).length,
+      deficitCount: allAtoms.filter((row) => row.risks.includes("deficit")).length,
+      stagnantCount: allAtoms.filter((row) => row.risks.includes("stagnant")).length,
       frozen30Cost: sumFrozen("d30"), frozen60Cost: sumFrozen("d60"), frozen90Cost: sumFrozen("d90"),
       costCoveragePct: !costCoverages.length ? null : costCoverages.some((value) => value === null) ? null
         : costCoverages.reduce<number>((total, value) => total + value!, 0) / costCoverages.length,
@@ -1853,7 +1909,7 @@ export async function getTurnoverRow(request: TurnoverRequest, reloadReader = ge
     // seeds unobserved shops, so consolidated details retain the original scope.
     if (params.profile !== "sample") scoped = { ...params, sku };
   }
-  const report = await buildBoundReport(scoped, requestedTo, readiness, true, reloadReader);
+  const report = await buildBoundReport(scoped, requestedTo, readiness, { kind: "detail", rows: [] as TurnoverRow[] }, reloadReader);
   const row = report.rows.find(candidate => candidate.key === auditGroup);
   if (!row) throw Object.assign(new Error("Строка не найдена. Сформируйте отчёт заново."), { statusCode: 404 });
   return { row, generatedAt: report.generatedAt };

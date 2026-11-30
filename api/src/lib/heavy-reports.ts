@@ -2,6 +2,7 @@ import { fork } from 'node:child_process';
 import { assertReloadReady } from '../services/reload-readiness.js';
 import type { Response } from 'express';
 import { checkReportMemory } from './report-memory.js';
+import { ReportUnavailableError } from './http.js';
 
 export type HeavyReport = {
   kind: 'turnover-preview' | 'turnover-row' | 'turnover-xlsx' | 'compensation-preview' | 'compensation-xlsx';
@@ -51,7 +52,7 @@ async function streamWorker(worker: URL, res: Response, report: HeavyReport, che
       if (res.headersSent) { res.destroy(); return; }
       res.removeHeader('Content-Disposition');
       res.removeHeader('Content-Type');
-      throw failure ?? Object.assign(new Error('Процесс формирования отчёта завершился без результата.'), {statusCode: 503});
+      throw failure ?? new ReportUnavailableError('Процесс формирования отчёта завершился без результата.');
     }
     res.end();
   } finally {
@@ -74,7 +75,7 @@ export function createHeavyReportSender(worker: URL, guard: () => Promise<void>,
     if (busy) {
       if (wake) {
         res.setHeader('Retry-After', '5');
-        throw Object.assign(new Error('Два отчёта уже запрошены. Повторите запрос позже.'), {statusCode: 503});
+        throw new ReportUnavailableError('Два отчёта уже запрошены. Повторите запрос позже.');
       }
       const granted = await new Promise<boolean>(resolve => {
         const closed = () => { wake = undefined; resolve(false); };

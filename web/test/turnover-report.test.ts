@@ -1175,6 +1175,24 @@ test("A → B → A ignores late results even when older transports still delive
   assert.equal(workbooks.count, 0);
 });
 
+test("reduced motion shows elapsed time instead of a frozen bar, then the report refusal replaces it", async t => {
+  const app = await browser.session(t);
+  const { page, previews } = app;
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await app.goto();
+  await setDates(page);
+  await loadButton(page).click();
+  const pending = await previews.at(0);
+  const timer = page.getByRole("timer");
+  await timer.filter({ hasText: /Прошло 0:0[1-9]/ }).waitFor();
+  assert.equal(await page.getByRole("progressbar").count(), 0);
+  const reason = "Недостаточно памяти для этого отчёта. Уменьшите период или уточните фильтры.";
+  await pending.fulfill({ status: 503, json: { code: "REPORT_UNAVAILABLE", error: reason } });
+  await page.getByRole("alert").filter({ hasText: reason }).waitFor();
+  assert.equal(await timer.count(), 0);
+  assert.equal(await loadButton(page).isEnabled(), true);
+});
+
 test("JSON cancellation and failure never enable Excel; retry can load an empty selection", async t => {
   const app = await browser.session(t);
   const { page, previews } = app;
