@@ -422,6 +422,9 @@ export async function getMarketingCompensationReport(
     if (!activityRules.length) activity.issues.push(issue("missing_rule", "У активности нет правил скидки."));
     const schedules = new Map<string, Schedule[]>();
     for (const rule of activityRules) {
+      const windowFrom = Math.max(from, boundary(rule.data_nachala) ?? from);
+      const windowTo = Math.min(to, boundary(rule.data_okonchaniya, true) ?? to);
+      if (windowFrom >= windowTo) continue;
       const discount = discountByKey.get(ref(rule.skidka_natsenka_key));
       if (!discount || discount.deletion_mark === true) { activity.issues.push(issue("missing_rule", "Не найдено действующее правило скидки.")); continue; }
       const rate = titlePercentage ? titlePercentage.rate : parseCompensationPercentage(discount.description);
@@ -430,9 +433,6 @@ export async function getMarketingCompensationReport(
       const segment = segmentByKey.get(segmentKey);
       if (!segment || segment.deletion_mark === true) { activity.issues.push(issue("missing_segment", "Не найден сегмент номенклатуры правила скидки.")); continue; }
       if (!segmentKey || !membershipStats.has(segmentKey)) { activity.issues.push(issue("empty_segment", `В сегменте «${text(segment.description) ?? segmentKey}» нет загруженной номенклатуры.`)); continue; }
-      const windowFrom = Math.max(from, boundary(rule.data_nachala) ?? from);
-      const windowTo = Math.min(to, boundary(rule.data_okonchaniya, true) ?? to);
-      if (windowFrom >= windowTo) continue;
       const explicitStore = ref(rule.magazin_key);
       const branchKeys = explicitStore ? [explicitStore] : raw.dlya_vseh_magazinov === true
         ? allStoreKeys : listedStores;

@@ -281,6 +281,29 @@ test("compensation calculates only the first contiguous certified overlap despit
   });
 });
 
+test("a promotion ending mid-period includes its last day and ignores out-of-scope rules", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set data_okonchaniya_deystviya='2026-09-15' where ref_key='b'");
+    await tx.$executeRawUnsafe(`insert into document_marketingovaya_aktsiya_skidki_natsenki values
+      ('b',null,'old-rule','s1','2026-09-02','2026-09-07'),
+      ('b',null,'late-rule','s1','2026-09-16','2026-09-30')`);
+    await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah values
+      ('last','2026-09-15 23:59:59','s1',true,false),('late','2026-09-16','s1',true,false)`);
+    await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
+      ('last',null,'i',null,2,100,200),('late',null,'i',null,9,100,900)`);
+    const retail = [{ from: "2026-09-08", to: "2026-10-01" }];
+    const report = await getMarketingCompensationReport({
+      from: new Date("2026-09-01"), to: new Date("2026-10-01"), activityKey: "b", calculationMode: "retail-rule"
+    }, async () => compensationReadiness(retail, retail));
+    assert.deepEqual(report.totals, { compensation: 20, knownCompensation: 20, incompleteRows: 0 });
+    const [activity] = report.activities;
+    assert.deepEqual([activity.from, activity.to, activity.issues], ["2026-09-08", "2026-09-16", []]);
+    assert.deepEqual(activity.branches[0].rows.map(r => [r.quantity, r.compensation]), [[2, 20]]);
+  });
+});
+
 test("purchase-title prices exact movements by store, dimensions and timestamp and fails closed without proof", {
   skip: !process.env.ANALYTICS_TEST_DATABASE_URL
 }, async () => {
@@ -427,7 +450,7 @@ test("purchase-title prices exact movements by store, dimensions and timestamp a
     partialWorkbook.getWorksheet("Компенсации")!.eachRow(row => {
       if (row.getCell(1).text === "ОБЩИЙ ИТОГ") partialTotals.push([row.getCell(5).value, row.getCell(6).value]);
     });
-    assert.deepEqual(partialTotals, [["Не рассчитано", 300]]);
+    assert.deepEqual(partialTotals, [[null, 300]]);
     const issueRows: string[] = [];
     partialWorkbook.getWorksheet("Диагностика")!.eachRow(row => {
       if (row.getCell(6).text === "purchase_price_unverified") issueRows.push(row.getCell(7).text);

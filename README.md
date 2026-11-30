@@ -685,8 +685,9 @@ The authenticated admin/marketing endpoints are:
   also sends `acceptedFrom` and `acceptedToExclusive` to pin its calculated dates.
 
 API periods are half-open, midnight calendar dates, at most 366 days; omit
-`activityKey` for all activities. Activity and rule end calendar days are
-included. Quantities are posted, non-deleted retail-report sales minus return
+`activityKey` for all activities. A promotion is calculated through its last
+day even when the report extends beyond it. Rule end calendar days are included.
+Quantities are posted, non-deleted retail-report sales minus return
 lines within the intersection of the calculated, activity and rule periods.
 Identical membership/rules do not duplicate quantity within an activity;
 separate activities remain independent. Items and characteristics come from the
@@ -762,9 +763,9 @@ with a known item key. Receipt barcodes are not substituted for item-card barcod
 компенсации исключаются из сайта и Excel. Флажок **«Включить строки без полного расчёта»**
 (`includeIncomplete=true`, default=false) возвращает их. Пустые штрихкоды/артикулы
 не исключают рассчитанную строку и не выводятся отдельными «Нет данных».
-Число исключённых строк/блоков и ограничения остаются видимыми; рассчитанная часть
-никогда не подписывается полным итогом. При отсутствии рассчитанных строк показывается
-сообщение об отборе, а не фиктивный ноль.
+Рассчитанная сумма показана первой. Если расчёт неполный, она подписана
+«Рассчитанная часть», а причины и число строк без суммы приведены отдельно.
+Если ни одной суммы нет, отчёт не показывает фиктивный ноль.
 Переключатель **«Показать без движений»** независимо возвращает доказанно пустые акции.
 Продажа с полным возвратом и возвратные корректировки сохраняются, если расчёт полный;
 отсутствие движения и неполнота расчёта — разные признаки.

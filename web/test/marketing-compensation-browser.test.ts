@@ -260,7 +260,7 @@ test("partial coverage keeps search and drill-down local and pins Excel to the d
   data.coverage = { ...data.coverage, status: "partial", from: data.from, toExclusive: data.to };
   data.totals = { compensation: null, knownCompensation: 987.65, incompleteRows: 1 };
   const full = {
-    ...activity, name: "Акция Напитки", endsOn: "2026-11-06", from: data.from, to: data.to, issues: [],
+    ...activity, name: "Акция Напитки", from: data.from, to: "2026-11-04", issues: [],
     totals: { compensation: 120, knownCompensation: 120, incompleteRows: 0 },
     branches: [{
       key: "shop-a", name: "Магазин Север", hasSales: true, hasReturns: false, issues: [],
@@ -268,7 +268,7 @@ test("partial coverage keeps search and drill-down local and pins Excel to the d
       rows: [{
         itemKey: "item-a", characteristicKey: null, name: "Товар без штрихкода", barcode: null,
         price: 100, quantity: 6, discountPct: 20, unitCompensation: 20, compensation: 120,
-        from: data.from, to: data.to, issues: []
+        from: data.from, to: "2026-11-04", issues: []
       }]
     }]
   };
@@ -291,6 +291,8 @@ test("partial coverage keeps search and drill-down local and pins Excel to the d
   assert.match(await snack.innerText(), /73,25\s*₸/);
   assert.match(await snack.innerText(), /Рассчитанная часть/);
   assert.match(await result(page).innerText(), /987,65\s*₸/);
+  assert.doesNotMatch(await result(page).innerText(), /Не рассчитано|Нужна проверка/);
+  assert.equal(await result(page).getByRole("alert").count(), 0);
   await page.setViewportSize({ width: 375, height: 800 });
 
   const search = dialog.getByRole("searchbox", { name: "Поиск по акциям" });
@@ -298,7 +300,7 @@ test("partial coverage keeps search and drill-down local and pins Excel to the d
   await snack.waitFor({ state: "hidden" });
   assert.match(await result(page).innerText(), /987,65\s*₸/, "local search must not turn the server subtotal into a filtered total");
   const drinks = table.getByRole("button", { name: "Акция Напитки" });
-  await table.getByRole("row").filter({ hasText: "Акция Напитки" }).getByText(/02\.11\.2026 — 04\.11\.2026 · Магазинов: 1/).waitFor();
+  await table.getByRole("row").filter({ hasText: "Акция Напитки" }).getByText(/02\.11\.2026 — 03\.11\.2026 · Магазинов: 1/).waitFor();
   await drinks.press("Enter");
   await table.getByRole("button", { name: "Магазин Север" }).click();
   const product = table.getByRole("button", { name: "Товар без штрихкода" });
@@ -375,7 +377,7 @@ test("unavailable coverage is inspectable without totals or export, with focus c
   await route.fulfill({ json: data });
   await openReport(page).waitFor();
   assert.equal(await openReport(page).evaluate(el => document.activeElement === el), true);
-  const unavailable = "В запрошенном периоде нет подтверждённых дней. Компенсация не рассчитана.";
+  const unavailable = "В запрошенном периоде нет подтверждённых дней для расчёта.";
   await page.getByText(unavailable, { exact: true }).waitFor();
   assert.equal(await excel(page).count(), 0);
   await openReport(page).press("Enter");

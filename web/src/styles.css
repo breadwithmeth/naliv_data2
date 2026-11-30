@@ -3601,10 +3601,6 @@ select:focus {
   align-items: flex-start;
 }
 
-.compensation-dialog-header .compensation-incomplete {
-  color: #7a430d;
-}
-
 .compensation-method,
 .compensation-issues {
   min-width: 0;
@@ -3639,9 +3635,7 @@ select:focus {
 }
 
 .compensation-issues {
-  color: #7a430d;
-  border-color: #e8d7b7;
-  background: #fffbf3;
+  color: #475467;
   font-size: 13px;
 }
 
@@ -3729,13 +3723,6 @@ select:focus {
   color: #1d2939;
   font-size: 16px;
   font-weight: 600;
-}
-
-.compensation-incomplete {
-  margin: 0;
-  color: #7a430d;
-  font-size: 13px;
-  line-height: 1.6;
 }
 
 .compensation-dialog [hidden] {

@@ -48,6 +48,15 @@ export function isCompleteCompensationRow(row: CompensationRow): boolean {
     && Number.isFinite(row.compensation);
 }
 
+export function branchHasCalculatedRows(branch: CompensationBranch): boolean {
+  return branch.rows.some(isCompleteCompensationRow);
+}
+
+/** A zero subtotal with no calculable rows is an empty sum, not a calculated amount. */
+export function calculatedSubtotal(known: number | null, hasCalculatedRows: boolean): number | null {
+  return Number.isFinite(known) && (known !== 0 || hasCalculatedRows) ? known : null;
+}
+
 /** A presentation projection only: financial totals and source issues stay authoritative. */
 export function projectCompensationReport(
   report: MarketingCompensationReport,

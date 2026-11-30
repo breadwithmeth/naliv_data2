@@ -9,8 +9,8 @@ import type {
   CompensationTotals, MarketingCompensationReport
 } from "./marketing-compensation-types.js";
 import {
-  type CompensationBasis, compensationBases, isInactiveCompensationActivity, isInactiveCompensationBranch,
-  projectCompensationReport
+  type CompensationBasis, branchHasCalculatedRows, calculatedSubtotal, compensationBases,
+  isInactiveCompensationActivity, isInactiveCompensationBranch, projectCompensationReport
 } from "./marketing-compensation-presentation.js";
 
 const unavailable = "Нет данных";
@@ -27,6 +27,8 @@ const border: Partial<ExcelJS.Borders> = {
   right: { style: "thin", color: { argb: "FFD9D9D9" } }
 };
 type BranchBlock = { activity: CompensationActivity; branch: CompensationBranch };
+const blockHasCalculatedRows = ({ branch }: BranchBlock) => branchHasCalculatedRows(branch);
+const subtotalStatus = (subtotal: number | null) => subtotal === null ? "Нет данных для суммы" : "Рассчитанная часть";
 type StreamingSheet = ExcelJS.Worksheet & { commit(): void };
 type StreamingWorkbook = ExcelJS.stream.xlsx.WorkbookWriter & { zip: EventEmitter & { abort(): void } };
 
@@ -105,37 +107,26 @@ function reportNote(report: MarketingCompensationReport, basis: CompensationBasi
   const { coverage } = report;
   const requested = `Запрошенный период: ${period(coverage.requestedFrom, coverage.requestedToExclusive)} (включительно).`;
   if (coverage.status === "unavailable") {
-    return `${requested}\nПериод расчёта: нет подтверждённых закрытых дней. Компенсация не рассчитана.\nРежим: ${basis.title}.`;
+    return `${requested}\nПериод расчёта: нет подтверждённых закрытых дней.\nРежим: ${basis.title}.`;
   }
   const effective = `Период расчёта: ${period(coverage.from, coverage.toExclusive)} (включительно).`;
   const dates = coverage.status === "partial" ? `${requested}\n${effective} Дни вне расчётного периода не включены в суммы.` : effective;
-  const exclusions = report.includeIncomplete ? "" : ` Исключено строк без полного расчёта: ${report.excludedIncompleteRows ?? 0}; блоков без расчёта: ${report.excludedIncompleteBlocks ?? 0}.`;
+  const missingRows = Math.max(report.totals.incompleteRows, report.excludedIncompleteRows ?? 0);
+  const omissions = `${missingRows ? ` Строк без расчёта: ${missingRows}.` : ""}${report.excludedIncompleteBlocks ? ` Скрыто блоков: ${report.excludedIncompleteBlocks}.` : ""}`;
   const priceCaveat = report.calculationMode === "purchase-title"
     ? " Привязка вида закупа — по текущей карточке магазина; возврат — на дату и в магазине движения." : "";
-  return `${dates}\nРежим: ${basis.title}.${priceCaveat} Для другого расчёта переключите режим на сайте и повторите выгрузку. ${report.includeIncomplete ? "Нет данных — показатель неизвестен; " : ""}0 — известный ноль. Рассчитанная часть не заменяет полный итог.${exclusions}`;
+  return `${dates}\nРежим: ${basis.title}.${priceCaveat} Рассчитанная часть не заменяет полный итог.${omissions}`;
 }
-function totalRows(worksheet: ExcelJS.Worksheet, label: string, totals: CompensationTotals, includeIncomplete = false, filtered = false): void {
-  if ((incomplete(totals) || filtered) && !includeIncomplete) {
-    const row = worksheet.addRow([`${label} · рассчитанная часть, не полный итог`, null, null, null, null, null,
-      Number.isFinite(totals.knownCompensation) ? totals.knownCompensation : null]);
-    worksheet.mergeCells(row.number, 1, row.number, 5);
-    styleRow(row, "total");
-    row.commit();
-    return;
-  }
+function totalRows(worksheet: ExcelJS.Worksheet, label: string, totals: CompensationTotals, hasCalculatedRows: boolean, filtered = false): void {
+  const partial = incomplete(totals) || filtered;
+  const subtotal = partial ? calculatedSubtotal(totals.knownCompensation, hasCalculatedRows) : null;
   const row = worksheet.addRow([
-    `${label}${totals.incompleteRows ? ` · неполных строк: ${totals.incompleteRows}` : ""}`,
-    null, null, null, null, null, incomplete(totals) ? "Не рассчитано" : totals.compensation
+    partial ? `${label} · ${subtotalStatus(subtotal).toLocaleLowerCase("ru-RU")}` : label,
+    null, null, null, null, null, partial ? subtotal : totals.compensation
   ]);
   worksheet.mergeCells(row.number, 1, row.number, 5);
   styleRow(row, "total");
   row.commit();
-  if (incomplete(totals)) {
-    const known = worksheet.addRow(["Рассчитанная часть компенсации (не полный итог)", null, null, null, null, null, totals.knownCompensation]);
-    worksheet.mergeCells(known.number, 1, known.number, 5);
-    styleRow(known, "total");
-    known.commit();
-  }
 }
 function branchTotals(blocks: BranchBlock[]): CompensationTotals {
   let compensation = new Prisma.Decimal(0);
@@ -233,13 +224,14 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
   topRows(summary, "Маркетинговые компенсации", note, [
     "Магазин", "Акция", "Период расчёта", "Статус", "Компенсация, ₸", "Рассчитанная часть, ₸", "Подробности"
   ]);
-  const summaryTotal = (label: string, totals: MarketingCompensationReport["totals"], review = false, filtered = false) => {
-    const unknown = incomplete(totals) || (!includeIncomplete && filtered);
+  const summaryTotal = (label: string, totals: MarketingCompensationReport["totals"], blocks: BranchBlock[], review = false, filtered = false) => {
+    const unknown = incomplete(totals) || filtered;
+    const subtotal = unknown ? calculatedSubtotal(totals.knownCompensation,
+      totals.knownCompensation === 0 && blocks.some(blockHasCalculatedRows)) : null;
     const row = summary.addRow([
-      label, null, null, unknown || review ? !includeIncomplete && unknown ? "Расчёт неполный · рассчитанная часть" : "Нужна проверка" : "Рассчитано",
-      unknown ? includeIncomplete ? "Не рассчитано" : null : totals.compensation,
-      unknown && Number.isFinite(totals.knownCompensation) ? totals.knownCompensation : null,
-      totals.incompleteRows ? `Строк без расчёта: ${totals.incompleteRows}` : null
+      label, null, null, unknown ? subtotalStatus(subtotal) : review ? "См. диагностику" : "Рассчитано",
+      unknown ? null : totals.compensation, subtotal,
+      totals.incompleteRows ? `Строк без расчёта: ${totals.incompleteRows}` : review ? diagnosticsName : null
     ]);
     styleRow(row, "total");
     row.commit();
@@ -249,18 +241,19 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
       const { activity, branch } = block;
       const unknown = incomplete(branch.totals) || (!includeIncomplete && (branch.excludedIncompleteRows ?? 0) > 0);
       const review = needsReview(block) || unknown;
-      const status = review ? !includeIncomplete && unknown ? "Расчёт неполный · рассчитанная часть" : "Нужна проверка" : branch.hasSales ? "Рассчитано" : "Возвраты / корректировки";
+      const subtotal = unknown ? calculatedSubtotal(branch.totals.knownCompensation,
+        branch.totals.knownCompensation === 0 && branchHasCalculatedRows(branch)) : null;
+      const status = unknown ? subtotalStatus(subtotal) : review ? "См. диагностику" : branch.hasSales ? "Рассчитано" : "Возвраты / корректировки";
       const detail = branch.hasSales ? detailName : branch.hasReturns ? "Корректировки" : `${detailName} · Требует проверки`;
       const notes = [
         detail,
         ...(review && branch.hasReturns && !branch.hasSales ? ["возвраты / корректировки"] : []),
-        ...(unknown ? [`строк без расчёта: ${branch.totals.incompleteRows}`] : []),
+        ...(branch.totals.incompleteRows ? [`строк без расчёта: ${branch.totals.incompleteRows}`] : []),
         ...(review ? [diagnosticsName] : [])
       ];
       const row = summary.addRow([
         branch.name, activityLabel(activity), period(activity.from, activity.to), status,
-        unknown ? includeIncomplete ? "Не рассчитано" : null : branch.totals.compensation,
-        unknown && Number.isFinite(branch.totals.knownCompensation) ? branch.totals.knownCompensation : null,
+        unknown ? null : branch.totals.compensation, subtotal,
         notes.join(" · ")
       ]);
       styleRow(row);
@@ -268,24 +261,19 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
       if (++written % 256 === 0) await checkpoint();
     }
     summaryTotal(`Итого по магазину: ${storeBlocks[0].branch.name} · показанные акции`,
-      branchTotals(storeBlocks), storeBlocks.some(needsReview));
+      branchTotals(storeBlocks), storeBlocks, storeBlocks.some(needsReview));
   }
   const reportNeedsReview = incomplete(report.totals) || report.issues.length > 0
     || (includedBlocks.length === 0 && report.totals.compensation !== 0);
   if (withoutCoverage) {
     mergedRow(summary, "Расчёт недоступен: нет подтверждённых закрытых дней.");
-  } else if (includeIncomplete && (unresolvedActivities.size || reportNeedsReview)) {
-    mergedRow(summary, "Не удалось полностью рассчитать", true);
+  } else if (includeIncomplete && report.activities.some(activity => !activity.branches.length && unresolvedActivities.has(activity))) {
+    mergedRow(summary, "Примечания к расчёту");
     for (const activity of unresolvedActivities) {
+      if (activity.branches.length) continue;
       const row = summary.addRow([
-        null, activityLabel(activity), period(activity.from, activity.to), "Нужна проверка", null, null,
-        `${diagnosticsName} · ${activity.branches.length ? "есть ограничения расчёта активности" : "магазины не определены"}`
+        null, activityLabel(activity), period(activity.from, activity.to), "См. диагностику", null, null, diagnosticsName
       ]);
-      styleRow(row);
-      row.commit();
-    }
-    if (reportNeedsReview) {
-      const row = summary.addRow([null, "Весь отчёт", period(report.from, report.to), "Нужна проверка", null, null, diagnosticsName]);
       styleRow(row);
       row.commit();
     }
@@ -294,7 +282,8 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
   } else if (includedBlocks.length === 0 && !reportNeedsReview) {
     mergedRow(summary, noMovements);
   }
-  if (!withoutCoverage) summaryTotal("ОБЩИЙ ИТОГ", report.totals, reportNeedsReview || unresolvedActivities.size > 0 || reviewBlocks.length > 0, hasExclusions);
+  if (!withoutCoverage) summaryTotal("ОБЩИЙ ИТОГ", report.totals, includedBlocks,
+    reportNeedsReview || unresolvedActivities.size > 0 || reviewBlocks.length > 0, hasExclusions);
   await finishSheet(workbook, summary, signal);
 
   const createDetailSheet = (name: string, sheetNote = "") => {
@@ -307,6 +296,10 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
     ]);
     return detail;
   };
+  const totalBlocks = (detail: StreamingSheet, label: string, blocks: BranchBlock[]) => {
+    const totals = branchTotals(blocks);
+    totalRows(detail, label, totals, totals.knownCompensation === 0 && blocks.some(blockHasCalculatedRows));
+  };
   const writeStoreBlocks = async (detail: StreamingSheet, blocks: BranchBlock[]) => {
     for (const storeBlocks of storeGroups(blocks)) {
       mergedRow(detail, storeBlocks[0].branch.name, true);
@@ -317,25 +310,26 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
           itemRow(detail, item, basis);
           if (++written % 256 === 0) await checkpoint();
         }
-        totalRows(detail, "Итого по акции в магазине", branch.totals, includeIncomplete, (branch.excludedIncompleteRows ?? 0) > 0);
+        totalRows(detail, "Итого по акции в магазине", branch.totals, branch.totals.knownCompensation === 0 && branchHasCalculatedRows(branch),
+          (branch.excludedIncompleteRows ?? 0) > 0);
       }
-      totalRows(detail, "Итого по магазину · показанные акции", branchTotals(storeBlocks), includeIncomplete);
+      totalBlocks(detail, "Итого по магазину · показанные акции", storeBlocks);
     }
   };
   const main = createDetailSheet(detailName);
   await writeStoreBlocks(main, mainBlocks);
-  if (mainBlocks.length) totalRows(main, "ИТОГО по акциям с продажами", branchTotals(mainBlocks), includeIncomplete);
+  if (mainBlocks.length) totalBlocks(main, "ИТОГО по акциям с продажами", mainBlocks);
   if (reviewBlocks.length) {
     mergedRow(main, "Требует проверки", true);
     mergedRow(main, "Наличие продаж и возвратов не определено. Исходные строки сохранены; причины — на листе «Диагностика».");
     await writeStoreBlocks(main, reviewBlocks);
-    totalRows(main, "ИТОГО по блокам, требующим проверки", branchTotals(reviewBlocks), includeIncomplete);
+    totalBlocks(main, "ИТОГО по блокам, требующим проверки", reviewBlocks);
   }
   if (withoutCoverage) mergedRow(main, "Расчёт недоступен: нет подтверждённых закрытых дней.");
   else if (!mainBlocks.length && !reviewBlocks.length) mergedRow(main, hasExclusions && !correctionBlocks.length
     ? "Нет строк с полным расчётом. Исключённые строки и причины — на листе «Диагностика»."
     : reportNeedsReview || unresolvedActivities.size
-      ? "Расчёт неполный. Ограничения расчёта — на листе «Диагностика»."
+      ? "Примечания к расчёту — на листе «Диагностика»."
       : correctionBlocks.length ? "Возвраты показаны на листе «Корректировки»."
         : noMovements);
   await finishSheet(workbook, main, signal, mainBlocks.some(block => block.branch.rows.length > 0)
@@ -343,7 +337,7 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
   if (correctionBlocks.length) {
     const corrections = createDetailSheet("Корректировки", "Акции только с возвратами; суммы включены в общий итог сводки.");
     await writeStoreBlocks(corrections, correctionBlocks);
-    totalRows(corrections, "ИТОГО корректировок по возвратам", branchTotals(correctionBlocks), includeIncomplete);
+    totalBlocks(corrections, "ИТОГО корректировок по возвратам", correctionBlocks);
     await finishSheet(workbook, corrections, signal, correctionBlocks.some(block => block.branch.rows.length > 0));
   }
 

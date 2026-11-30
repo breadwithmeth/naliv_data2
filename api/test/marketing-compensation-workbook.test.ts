@@ -194,9 +194,9 @@ test("compensation XLSX preserves unknown totals and real zeros without partial-
   assert.deepEqual(values(zero).slice(2), [0, 0, 0, 0, 0]);
   const summary = workbook.getWorksheet("Компенсации")!;
   const incomplete = rows(summary).find(row => row.getCell(1).text === "Филиал А" && row.getCell(2).text === "Маркетинг А")!;
-  assert.deepEqual(values(incomplete).slice(3, 6), ["Нужна проверка", "Не рассчитано", 252.4]);
+  assert.deepEqual(values(incomplete).slice(3, 6), ["Рассчитанная часть", null, 252.4]);
   const total = rows(summary).find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.deepEqual(values(total).slice(3, 6), ["Нужна проверка", "Не рассчитано", 366.2]);
+  assert.deepEqual(values(total).slice(3, 6), ["Рассчитанная часть", null, 366.2]);
 });
 
 test("compensation XLSX keeps known store subtotals separate from an unknown report-wide total", async () => {
@@ -208,7 +208,7 @@ test("compensation XLSX keeps known store subtotals separate from an unknown rep
   assert.deepEqual(summary.filter(row => row.getCell(1).text.startsWith("Итого по магазину"))
     .map(row => row.getCell(5).value), [492.4, -126.2]);
   const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.deepEqual(values(total).slice(3, 6), ["Нужна проверка", "Не рассчитано", 366.2]);
+  assert.deepEqual(values(total).slice(3, 6), ["Рассчитанная часть", null, 366.2]);
 });
 
 test("compensation XLSX includes every diagnostic level with keys, dates and formula-safe messages", async () => {
@@ -286,8 +286,7 @@ test("compensation XLSX omits proven inactive blocks but keeps zero-net sales an
   report.totals = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
   const unknown = (await load(report)).getWorksheet("Компенсации")!;
   const total = rows(unknown).find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.deepEqual(values(total).slice(3, 6), ["Нужна проверка", "Не рассчитано", 0]);
-  assert.ok(rows(unknown).some(row => row.getCell(1).text === "Не удалось полностью рассчитать"));
+  assert.deepEqual(values(total).slice(3, 6), ["Нет данных для суммы", null, null]);
   assert.ok(!rows(unknown).some(row => row.getCell(1).text === "За выбранный период продаж и возвратов не было"));
 });
 
@@ -366,7 +365,7 @@ test("compensation XLSX retains false movement flags with unknown quantity in re
   const workbook = await load(report);
   const summary = rows(workbook.getWorksheet("Компенсации")!);
   const block = summary.find(row => row.getCell(1).text === "Филиал А" && row.getCell(2).text === "Маркетинг А")!;
-  assert.deepEqual(values(block).slice(3, 6), ["Нужна проверка", "Не рассчитано", 0]);
+  assert.deepEqual(values(block).slice(3, 6), ["Нет данных для суммы", null, null]);
   assert.match(block.getCell(7).text, /Детализация/);
   const detail = rows(workbook.getWorksheet("Детализация")!);
   assert.ok(detail.some(row => row.getCell(1).text === "Требует проверки"));
@@ -390,13 +389,13 @@ test("compensation XLSX shows activity-only and report blockers without inventin
   report.totals = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
   const workbook = await load(report);
   const summary = rows(workbook.getWorksheet("Компенсации")!);
-  assert.ok(summary.some(row => row.getCell(1).text === "Не удалось полностью рассчитать"));
+  assert.ok(summary.some(row => row.getCell(1).text === "Примечания к расчёту"));
   const scope = summary.find(row => row.getCell(2).text === "Маркетинг А")!;
   assert.equal(scope.getCell(1).value, null);
-  assert.equal(scope.getCell(4).value, "Нужна проверка");
+  assert.equal(scope.getCell(4).value, "См. диагностику");
   assert.match(scope.getCell(7).text, /Диагностика/);
   const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.deepEqual(values(total).slice(4, 6), ["Не рассчитано", 0]);
+  assert.deepEqual(values(total).slice(4, 6), [null, null]);
   const diagnostics = rows(workbook.getWorksheet("Диагностика")!);
   assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_branch"));
   assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_source"));
@@ -416,7 +415,7 @@ test("compensation XLSX does not hide an inactive-looking branch under unresolve
   report.totals = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
   const workbook = await load(report);
   const block = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(1).text === "Проверяемый магазин")!;
-  assert.equal(block.getCell(4).value, "Нужна проверка");
+  assert.equal(block.getCell(4).value, "См. диагностику");
   assert.ok(!rows(workbook.getWorksheet("Диагностика")!).some(row => row.getCell(6).text === "no_movements"));
 });
 
@@ -433,12 +432,12 @@ test("compensation XLSX retains a coverage issue even when movement flags and to
   report.totals = complete(0);
   const workbook = await load(report);
   const block = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(2).text === "Маркетинг А")!;
-  assert.equal(block.getCell(4).value, "Нужна проверка");
+  assert.equal(block.getCell(4).value, "См. диагностику");
   const diagnostics = rows(workbook.getWorksheet("Диагностика")!);
   assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_quantity"));
   assert.ok(diagnostics.some(row => row.getCell(6).text === "unresolved_movements"));
   const total = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.equal(total.getCell(4).value, "Нужна проверка");
+  assert.equal(total.getCell(4).value, "См. диагностику");
   assert.ok(!diagnostics.some(row => row.getCell(6).text === "no_movements"));
 });
 
@@ -468,12 +467,14 @@ test("compensation XLSX gives incomplete return-only totals review priority and 
   const report = fixture();
   report.includeIncomplete = true;
   const returned = report.activities[0].branches[1];
-  returned.totals = { compensation: -80, knownCompensation: 0, incompleteRows: 1 };
+  returned.rows = [item({ quantity: -1, discountPct: 0, unitCompensation: 0, compensation: 0 }),
+    item({ itemKey: "unpriced", price: null, compensation: null })];
+  returned.totals = { compensation: null, knownCompensation: 0, incompleteRows: 1 };
   report.activities[0].totals = { compensation: null, knownCompensation: 252.4, incompleteRows: 1 };
   report.totals = { compensation: null, knownCompensation: 492.4, incompleteRows: 1 };
   const summary = rows((await load(report)).getWorksheet("Компенсации")!);
   const block = summary.find(row => row.getCell(1).text === "Филиал Б" && row.getCell(2).text === "Маркетинг А")!;
-  assert.deepEqual(values(block).slice(3, 6), ["Нужна проверка", "Не рассчитано", 0]);
+  assert.deepEqual(values(block).slice(3, 6), ["Рассчитанная часть", null, 0]);
   assert.match(block.getCell(7).text, /Корректировки.*возврат/i);
 });
 
@@ -511,11 +512,11 @@ test("default compensation XLSX removes incomplete price groups from every finan
   const total = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
   assert.equal(total.getCell(5).value, null, "known part must not become a complete total");
   assert.equal(total.getCell(6).value, 366.2);
-  assert.match(total.getCell(4).text, /неполный/i);
+  assert.equal(total.getCell(4).text, "Рассчитанная часть");
   const diagnostics = rows(workbook.getWorksheet("Диагностика")!);
   assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_price"));
   assert.ok(diagnostics.some(row => row.getCell(4).text.includes("Скрытый возврат")));
-  assert.match(workbook.getWorksheet("Компенсации")!.getRow(2).getCell(1).text, /Исключено.*2/);
+  assert.match(workbook.getWorksheet("Компенсации")!.getRow(2).getCell(1).text, /Строк без расчёта: 2/);
 });
 
 test("default compensation XLSX all-filtered scopes are not no-movement or fabricated zero totals", async () => {
@@ -533,7 +534,7 @@ test("default compensation XLSX all-filtered scopes are not no-movement or fabri
   assert.doesNotMatch(summary.flatMap(values).join(" "), /продаж и возвратов не было|Не рассчитано/);
   const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
   assert.equal(total.getCell(5).value, null);
-  assert.equal(total.getCell(6).value, 0);
+  assert.equal(total.getCell(6).value, null);
   report.includeIncomplete = true;
   const restored = await load(report);
   assert.ok(rows(restored.getWorksheet("Детализация")!).some(row => row.getCell(2).text === "Без процента"));
@@ -547,7 +548,7 @@ test("default compensation XLSX never relabels a filtered source total as a comp
   const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
   assert.equal(total.getCell(5).value, null);
   assert.equal(total.getCell(6).value, 777);
-  assert.match(total.getCell(4).text, /неполный/i);
+  assert.equal(total.getCell(4).text, "Рассчитанная часть");
   const branch = summary.find(row => row.getCell(1).text === "Филиал А" && row.getCell(2).text === "Маркетинг А")!;
   assert.equal(branch.getCell(5).value, null);
   assert.equal(branch.getCell(6).value, 252.4);

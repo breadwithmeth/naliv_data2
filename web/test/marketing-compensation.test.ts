@@ -99,9 +99,8 @@ test("known compensation is never presented as the full total when calculation i
   data.includeIncomplete = true;
   const html = render(data);
   const summary = overall(html);
-  assert.match(summary, /Расчёт неполный/);
-  assert.match(summary, /Итого компенсация<\/dt><dd>Не рассчитано/);
-  assert.match(summary, /Рассчитанная часть/);
+  assert.match(summary, /Рассчитанная часть<\/dt><dd>/);
+  assert.doesNotMatch(summary, /Не рассчитано|Нужна проверка|role="alert"/);
   assert.match(summary, /73,25\s*₸/);
   assert.match(summary, /Строк без расчёта: 2/);
   assert.doesNotMatch(summary, /987,65/);
@@ -128,7 +127,7 @@ test("unknown scopes and unresolved quantity rows are retained despite false mov
     assert.ok(html.includes(name), `${name} remains available`);
   }
   assert.match(html, /Общее ограничение источника сохраняется/);
-  assert.match(html, /Нужна проверка/);
+  assert.match(html, /Нет данных для суммы/);
   assert.doesNotMatch(html, /<details[^>]*\sopen(?:=|>)/);
 });
 
@@ -159,7 +158,7 @@ test("incomplete status takes priority over the return-only label", () => {
   })]);
   data.totals = totals(null, -80, 1);
   const html = render(data);
-  assert.match(html, /Нужна проверка/);
+  assert.match(html, /-80,00\s*₸/);
   assert.match(html, /Рассчитанная часть/);
   assert.doesNotMatch(html, /Только возвраты \/ корректировки/);
 });
@@ -188,7 +187,7 @@ test("a missing-coverage branch is not mistaken for a safely inactive activity",
   data.includeIncomplete = true;
   const html = render(data);
   assert.match(html, /Акция с неподтверждёнными данными/);
-  assert.match(html, /Нужна проверка/);
+  assert.match(html, /Нет данных для суммы/);
   assert.doesNotMatch(html, /За выбранный период продаж и возвратов не было/);
 });
 
@@ -198,9 +197,8 @@ test("report-level limitations stay visible when all safely inactive activity bl
   data.includeIncomplete = true;
   data.issues = [{ code: "missing_source", message: "Общий источник для расчёта недоступен." }];
   const html = render(data);
-  assert.match(overall(html), /Не рассчитано/);
-  assert.match(overall(html), /Рассчитанная часть/);
-  assert.match(overall(html), /0,00\s*₸/);
+  assert.match(overall(html), /Нет данных для суммы/);
+  assert.doesNotMatch(overall(html), /Не рассчитано|0,00\s*₸/);
   assert.match(html, /Подробности проверки отчёта \(1\)/);
   assert.match(html, /Общий источник для расчёта недоступен/);
   assert.doesNotMatch(html, /За выбранный период продаж и возвратов не было|<details[^>]*\sopen(?:=|>)/);
@@ -215,15 +213,15 @@ test("default results exclude all-unusable scopes and distinguish filtered empti
   data.totals = totals(null, 0, 1);
   const html = render(data);
   assert.doesNotMatch(html, /<span>Неизвестная акция<\/span>|За выбранный период продаж и возвратов не было|Итого компенсация<\/dt><dd>Не рассчитано/);
-  assert.match(html, /Нет строк с полным расчётом/);
-  assert.match(html, /Исключено строк без полного расчёта: 1/);
+  assert.match(html, /Строк без расчёта: 1/);
   assert.match(html, /Включить строки без полного расчёта/);
-  assert.match(overall(html), /Рассчитанная часть, не полный итог/);
-  assert.match(overall(html), /0,00\s*₸/);
+  assert.match(overall(html), /Нет данных для суммы/);
+  assert.doesNotMatch(overall(html), /0,00\s*₸/);
   data.includeIncomplete = true;
   const restored = render(data);
   assert.match(restored, /<span>Неизвестная акция<\/span>/);
-  assert.match(overall(restored), /Итого компенсация<\/dt><dd>Не рассчитано/);
+  assert.match(overall(restored), /Нет данных для суммы/);
+  assert.doesNotMatch(overall(restored), /0,00\s*₸|Не рассчитано/);
 });
 
 test("default mixed results use authoritative calculated part without an unavailable full-total cell", () => {
@@ -234,8 +232,8 @@ test("default mixed results use authoritative calculated part without an unavail
   data.totals = totals(null, 73.25, 1);
   const html = render(data);
   assert.match(html, /Смешанный расчёт/);
-  assert.match(html, /Исключено строк без полного расчёта: 1/);
-  assert.match(overall(html), /Рассчитанная часть, не полный итог/);
+  assert.match(html, /Строк без расчёта: 1/);
+  assert.match(overall(html), /Рассчитанная часть/);
   assert.match(overall(html), /73,25\s*₸/);
   assert.doesNotMatch(overall(html), /Не рассчитано|200,00/);
 });
@@ -245,10 +243,26 @@ test("default filtered result cannot promote an authoritative source amount to a
     branches: [branch({ rows: [row(), row({ discountPct: Number.NaN })] })]
   })]);
   const html = render(data);
-  assert.match(overall(html), /Рассчитанная часть, не полный итог/);
+  assert.match(overall(html), /Рассчитанная часть/);
   assert.match(overall(html), /987,65\s*₸/);
   assert.doesNotMatch(overall(html), /Итого компенсация/);
-  assert.match(html, /Исключено строк без полного расчёта: 1/);
+  assert.match(html, /Строк без расчёта: 1/);
+});
+
+test("a calculated net zero remains visible alongside unpriced movements", () => {
+  const zero = totals(null, 0, 1);
+  const data = report([activity("net-zero", "Акция с полным возвратом", {
+    branches: [branch({ hasReturns: true, rows: [
+      row({ quantity: 0, compensation: 0 }), row({ price: null, compensation: null })
+    ], totals: zero })],
+    totals: zero
+  })]);
+  data.totals = zero;
+  for (const includeIncomplete of [false, true]) {
+    const summary = overall(render({ ...data, includeIncomplete }));
+    assert.match(summary, /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
+    assert.doesNotMatch(summary, /Нет данных для суммы|Не рассчитано/);
+  }
 });
 
 test("include-incomplete control is visible and unchecked before loading any result", () => {
@@ -376,7 +390,7 @@ test("activity-only blockers remain diagnosable without default financial scope 
   data.totals = totals(null);
   const html = render(data);
   assert.doesNotMatch(html, /<span>Область без филиала<\/span>/);
-  assert.match(html, /Нет строк с полным расчётом|блоков без расчёта: 1/);
+  assert.match(overall(html), /Скрыто блоков: 1/);
   assert.match(html, /Не определён филиал активности/);
   assert.doesNotMatch(overall(html), /Итого компенсация|Не рассчитано/);
 });

@@ -9,8 +9,8 @@ import type {
 } from "./api";
 import { formatNumber } from "./format";
 import {
-  type CompensationBasis, compensationBases, isInactiveCompensationActivity, isInactiveCompensationBranch,
-  projectCompensationReport
+  type CompensationBasis, branchHasCalculatedRows, calculatedSubtotal, compensationBases,
+  isInactiveCompensationActivity, isInactiveCompensationBranch, projectCompensationReport
 } from "../../api/src/services/marketing-compensation-presentation";
 
 type InclusiveDateRange = Required<Pick<ReportDateRange, "from" | "to">>;
@@ -24,7 +24,8 @@ type ReportSettings = {
 const moneyFormatter = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const decimalFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 6 });
 const dateFormatter = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" });
-const unavailableCoverage = "В запрошенном периоде нет подтверждённых дней. Компенсация не рассчитана.";
+const unavailableCoverage = "В запрошенном периоде нет подтверждённых дней для расчёта.";
+const noAmount = "Нет данных для суммы";
 
 function money(value: number | null): string {
   return value === null ? "Нет данных" : `${moneyFormatter.format(value)} ₸`;
@@ -49,8 +50,8 @@ function CoverageSummary({ coverage, announce = false }: { coverage: MarketingCo
     {coverage.status !== "unavailable" && coverage.from && coverage.toExclusive && <p className="compensation-note">
       <strong>В расчёте: {periodLabel(coverage.from, coverage.toExclusive)}</strong>
     </p>}
-    {coverage.status === "partial" && <p className="compensation-incomplete">За пределами этого периода расчёт не выполнялся.</p>}
-    {coverage.status === "unavailable" && <p className="compensation-incomplete">{unavailableCoverage}</p>}
+    {coverage.status === "partial" && <p className="compensation-note">В расчёт вошли только эти дни.</p>}
+    {coverage.status === "unavailable" && <p className="compensation-note">{unavailableCoverage}</p>}
   </div>;
 }
 
@@ -66,40 +67,47 @@ function isIncomplete(totals: Pick<CompensationTotals, "compensation" | "incompl
   return !Number.isFinite(totals.compensation) || totals.incompleteRows > 0;
 }
 
-function Totals({ totals, includeIncomplete, filtered }: { totals: MarketingCompensationReport["totals"]; includeIncomplete: boolean; filtered: boolean }) {
-  const incomplete = isIncomplete(totals) || filtered;
+function Totals({ report, filtered }: { report: MarketingCompensationReport; filtered: boolean }) {
+  const { totals, activities } = report;
+  const partial = isIncomplete(totals) || filtered;
+  const amount = partial ? calculatedSubtotal(totals.knownCompensation,
+    totals.knownCompensation === 0 && activities.some(activity => activity.branches.some(branchHasCalculatedRows))) : totals.compensation;
+  const missingRows = Math.max(totals.incompleteRows, report.excludedIncompleteRows ?? 0);
   return <div className="compensation-total-block">
-    <dl className="compensation-totals">
-      {!incomplete || includeIncomplete ? <div><dt>Итого компенсация</dt><dd>{incomplete ? "Не рассчитано" : money(totals.compensation)}</dd></div> : null}
-      {incomplete ? <div><dt>Рассчитанная часть, не полный итог</dt><dd>{money(totals.knownCompensation)}</dd></div> : null}
-    </dl>
-    {incomplete ? <p className="compensation-incomplete">Расчёт неполный. Строк без расчёта: {formatNumber(totals.incompleteRows)}. Причины — в подробностях проверки.</p> : null}
+    {amount === null ? <p className="compensation-note">{noAmount}.</p> : <dl className="compensation-totals">
+      <div><dt>{partial ? "Рассчитанная часть" : "Итого компенсация"}</dt><dd>{money(amount)}</dd></div>
+    </dl>}
+    {partial && <p className="compensation-note">
+      {missingRows > 0 ? `Строк без расчёта: ${formatNumber(missingRows)}. ` : ""}
+      {report.excludedIncompleteBlocks ? `Скрыто блоков: ${formatNumber(report.excludedIncompleteBlocks)}. ` : ""}
+      Причины — в подробностях отчёта.
+    </p>}
+    {partial && amount === null && missingRows > 0 && report.calculationMode === "purchase-title" &&
+      <p className="compensation-note">Можно отдельно проверить розничный расчёт, переключив режим.</p>}
   </div>;
 }
 
-function ScopeTotal({ totals, status, filtered = false }: { totals: CompensationTotals; status: string; filtered?: boolean }) {
+function ScopeTotal({ totals, status, hasCalculatedRows, filtered = false }: {
+  totals: CompensationTotals; status: string; hasCalculatedRows: boolean; filtered?: boolean;
+}) {
+  const partial = isIncomplete(totals) || filtered;
+  const amount = partial ? calculatedSubtotal(totals.knownCompensation, hasCalculatedRows) : totals.compensation;
   return <div className="compensation-scope-total">
-    {isIncomplete(totals) || filtered ? <>
-      <p className="compensation-line-total">{money(totals.knownCompensation)}</p>
-      <p className="compensation-incomplete">Рассчитанная часть, не полный итог</p>
-      <p className="compensation-note">Нужна проверка · Строк без расчёта: {formatNumber(totals.incompleteRows)}</p>
-    </> : <>
-      <p className="compensation-line-total">{money(totals.compensation)}</p>
-      <p className={status === "Нужна проверка" ? "compensation-incomplete" : "compensation-note"}>{status}</p>
-    </>}
+    {amount !== null && <p className="compensation-line-total">{money(amount)}</p>}
+    <p className="compensation-note">{partial ? amount === null ? noAmount : "Рассчитанная часть" : status}</p>
   </div>;
 }
 
 function branchStatus(branch: CompensationBranch): string {
-  if (isIncomplete(branch.totals)) return "Нужна проверка";
+  if (isIncomplete(branch.totals)) return "См. подробности";
   if (isInactiveCompensationBranch(branch)) return "Без движений";
-  if (!branch.hasSales && !branch.hasReturns) return "Нужна проверка";
+  if (!branch.hasSales && !branch.hasReturns) return "См. подробности";
   return !branch.hasSales && branch.hasReturns ? "Только возвраты / корректировки" : "Рассчитано";
 }
 
 function activityStatus(activity: CompensationActivity): string {
   if (isIncomplete(activity.totals) || !activity.branches.length || activity.issues.length
-    || activity.branches.some((branch) => branchStatus(branch) === "Нужна проверка")) return "Нужна проверка";
+    || activity.branches.some((branch) => branchStatus(branch) === "См. подробности")) return "См. подробности";
   if (isInactiveCompensationActivity(activity)) return "Без движений";
   return !activity.branches.some((branch) => branch.hasSales) && activity.branches.some((branch) => branch.hasReturns)
     ? "Только возвраты / корректировки" : "Рассчитано";
@@ -156,13 +164,15 @@ function ItemRow({ row, basis }: { row: CompensationRow; basis: CompensationBasi
 function BranchRow({ branch, basis }: { branch: CompensationBranch; basis: CompensationBasis }) {
   const disclosure = useDisclosure();
   const status = branchStatus(branch);
-  const hasDetails = branch.rows.length > 0 || branch.issues.length > 0 || status === "Нужна проверка";
+  const hasDetails = branch.rows.length > 0 || branch.issues.length > 0 || status === "См. подробности";
   return <>
     <tr>
       <th scope="row" className="compensation-item">{hasDetails
         ? <DisclosureButton label={branch.name} disclosure={disclosure} />
         : <span className="compensation-static-name">{branch.name}</span>}</th>
-      <td className="num"><ScopeTotal totals={branch.totals} status={status} filtered={(branch.excludedIncompleteRows ?? 0) > 0} /></td>
+      <td className="num"><ScopeTotal totals={branch.totals} status={status}
+        hasCalculatedRows={branch.totals.knownCompensation === 0 && branchHasCalculatedRows(branch)}
+        filtered={(branch.excludedIncompleteRows ?? 0) > 0} /></td>
     </tr>
     {hasDetails && <tr id={disclosure.id} className="compensation-detail" hidden={!disclosure.expanded}>
       <td colSpan={2}>
@@ -174,7 +184,7 @@ function BranchRow({ branch, basis }: { branch: CompensationBranch; basis: Compe
               <th scope="col" className="num">Сумма, ₸</th>
             </tr></thead>
             <tbody>{branch.rows.map((row) => <ItemRow key={JSON.stringify([row.itemKey, row.characteristicKey, row.from, row.to, row.price])} row={row} basis={basis} />)}</tbody>
-          </table> : <p className="compensation-note">Товарных строк нет. Отсутствие данных не означает ноль; проверьте подробности проверки.</p>}
+          </table> : <p className="compensation-note">Товарных строк для этого магазина нет.</p>}
           <Issues issues={branch.issues} label="Подробности проверки магазина" />
         </div>}
       </td>
@@ -199,13 +209,14 @@ const ActivityRow = memo(function ActivityRow({ activity, showInactive, basis, h
       </th>
       <td className="compensation-period-column">{period}</td>
       <td className="num"><ScopeTotal totals={activity.totals} status={activityStatus(activity)}
+        hasCalculatedRows={activity.totals.knownCompensation === 0 && activity.branches.some(branchHasCalculatedRows)}
         filtered={(activity.excludedIncompleteRows ?? 0) > 0 || (activity.excludedIncompleteBlocks ?? 0) > 0} /></td>
       <td className="num compensation-stores-column">{storeCount ? formatNumber(storeCount) : "—"}</td>
     </tr>
     <tr id={disclosure.id} className="compensation-detail" hidden={hidden || !disclosure.expanded}>
       <td colSpan={4}>
         {disclosure.visited && <div className="compensation-detail-content">
-          {!activity.branches.length && <p className="compensation-incomplete">Нужна проверка: магазины для акции не определены. Отсутствие данных не означает нулевую компенсацию.</p>}
+          {!activity.branches.length && <p className="compensation-note">Нет данных по магазинам этой акции.</p>}
           {stores.length > 0 && <table className="compensation-table compensation-stores" aria-label={`Магазины: ${activity.name}`}>
             <thead><tr>
               <th scope="col">Магазин</th>
@@ -251,8 +262,7 @@ export function CompensationResults({ report: source, showInactive, onShowInacti
     <section className="compensation-summary" aria-label="Общий итог компенсаций">
       <h3>{report.coverage.status === "partial" ? "Итог за подтверждённый период" : "Общий итог"}</h3>
       <p className="compensation-note">{basis.title}</p>
-      <Totals totals={report.totals} includeIncomplete={includeIncomplete} filtered={!includeIncomplete && filtered} />
-      {!includeIncomplete && filtered ? <p className="compensation-note">Исключено строк без полного расчёта: {formatNumber(excludedRows)}; блоков без расчёта: {formatNumber(excludedBlocks)}. Чтобы вернуть их на сайт и в Excel, включите «Включить строки без полного расчёта».</p> : null}
+      <Totals report={report} filtered={filtered} />
     </section>
     {(activities.length > 0 || (inactiveCount > 0 && onShowInactiveChange)) && <div className="compensation-preview-controls">
       {activities.length > 0 && <label className="compensation-field">
@@ -264,10 +274,12 @@ export function CompensationResults({ report: source, showInactive, onShowInacti
         <span>Показать без движений ({formatNumber(inactiveCount)})</span>
       </label>}
     </div>}
-    {!activities.length ? <div className="compensation-empty">
-      <h3>{filtered ? "Нет строк с полным расчётом" : noMovements ? noMovementsMessage : "Акций по выбранным условиям нет"}</h3>
-      <p>{filtered ? "Включите «Включить строки без полного расчёта», чтобы увидеть исключённые строки и области расчёта." : noMovements ? "Пустые акции можно вернуть переключателем «Показать без движений»." : "Выберите другой период или «Все акции». Если расчёт неполный, проверьте подробности."}</p>
-    </div> : null}
+    {!activities.length && (filtered
+      ? <p className="compensation-note">Чтобы увидеть исходные строки, включите «Включить строки без полного расчёта».</p>
+      : <div className="compensation-empty">
+        <h3>{noMovements ? noMovementsMessage : "Акций по выбранным условиям нет"}</h3>
+        <p>{noMovements ? "Пустые акции можно вернуть переключателем «Показать без движений»." : "Выберите другой период или «Все акции»."}</p>
+      </div>)}
     {activities.length > 0 && <>
       {noMovements && <p className="compensation-note">{noMovementsMessage}</p>}
       {!hasMatches && <div className="compensation-empty" role="status"><strong>Акции не найдены</strong><p>Измените запрос.</p></div>}
@@ -582,7 +594,7 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
           <p>Процент — только префикс названия правила скидки, например «18,57% в строке…». Название акции и числовое поле скидки не используются. Товары берутся из сегмента номенклатуры правила.</p>
         </>}
         <p>Количество — продажи со своим знаком минус абсолютное количество возвратов. Разные цены одного товара показаны отдельными строками. Компенсация на единицу = цена × процент ÷ 100. Компенсация строки = сумма на единицу × нетто количество по этой цене. Округление HALF_UP до двух знаков: сначала на единицу, затем по строке. Итоги — сумма округлённых строк, включая корректировки возвратов.</p>
-        <p>Расчёт выполняется только за подтверждённые дни. Периоды без данных не считаются нулевыми. При нехватке цены, процента или количества полный итог не рассчитывается; известная часть показана отдельно. Штрихкод и карточка товара сами по себе не определяют возможность расчёта.</p>
+        <p>В расчёт входят подтверждённые дни действия акции. При нехватке цены, процента или количества показываем рассчитанную часть и примечание. Отсутствие данных не означает ноль. Штрихкод и карточка товара сами по себе не определяют возможность расчёта.</p>
         <p>Один товар может входить в несколько активностей: компенсация рассчитывается для каждой отдельно, без распределения продаж между активностями.</p>
       </div>
     </details>
