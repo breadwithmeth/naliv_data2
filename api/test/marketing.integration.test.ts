@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { promisify } from "node:util";
 import cookieParser from "cookie-parser";
 import express from "express";
+import { sendReloadIncompleteError } from "../src/lib/http.js";
 import { installReloadFixture } from "./reload-fixture.js";
 
 const ZERO_REF = "00000000-0000-0000-0000-000000000000";
@@ -36,6 +38,7 @@ test("marketing attributes retail lines to promotions by store, period, item and
   process.env.PGSCHEMA = "pg_temp";
   // The rule set memoises for the cache TTL; tests need a fixture-fresh load.
   process.env.REPORT_CACHE_TTL_SECONDS = "0";
+  process.env.REPORT_CACHE_SYNC_POLL_SECONDS = "0";
   process.env.APP_ADMIN_EMAIL ??= "admin@test.local";
   process.env.APP_ADMIN_PASSWORD ??= "admin-test-password";
   process.env.APP_MARKETING_EMAIL ??= "marketing@test.local";
@@ -240,11 +243,73 @@ test("marketing attributes retail lines to promotions by store, period, item and
       assert.equal(empty.summary.promoRevenue, 0);
       assert.deepEqual(empty.promotions, []);
 
-      await fixture.verify();
+      // In June only June 1 and June 3 have certified retail data. Other sources
+      // still have pending work, including the promotion rules on the first request.
+      await fixture.verify(true);
+      await tx.$executeRawUnsafe(`truncate document_marketingovaya_aktsiya, document_marketingovaya_aktsiya_skidki_natsenki,
+        document_marketingovaya_aktsiya_magaziny, catalog_skidki_natsenki`);
       await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah
         (ref_key, date, posted, summa_dokumenta, magazin_key) values
-        ('certified','2026-06-02T15:00:00',true,123,'s1'),
-        ('uncertified','2026-06-03T15:00:00',true,456,'s1')`);
+        ('first','2026-06-01T15:00:00',true,123,'s1'),
+        ('gap','2026-06-02T15:00:00',true,999,'s1'),
+        ('later','2026-06-03T15:00:00',true,456,'s1')`);
+      const [plan] = await tx.$queryRaw<Array<{
+        manifest: { sources: unknown[]; recoveryJobs: unknown[]; requiredRecoveryJobCount: number;
+          recoveryJobsSha256: string; routineCycles: Record<string, unknown> };
+        source_sha256: string;
+      }>>`select manifest, source_sha256 from pg_temp.analytics_reload_plans`;
+      const promotion = {
+        key: "document_marketingovaya_aktsiya", entity: "Document_МаркетинговаяАкция", kind: "reference",
+        tables: ["document_marketingovaya_aktsiya", "document_marketingovaya_aktsiya_skidki_natsenki", "document_marketingovaya_aktsiya_magaziny"],
+        floor: null, required: true, recovery: true
+      };
+      const discounts = {
+        ...promotion, key: "catalog_skidki_natsenki", entity: "Catalog_СкидкиНаценки", tables: ["catalog_skidki_natsenki"]
+      };
+      const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value, (_key, node) =>
+        node && typeof node === "object" && !Array.isArray(node)
+          ? Object.fromEntries(Object.entries(node).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : node
+      )).digest("hex");
+      const promotionJob = {
+        jobKey: hash(promotion.key), cycleId: fixture.id, phase: "reference", source: promotion.key, sourceEntity: promotion.entity,
+        rangeStart: null, rangeEndExclusive: null, balancePeriod: null, required: true,
+        parentTable: promotion.tables[0], childTables: promotion.tables.slice(1)
+      };
+      const discountsJob = {
+        ...promotionJob, jobKey: hash(discounts.key), source: discounts.key, sourceEntity: discounts.entity,
+        parentTable: discounts.tables[0], childTables: []
+      };
+      const firstRetail = fixture.jobs.find(job => job.source === "retail" && job.rangeStart === "2026-06-01")!;
+      const laterRetail = {
+        ...firstRetail, jobKey: hash("retail:2026-06-03"), cycleId: randomUUID(), phase: "incremental",
+        rangeStart: "2026-06-03", rangeEndExclusive: "2026-06-04"
+      };
+      plan.manifest.sources.push(promotion, discounts);
+      plan.manifest.recoveryJobs.push(promotionJob, discountsJob);
+      plan.manifest.requiredRecoveryJobCount += 2;
+      plan.manifest.recoveryJobsSha256 = hash(plan.manifest.recoveryJobs);
+      plan.manifest.routineCycles[laterRetail.cycleId] = {
+        createdAt: "2026-06-04T00:00:00Z", window: { from: "2026-06-03", toExclusive: "2026-06-04" }, jobs: [laterRetail]
+      };
+      await tx.$executeRaw`update pg_temp.analytics_reload_plans set manifest=${JSON.stringify(plan.manifest)}::jsonb,revision=revision+1`;
+      for (const job of [promotionJob, discountsJob, laterRetail]) {
+        await tx.$executeRaw`insert into pg_temp.analytics_reload_jobs
+          (reload_id,job_key,cycle_id,phase,source_entity,range_start,range_end_exclusive,status,required)
+          values (${fixture.id}::uuid,${job.jobKey},${job.cycleId}::uuid,${job.phase},${job.sourceEntity},${job.rangeStart}::date,${job.rangeEndExclusive}::date,'pending',true)`;
+      }
+      const verify = (job: typeof promotionJob | typeof laterRetail, kind: "reference" | "dated", parentRows: number) => {
+        const emptyTable = { rows: 0, nullCounts: {}, resourceTotals: {}, sha256: "f".repeat(64), targetOnlyRows: 0 };
+        const evidence = {
+          manifestVersion: 1, jobKey: job.jobKey, sourceSha256: plan.source_sha256,
+          scope: { kind, rangeStart: job.rangeStart, rangeEndExclusive: job.rangeEndExclusive, balancePeriod: job.balancePeriod },
+          tables: Object.fromEntries([[job.parentTable, { ...emptyTable, rows: parentRows }], ...job.childTables.map(table => [table, emptyTable])])
+        };
+        return tx.$executeRaw`update pg_temp.analytics_reload_jobs set status='verified',source_rows=${parentRows},written_rows=${parentRows},
+          business_sha256=${"f".repeat(64)},verified_at=now(),source_sha256=${plan.source_sha256},verified_manifest=${JSON.stringify(evidence)}::jsonb where job_key=${job.jobKey}`;
+      };
+      await verify(firstRetail, "dated", 1);
+      await verify(laterRetail, "dated", 1);
+      await verify(discountsJob, "reference", 0);
       config.PGSCHEMA = fixture.namespace;
       // Capture the fixture transaction method before overriding the singleton.
       const queryFixture = tx.$queryRawUnsafe.bind(tx);
@@ -255,28 +320,67 @@ test("marketing attributes retail lines to promotions by store, period, item and
       // These imports read the test configuration only after the scoped environment is set.
       const { marketingRouter } = await import("../src/routes/marketing.js");
       const { sessionCookieName, signSession } = await import("../src/middleware/auth.js");
-      const { getReloadReadiness } = await import("../src/services/reload-readiness.js");
-      const readiness = await getReloadReadiness();
-      assert.equal(readiness.status, "ready", readiness.binding);
       const app = express();
       app.use(cookieParser());
       app.use("/api/marketing", marketingRouter);
+      app.use((error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+        if (!sendReloadIncompleteError(error, res)) next(error);
+      });
       const server = app.listen(0, "127.0.0.1");
       await once(server, "listening");
       const address = server.address();
       assert.ok(address && typeof address !== "string");
       try {
-        const response = await fetch(`http://127.0.0.1:${address.port}/api/marketing?from=2026-05-31&to=2026-06-04`, {
+        const overview = (from: string, to: string) => fetch(`http://127.0.0.1:${address.port}/api/marketing?from=${from}&to=${to}`, {
           headers: { cookie: `${sessionCookieName}=${signSession({email: "marketing@test.local", role: "marketing"})}` }
         });
-        const body = await response.text();
-        assert.equal(response.status, 200, body.replaceAll(/<[^>]*>/g, " ").slice(0, 1600));
-        const payload = JSON.parse(body);
-        assert.equal(payload.summary.totalRevenue, 123, "exclude the physically present but unverified day");
+        const pending = await overview("2026-05-31", "2026-06-04");
+        assert.equal(pending.status, 503);
+        assert.equal(pending.headers.get("cache-control"), "no-store");
+        assert.equal((await pending.json()).code, "ANALYTICS_RELOAD_INCOMPLETE");
+
+        await verify(promotionJob, "reference", 0);
+        await tx.$executeRaw`update pg_temp.analytics_reload_jobs set status='pending' where job_key=${discountsJob.jobKey}`;
+        await tx.$executeRaw`update pg_temp.analytics_reload_plans set revision=revision+1`;
+        const pendingDiscounts = await overview("2026-05-31", "2026-06-04");
+        assert.equal(pendingDiscounts.status, 503);
+        assert.equal((await pendingDiscounts.json()).code, "ANALYTICS_RELOAD_INCOMPLETE");
+
+        await verify(discountsJob, "reference", 0);
+        await tx.$executeRaw`update pg_temp.analytics_reload_plans set revision=revision+1`;
+        const first = await overview("2026-05-31", "2026-06-04");
+        const firstBody = await first.text();
+        assert.equal(first.status, 200, firstBody.replaceAll(/<[^>]*>/g, " ").slice(0, 1600));
+        const payload = JSON.parse(firstBody);
+        assert.equal(payload.summary.totalRevenue, 123, "never bridge the retail gap");
+        assert.equal(payload.summary.promoRevenue, 0, "verified empty promotion sources allow a true zero");
         assert.deepEqual(payload.reloadCoverage, {
           status: "partial", requestedFrom: "2026-05-31", requestedToExclusive: "2026-06-04",
-          from: "2026-06-01", toExclusive: "2026-06-03", verifiedThrough: "2026-06-03", reason: "reloading"
+          from: "2026-06-01", toExclusive: "2026-06-02", verifiedThrough: "2026-06-02", reason: "reloading"
         });
+
+        const later = await overview("2026-06-03", "2026-06-04");
+        const laterBody = await later.text();
+        assert.equal(later.status, 200, laterBody);
+        const laterPayload = JSON.parse(laterBody);
+        assert.equal(laterPayload.summary.totalRevenue, 456);
+        assert.deepEqual(laterPayload.reloadCoverage, {
+          status: "verified", requestedFrom: "2026-06-03", requestedToExclusive: "2026-06-04",
+          from: "2026-06-03", toExclusive: "2026-06-04", verifiedThrough: "2026-06-02", reason: null
+        });
+
+        const query = tx.$queryRaw.bind(tx);
+        let changed = false;
+        prisma.$queryRaw = (async (...args: Parameters<typeof query>) => {
+          if (!changed) {
+            changed = true;
+            await tx.$executeRaw`update pg_temp.analytics_reload_plans set revision=revision+1`;
+          }
+          return query(...args);
+        }) as typeof prisma.$queryRaw;
+        const changedDuringLoad = await overview("2026-06-03", "2026-06-04");
+        assert.equal(changedDuringLoad.status, 503);
+        assert.equal((await changedDuringLoad.json()).code, "ANALYTICS_RELOAD_INCOMPLETE");
       } finally {
         await promisify(server.close.bind(server))();
       }

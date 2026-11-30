@@ -317,13 +317,48 @@ test("partial coverage keeps search and drill-down local and pins Excel to the d
   await calculation.waitFor();
   await dialog.getByRole("button", { name: "Закрыть" }).click();
 
+  const filenames: string[] = [];
+  page.on("download", file => filenames.push(file.suggestedFilename()));
   await excel(page).click();
   const workbook = await at(1);
   assert.deepEqual(Object.fromEntries(query(workbook)), {
-    from: "2026-11-02", to: "2026-11-05", calculationMode: "retail-rule", includeIncomplete: "true"
+    from: "2026-11-01", to: "2026-11-07", calculationMode: "retail-rule", includeIncomplete: "true",
+    acceptedFrom: "2026-11-02", acceptedToExclusive: "2026-11-05"
   });
   assert.deepEqual((await calls()).map(call => call.path), [reportPath, excelPath]);
-  await workbook.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="partial.xlsx"' }, body: "fixture" });
+  await workbook.fulfill({ status: 503, json: { error: "Обновите отчёт перед выгрузкой Excel." } });
+  const error = page.getByRole("alert").filter({ hasText: "Не удалось скачать Excel" });
+  await error.getByRole("button", { name: "Повторить", exact: true }).click();
+  const retried = await at(2);
+  assert.equal(retried.request().url(), workbook.request().url());
+  assert.deepEqual(filenames, [], "an unconfirmed range must not download a file");
+  const downloaded = page.waitForEvent("download");
+  await retried.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="partial.xlsx"' }, body: "fixture" });
+  assert.equal((await downloaded).suggestedFilename(), "partial.xlsx");
+});
+
+test("partial coverage limits the no-movements notice whether inactive promotions are hidden or shown", async t => {
+  const { page, at } = await session(t);
+  await setDates(page, "2026-11-06");
+  await loadReport(page).click();
+  const route = await at(0);
+  const data = emptyReport(route);
+  data.from = "2026-11-02";
+  data.to = "2026-11-05";
+  data.coverage = { ...data.coverage, status: "partial", from: data.from, toExclusive: data.to };
+  data.activities = [{
+    ...activity, from: "2026-11-02", to: "2026-11-04", issues: [], totals: { compensation: 0, knownCompensation: 0, incompleteRows: 0 },
+    branches: [{ key: "shop", name: "Магазин", hasSales: false, hasReturns: false, rows: [], issues: [],
+      totals: { compensation: 0, knownCompensation: 0, incompleteRows: 0 } }]
+  }];
+  await route.fulfill({ json: data });
+  await openReport(page).click();
+  const dialog = page.getByRole("dialog", { name: "Компенсации" });
+  const message = "За расчётный период продаж и возвратов не было";
+  await dialog.getByRole("heading", { name: message }).waitFor();
+  await dialog.getByRole("checkbox", { name: /Показать без движений/ }).check();
+  await dialog.getByRole("table", { name: "Акции", exact: true }).waitFor();
+  await dialog.getByText(message, { exact: true }).waitFor();
 });
 
 test("unavailable coverage is inspectable without totals or export, with focus carried through loading", async t => {

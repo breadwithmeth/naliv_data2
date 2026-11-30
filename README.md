@@ -654,7 +654,8 @@ and purchasing return HTTP 503 with `Cache-Control: no-store` and
 `{"error":"…","code":"ANALYTICS_RELOAD_INCOMPLETE"}`. Sales and year comparison
 are certified per completed day against receipts, income against retail reports.
 Marketing overview uses the first continuous verified retail interval in the
-requested period and displays its actual bounds; no overlap yields HTTP 503.
+requested period and displays its actual bounds. No overlap or pending promotion
+attribution sources yield HTTP 503 rather than a zero promotional total.
 Other partially covered open periods add `reloadCoverage` with `status:"partial",reason:"open_period"`. Year
 comparison certifies the current and previous periods independently in JSON and
 XLSX; an uncovered period keeps its n/a values with `unavailable` certification.
@@ -670,7 +671,8 @@ the activity-list request nor the calculation. Select the inclusive period and
 click **«Загрузить отчёт»** to calculate all activities. To filter by an activity,
 first click **«Загрузить список акций»**, select it, then load the report.
 Once ready, **«Открыть отчёт»** opens the loaded result without a new request.
-**«Скачать Excel»** uses the same filters and calculated period without opening the preview.
+**«Скачать Excel»** preserves both the selected period and the dates calculated
+in the preview. If those dates are no longer certified, download is refused.
 If the requested period is only partly certified, the report uses the first
 continuous overlap with verified closed retail days, shows both periods, and
 does not count unverified days as zero sales. If there is no such overlap,
@@ -679,7 +681,8 @@ The authenticated admin/marketing endpoints are:
 
 - `GET /api/marketing/compensations/activities?from=2026-09-01&to=2026-10-01`
 - `GET /api/marketing/compensations?from=2026-09-01&to=2026-10-01&activityKey=...`
-- `GET /api/marketing/compensations.xlsx` with the same filters.
+- `GET /api/marketing/compensations.xlsx` with the same filters. The preview
+  also sends `acceptedFrom` and `acceptedToExclusive` to pin its calculated dates.
 
 API periods are half-open, midnight calendar dates, at most 366 days; omit
 `activityKey` for all activities. Activity and rule end calendar days are

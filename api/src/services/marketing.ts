@@ -3,6 +3,24 @@ import { config } from "../config.js";
 import { prisma } from "../prisma.js";
 import { reportGeneration } from "../lib/report-generation.js";
 import type { SalesPeriod } from "./reports.js";
+import { ReloadIncompleteError, type ReloadReadinessState } from "./reload-readiness.js";
+
+const attributionTables = {
+  promotions: "document_marketingovaya_aktsiya",
+  rules: "document_marketingovaya_aktsiya_skidki_natsenki",
+  promotionStores: "document_marketingovaya_aktsiya_magaziny",
+  discounts: "catalog_skidki_natsenki",
+  segments: "catalog_segmenty_nomenklatury",
+  stores: "catalog_magaziny",
+  items: "catalog_nomenklatura"
+} as const;
+const attributionTableNames = new Set<string>(Object.values(attributionTables));
+
+export function requireMarketingAttribution(readiness: ReloadReadinessState): void {
+  const pending = readiness.sources.filter(({ table, status }) =>
+    attributionTableNames.has(table) && status !== "verified" && status !== "empty");
+  if (pending.length) throw new ReloadIncompleteError({ ...readiness, sources: pending }, "all");
+}
 
 function qualifiedTable(tableName: string) {
   const schema = `"${config.PGSCHEMA.replaceAll('"', '""')}"`;
@@ -209,7 +227,7 @@ function parseSegmentItems(schema: string | null | undefined) {
   return [...new Set(keys)];
 }
 
-let cachedRuleSet: { generation: number; expiresAt: number; rules: PromotionRuleSet } | null = null;
+let cachedRuleSet: { generation: number; readinessBinding: string | undefined; expiresAt: number; rules: PromotionRuleSet } | null = null;
 
 /**
  * Promotion documents, the stores they cover, and the discount rules they
@@ -217,19 +235,20 @@ let cachedRuleSet: { generation: number; expiresAt: number; rules: PromotionRule
  * repopulate new report caches with a stale rule set. Segment compositions are
  * parsed once per retained rule set instead of once per request.
  */
-async function loadPromotionRules(): Promise<PromotionRuleSet> {
+async function loadPromotionRules(readinessBinding?: string): Promise<PromotionRuleSet> {
   const ttlMs = config.REPORT_CACHE_TTL_SECONDS * 1000;
   const generation = reportGeneration.value;
-  if (ttlMs > 0 && cachedRuleSet?.generation === generation && cachedRuleSet.expiresAt > Date.now()) {
+  if (ttlMs > 0 && cachedRuleSet?.generation === generation &&
+      cachedRuleSet.readinessBinding === readinessBinding && cachedRuleSet.expiresAt > Date.now()) {
     return cachedRuleSet.rules;
   }
 
-  const promotionsTable = qualifiedTable("document_marketingovaya_aktsiya");
-  const promotionDiscountsTable = qualifiedTable("document_marketingovaya_aktsiya_skidki_natsenki");
-  const promotionStoresTable = qualifiedTable("document_marketingovaya_aktsiya_magaziny");
-  const discountsTable = qualifiedTable("catalog_skidki_natsenki");
-  const segmentsTable = qualifiedTable("catalog_segmenty_nomenklatury");
-  const storesTable = qualifiedTable("catalog_magaziny");
+  const promotionsTable = qualifiedTable(attributionTables.promotions);
+  const promotionDiscountsTable = qualifiedTable(attributionTables.rules);
+  const promotionStoresTable = qualifiedTable(attributionTables.promotionStores);
+  const discountsTable = qualifiedTable(attributionTables.discounts);
+  const segmentsTable = qualifiedTable(attributionTables.segments);
+  const storesTable = qualifiedTable(attributionTables.stores);
 
   const [ruleRows, storeRows, catalogStoreRows] = await Promise.all([
     prisma.$queryRaw<
@@ -346,18 +365,18 @@ async function loadPromotionRules(): Promise<PromotionRuleSet> {
 
   const ruleSet: PromotionRuleSet = { rules, promotions };
   cachedRuleSet = ttlMs > 0 && generation === reportGeneration.value
-    ? { generation, expiresAt: Date.now() + ttlMs, rules: ruleSet }
+    ? { generation, readinessBinding, expiresAt: Date.now() + ttlMs, rules: ruleSet }
     : null;
   return ruleSet;
 }
 
-export async function getMarketingReport(params: MarketingParams) {
+export async function getMarketingReport(params: MarketingParams, readinessBinding?: string) {
   const reportsTable = qualifiedTable("document_otchet_o_roznichnyh_prodazhah");
   const itemsTable = qualifiedTable("document_otchet_o_roznichnyh_prodazhah_tovary");
-  const storesTable = qualifiedTable("catalog_magaziny");
-  const nomenclatureTable = qualifiedTable("catalog_nomenklatura");
+  const storesTable = qualifiedTable(attributionTables.stores);
+  const nomenclatureTable = qualifiedTable(attributionTables.items);
   const whereSql = retailReportFilters(params);
-  const { rules, promotions } = await loadPromotionRules();
+  const { rules, promotions } = await loadPromotionRules(readinessBinding);
 
   const storeQuery = prisma.$queryRaw<
     Array<{ store_key: string; report_count: bigint | number; revenue: number | null }>

@@ -76,6 +76,31 @@ test("real affected routes authorize and validate before refusing missing reload
     const summary = workbook.getWorksheet("Компенсации")!;
     assert.match(summary.getCell("A2").text, /Запрошенный период.*01\.06\.2026/);
     assert.match(summary.getCell("A2").text, /Период расчёта: нет подтверждённых закрытых дней/);
+
+    const workbookPath = `${compensation}.xlsx?from=2026-06-01&to=2026-06-10`;
+    const pin = "acceptedFrom=2026-06-02&acceptedToExclusive=2026-06-09";
+    for (const invalid of [
+      `${workbookPath}&acceptedFrom=2026-06-02`,
+      `${workbookPath}&acceptedToExclusive=2026-06-09`,
+      `${workbookPath}&acceptedFrom=2026-06-02T00:00:00Z&acceptedToExclusive=2026-06-09`,
+      `${workbookPath}&acceptedFrom=2026-06-02&acceptedToExclusive=2026-06-31`,
+      `${workbookPath}&acceptedFrom=2026-06-09&acceptedToExclusive=2026-06-09`,
+      `${workbookPath}&acceptedFrom=2026-06-09&acceptedToExclusive=2026-06-02`,
+      `${workbookPath}&acceptedFrom=2026-05-31&acceptedToExclusive=2026-06-09`,
+      `${workbookPath}&acceptedFrom=2026-06-02&acceptedToExclusive=2026-06-11`,
+      `${workbookPath}&${pin}&acceptedFrom=2026-06-03`,
+      `${compensation}.xlsx?from=2026-06-01T00:00:00Z&to=2026-06-10&${pin}`
+    ]) {
+      const rejected = await get(invalid, marketing);
+      assert.equal(rejected.status, 400, invalid);
+      await rejected.json();
+    }
+    const refused = await get(`${workbookPath}&${pin}`, marketing);
+    assert.equal(refused.status, 503);
+    assert.equal(refused.headers.get("cache-control"), "no-store");
+    assert.equal(refused.headers.get("content-disposition"), null);
+    assert.match(refused.headers.get("content-type") ?? "", /^application\/json/);
+    assert.match((await refused.json()).error, /Обновите отчёт/);
     assert.equal((await get("/api/reports/turnover/options")).status, 503);
     assert.equal(financialReads, 0);
   } finally { await promisify(server.close.bind(server))(); prisma.$queryRaw = query; prisma.$queryRawUnsafe = unsafe; await prisma.$disconnect(); }

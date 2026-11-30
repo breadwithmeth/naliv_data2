@@ -235,6 +235,7 @@ export type ReportDateRange = {
 
 // Dashboard filters use inclusive dates; the wrappers convert the end exactly once.
 export type MarketingCompensationFilters = Required<ReportDateRange> & Pick<MarketingCompensationRequest, "activityKey" | "includeIncomplete" | "calculationMode">;
+type MarketingCompensationWorkbookFilters = MarketingCompensationFilters & { acceptedPeriod?: { from: string; toExclusive: string } };
 
 export type ReportRequest = ReportDateRange & {
   period: SalesPeriod;
@@ -1412,8 +1413,13 @@ export const api = {
     }
     return report;
   },
-  async marketingCompensationWorkbook(filters: MarketingCompensationFilters, signal?: AbortSignal, transfer?: ReportTransfer) {
-    const result = await downloadWorkbook(`/api/marketing/compensations.xlsx?${marketingCompensationParams(filters)}`, signal, transfer);
+  async marketingCompensationWorkbook(filters: MarketingCompensationWorkbookFilters, signal?: AbortSignal, transfer?: ReportTransfer) {
+    const params = marketingCompensationParams(filters);
+    if (filters.acceptedPeriod) {
+      params.set("acceptedFrom", filters.acceptedPeriod.from);
+      params.set("acceptedToExclusive", filters.acceptedPeriod.toExclusive);
+    }
+    const result = await downloadWorkbook(`/api/marketing/compensations.xlsx?${params}`, signal, transfer);
     signal?.throwIfAborted();
     return result;
   },

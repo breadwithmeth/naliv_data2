@@ -245,6 +245,8 @@ export function CompensationResults({ report: source, showInactive, onShowInacti
   }, 0);
   const noMovements = !filtered && report.activities.length > 0 && !isIncomplete(report.totals) && report.issues.length === 0
     && report.activities.every(isInactiveCompensationActivity);
+  const noMovementsMessage = report.coverage.status === "partial"
+    ? "За расчётный период продаж и возвратов не было" : "За выбранный период продаж и возвратов не было";
   return <>
     <section className="compensation-summary" aria-label="Общий итог компенсаций">
       <h3>{report.coverage.status === "partial" ? "Итог за подтверждённый период" : "Общий итог"}</h3>
@@ -263,11 +265,11 @@ export function CompensationResults({ report: source, showInactive, onShowInacti
       </label>}
     </div>}
     {!activities.length ? <div className="compensation-empty">
-      <h3>{filtered ? "Нет строк с полным расчётом" : noMovements ? "За выбранный период продаж и возвратов не было" : "Акций по выбранным условиям нет"}</h3>
+      <h3>{filtered ? "Нет строк с полным расчётом" : noMovements ? noMovementsMessage : "Акций по выбранным условиям нет"}</h3>
       <p>{filtered ? "Включите «Включить строки без полного расчёта», чтобы увидеть исключённые строки и области расчёта." : noMovements ? "Пустые акции можно вернуть переключателем «Показать без движений»." : "Выберите другой период или «Все акции». Если расчёт неполный, проверьте подробности."}</p>
     </div> : null}
     {activities.length > 0 && <>
-      {noMovements && <p className="compensation-note">За выбранный период продаж и возвратов не было</p>}
+      {noMovements && <p className="compensation-note">{noMovementsMessage}</p>}
       {!hasMatches && <div className="compensation-empty" role="status"><strong>Акции не найдены</strong><p>Измените запрос.</p></div>}
       <table className="compensation-table compensation-activities" aria-label="Акции" hidden={!hasMatches}>
         <thead><tr>
@@ -464,8 +466,9 @@ function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
     const active = requests.current;
     const accepted = ready?.report.coverage;
     if (!ready || !accepted || accepted.status === "unavailable" || !accepted.from || !accepted.toExclusive || active.report || active.excel) return;
-    // Scope Excel to the accepted preview even if newer days become certified before download.
-    const filters = { ...ready.filters, from: accepted.from, to: lastIncludedDate(accepted.toExclusive) };
+    // Keep the requested filters and separately scope Excel to the accepted partial preview.
+    const filters = accepted.status === "partial"
+      ? { ...ready.filters, acceptedPeriod: { from: accepted.from, toExclusive: accepted.toExclusive } } : ready.filters;
     const controller = new AbortController();
     active.excel = controller;
     const transfer = new ReportTransfer();

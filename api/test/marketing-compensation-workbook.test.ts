@@ -314,6 +314,7 @@ test("compensation XLSX shows requested and effective dates even with no calcula
   for (const sheet of workbook.worksheets) {
     assert.match(sheet.getCell("A2").text, /Запрошенный период.*01\.08\.2026–31\.10\.2026/);
     assert.match(sheet.getCell("A2").text, /Период расчёта.*01\.09\.2026–30\.09\.2026/);
+    assert.match(sheet.getCell("A2").text, /Дни вне расчётного периода не включены в суммы/);
   }
   const summary = rows(workbook.getWorksheet("Компенсации")!);
   assert.match(summary.flatMap(values).join(" "), /За расчётный период продаж и возвратов не было/);

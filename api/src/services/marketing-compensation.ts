@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { config } from "../config.js";
+import { ReportUnavailableError } from "../lib/http.js";
 import { prisma } from "../prisma.js";
 import type { CompensationActivity, CompensationActivityOption, CompensationBranch, CompensationIssue, CompensationRow, CompensationTotals, MarketingCompensationReport, MarketingCompensationRequest } from "./marketing-compensation-types.js";
 import { getReloadReadiness, readReloadReadiness, type ReloadReadinessState } from "./reload-readiness.js";
@@ -34,6 +35,14 @@ export const compensationQuerySchema = compensationPeriodSchema.and(z.object({
   calculationMode: z.enum(["purchase-title", "retail-rule"]).default("purchase-title"),
   includeIncomplete: z.preprocess(value => value === "true" ? true : value === "false" ? false : value, z.boolean().default(false))
 }));
+const calendarDay = z.string().date();
+export const compensationWorkbookQuerySchema = compensationQuerySchema.and(z.union([
+  z.object({ acceptedFrom: z.undefined(), acceptedToExclusive: z.undefined() }),
+  z.object({ from: calendarDay, to: calendarDay, acceptedFrom: calendarDay, acceptedToExclusive: calendarDay })
+    .refine(q => q.from <= q.acceptedFrom && q.acceptedFrom < q.acceptedToExclusive && q.acceptedToExclusive <= q.to,
+      "Подтверждённые даты должны образовывать непустой интервал внутри запрошенного периода")
+    .transform(({ acceptedFrom, acceptedToExclusive }) => ({ acceptedFrom, acceptedToExclusive }))
+]));
 type Period = { from: Date; to: Date };
 type Params = Period & Omit<MarketingCompensationRequest, "from" | "to">;
 type Readiness = Pick<ReloadReadinessState, "returnPriceIntervals" | "coverageSources" | "status"> & Partial<Pick<ReloadReadinessState, "binding" | "sources">>;
@@ -314,19 +323,33 @@ type BatchContext = {
   daysByBranch: Map<string, string[]>; purchaseEvidence?: PurchasePriceEvidenceSnapshot;
 };
 
+function refuseUncertifiedWorkbook(): never {
+  throw new ReportUnavailableError("Не удалось подтвердить данные за расчётный период. Обновите отчёт перед выгрузкой Excel.");
+}
+
 /** Segments come from the materialized 1C membership register, not guessed XML conditions. */
 export async function getMarketingCompensationReport(
-  input: Params,
+  input: Params & { acceptedPeriod?: Window },
   reloadReader: () => Promise<Readiness> = getReloadReadiness,
   purchaseEvidence?: PurchasePriceEvidenceSnapshot
 ): Promise<MarketingCompensationReport> {
   const params = compensationQuerySchema.parse(input);
   const purchaseTitle = params.calculationMode === "purchase-title";
   const readiness = await reloadReader();
-  const certified = getCertifiedRetailCoverage(readiness, params);
+  const accepted = input.acceptedPeriod;
+  const scope = accepted ? { from: new Date(accepted.from), to: new Date(accepted.to) } : params;
+  const certified = getCertifiedRetailCoverage(readiness, scope);
+  if (accepted && certified.status !== "verified") refuseUncertifiedWorkbook();
   const available = certified.status === "unavailable" ? new Set<string>() : await availableSources(purchaseTitle);
-  const coverage = Object.values(RETAIL_REPORT_TABLES).every(name => available.has(name)) ? certified
-    : { ...certified, status: "unavailable" as const, from: null, toExclusive: null };
+  let coverage: MarketingCompensationReport["coverage"] = certified;
+  if (!Object.values(RETAIL_REPORT_TABLES).every(name => available.has(name))) {
+    if (accepted) refuseUncertifiedWorkbook();
+    coverage = { ...certified, status: "unavailable", from: null, toExclusive: null };
+  } else if (accepted && certified.status === "verified") {
+    const requestedFrom = iso(params.from), requestedToExclusive = iso(params.to);
+    coverage = { ...certified, requestedFrom, requestedToExclusive,
+      status: requestedFrom === accepted.from && requestedToExclusive === accepted.to ? "verified" : "partial" };
+  }
   const report: MarketingCompensationReport = {
     from: coverage.from ?? coverage.requestedFrom, to: coverage.toExclusive ?? coverage.requestedToExclusive,
     coverage, activityKey: params.activityKey ?? null, includeIncomplete: params.includeIncomplete,
@@ -337,7 +360,7 @@ export async function getMarketingCompensationReport(
     report.issues.push(issue("retail_coverage_unavailable", "В запрошенном периоде нет подтверждённых закрытых дней розничных продаж и возвратов."));
     return projectCompensationReport(report);
   }
-  const effective = { from: new Date(coverage.from), to: new Date(coverage.toExclusive) };
+  const effective = accepted ? scope : { from: new Date(coverage.from), to: new Date(coverage.toExclusive) };
   const finish = async () => {
     if (readiness.binding !== undefined) {
       // Bypass the short-lived metadata cache: a reload during the last batch must invalidate the result.
@@ -349,6 +372,7 @@ export async function getMarketingCompensationReport(
   const required = [names.activities, names.rules, names.activityStores, names.discounts, names.segments, names.membership, names.stores];
   const missing = required.filter(name => !available.has(name) || readiness.sources?.some(source =>
     source.table === name && source.status !== "verified" && source.status !== "empty"));
+  if (accepted && missing.length) refuseUncertifiedWorkbook();
   for (const name of missing) {
     report.issues.push(issue("missing_source", `Источник 1С не загружен или не подтверждён: ${name}.`));
   }

@@ -221,9 +221,46 @@ test("compensation returns an unavailable state without reading facts when retai
   }
 });
 
+test("a pinned compensation report refuses shortened, shifted or unreadable certification", async () => {
+  const { prisma, getMarketingCompensationReport } = await compensationModules();
+  const request = {
+    from: new Date("2026-06-01"), to: new Date("2026-06-05"),
+    acceptedPeriod: { from: "2026-06-02", to: "2026-06-04" }
+  };
+  const original = prisma.$queryRaw;
+  prisma.$queryRaw = (async () => { throw new Error("No SQL if the accepted days cannot be certified"); }) as typeof original;
+  const unavailable = { statusCode: 503 };
+  try {
+    for (const readiness of [
+      compensationReadiness([{ from: "2026-06-02", to: "2026-06-03" }]),
+      compensationReadiness([{ from: "2026-06-03", to: "2026-06-05" }]),
+      compensationReadiness([{ from: "2026-06-01", to: "2026-06-05" }], [], "blocked")
+    ]) {
+      await assert.rejects(getMarketingCompensationReport(request, async () => readiness), unavailable);
+    }
+    const ready = compensationReadiness([{ from: "2026-06-01", to: "2026-06-05" }]);
+    let missingRetailTable = true;
+    prisma.$queryRaw = (async (sql: TemplateStringsArray, ...values: unknown[]) => {
+      assert.ok(sql.join("?").includes("to_regclass"));
+      return (values.find(Array.isArray) as string[]).filter(name => !missingRetailTable || !name.endsWith("_vozvraschennye_tovary"))
+        .map(name => ({ name, present: true }));
+    }) as typeof original;
+    await assert.rejects(getMarketingCompensationReport(request, async () => ready), unavailable);
+    missingRetailTable = false;
+    await assert.rejects(getMarketingCompensationReport(request, async () => ({
+      ...ready, sources: [{ table: "information_register_nomenklatura_segmenta", status: "partial" as const, verifiedThrough: null }]
+    })), unavailable);
+  } finally {
+    prisma.$queryRaw = original;
+  }
+});
+
 test("retail calculation scopes catalog reads and keeps unassigned diagnostics separate from known money", async () => {
   const { prisma, getMarketingCompensationReport } = await compensationModules();
-  const request = { from: new Date("2026-06-01"), to: new Date("2026-06-02"), activityKey: "a", calculationMode: "retail-rule" as const, includeIncomplete: true };
+  const request = {
+    from: new Date("2026-06-01"), to: new Date("2026-06-05"), activityKey: "a", calculationMode: "retail-rule" as const, includeIncomplete: true,
+    acceptedPeriod: { from: "2026-06-02", to: "2026-06-04" }
+  };
   // The DB boundary supplies rows, not calculations. Exercise real candidate expansion, projection and totals.
   const catalog: Record<string, { keys: string[]; rows: Record<string, unknown>[] }> = {
     document_marketingovaya_aktsiya: { keys: ["a"], rows: [{ ref_key: "a", naimenovanie_aktsii: "Акция", dlya_vseh_magazinov: false }] },
@@ -244,17 +281,23 @@ test("retail calculation scopes catalog reads and keeps unassigned diagnostics s
     const query = Prisma.sql(strings, ...values);
     if (query.text.includes("to_regclass")) return (query.values.find(Array.isArray) as string[]).map(name => ({ name, present: true }));
     if (query.text.includes("as invalid_item")) return [{ segment_key: "segment", invalid_item: false }];
-    if (query.text.includes("as days")) return [{ branch: "shop", days: ["2026-06-01"] }];
-    if (query.text.includes("orphan_reports")) return [{ key: "a" }];
+    if (query.text.includes("as days") || query.text.includes("orphan_reports")) {
+      assert.ok(query.values.includes("2026-06-02") && query.values.includes("2026-06-04"));
+      assert.ok(!query.values.includes("2026-06-01") && !query.values.includes("2026-06-05"));
+      return query.text.includes("as days") ? [{ branch: "shop", days: ["2026-06-02"] }] : [{ key: "a" }];
+    }
     if (query.text.includes("with candidates")) {
       movementReads++;
+      assert.ok(query.values.includes("2026-06-02") && query.values.includes("2026-06-04"));
+      assert.ok(!query.values.includes("2026-06-01") && !query.values.includes("2026-06-05"));
       return [{ id: 1, price: "100", quantity: "2", has_sales: true, has_returns: false,
         missing_quantity: false, missing_price: false,
         unverified_return: false, purchase_price_issue: null }];
     }
     if (query.text.includes("posted is true")) {
       assert.ok(query.values.includes("a"), "selection must be bound at the activity query");
-      return [{ key: "a", name: "Акция", number: null, startsOn: "2026-06-01", endsOn: "2026-06-01" }];
+      assert.ok(query.values.includes("2026-06-02") && query.values.includes("2026-06-04"));
+      return [{ key: "a", name: "Акция", number: null, startsOn: "2026-06-01", endsOn: "2026-06-04" }];
     }
     const table = /from "[^"]+"\."([^"]+)"/.exec(query.text)?.[1];
     assert.ok(table && catalog[table], `unexpected SQL: ${query.text}`);
@@ -262,7 +305,12 @@ test("retail calculation scopes catalog reads and keeps unassigned diagnostics s
     return catalog[table].rows;
   }) as typeof original;
   try {
-    const report = await getMarketingCompensationReport(request, async () => compensationReadiness(june));
+    // Coverage widened since preview. The movements and disclosure keep the original pin.
+    const report = await getMarketingCompensationReport(request, async () => compensationReadiness([{ from: "2026-06-01", to: "2026-06-05" }]));
+    assert.deepEqual(report.coverage, {
+      status: "partial", requestedFrom: "2026-06-01", requestedToExclusive: "2026-06-05", from: "2026-06-02", toExclusive: "2026-06-04"
+    });
+    assert.deepEqual([report.from, report.to], ["2026-06-02", "2026-06-04"]);
     assert.equal(movementReads, 1);
     const [branch] = report.activities[0].branches;
     assert.deepEqual(branch.rows.map(r => [r.itemKey, r.barcode, r.compensation]), [["sold", "001", 20]]);

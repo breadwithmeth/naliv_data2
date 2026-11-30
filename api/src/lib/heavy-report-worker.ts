@@ -2,7 +2,7 @@ import { Console } from 'node:console';
 import { PassThrough } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { prisma } from '../prisma.js';
-import { compensationQuerySchema, getMarketingCompensationReport } from '../services/marketing-compensation.js';
+import { compensationQuerySchema, compensationWorkbookQuerySchema, getMarketingCompensationReport } from '../services/marketing-compensation.js';
 import { writeMarketingCompensationWorkbook } from '../services/marketing-compensation-workbook.js';
 import { assertReloadReady } from '../services/reload-readiness.js';
 import { deliverTurnover } from '../services/turnover-delivery.js';
@@ -20,16 +20,18 @@ process.once('message', async (job: HeavyReport) => {
   body.pipe(process.stdout, {end: false});
   const headers = (values: Record<string, string>) => { send({headers: values}); };
   try {
-    if (job.kind === 'compensation-preview' || job.kind === 'compensation-xlsx') {
+    if (job.kind === 'compensation-xlsx') {
+      const {acceptedFrom, acceptedToExclusive, ...query} = compensationWorkbookQuerySchema.parse(job.query);
+      const report = await getMarketingCompensationReport({...query,
+        acceptedPeriod: acceptedFrom && acceptedToExclusive ? {from: acceptedFrom, to: acceptedToExclusive} : undefined
+      });
+      headers({'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="marketing-compensations_${report.from}_${report.to}_${report.calculationMode}.xlsx"`});
+      await writeMarketingCompensationWorkbook(report, body);
+    } else if (job.kind === 'compensation-preview') {
       const report = await getMarketingCompensationReport(compensationQuerySchema.parse(job.query));
-      if (job.kind === 'compensation-xlsx') {
-        headers({'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'Content-Disposition': `attachment; filename="marketing-compensations_${report.from}_${report.to}_${report.calculationMode}.xlsx"`});
-        await writeMarketingCompensationWorkbook(report, body);
-      } else {
-        headers({'Content-Type': 'application/json; charset=utf-8'});
-        await writeReportJson(report, body);
-      }
+      headers({'Content-Type': 'application/json; charset=utf-8'});
+      await writeReportJson(report, body);
     } else {
       await assertReloadReady({kind: 'all'});
       await deliverTurnover(job.kind, job.query, body, headers);
