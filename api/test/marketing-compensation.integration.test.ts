@@ -70,6 +70,20 @@ async function withCompensationSources(run: (
   } finally { prisma.$queryRaw = original; await prisma.$disconnect(); }
 }
 
+function observeValuationBatches(prisma: Pick<Prisma.TransactionClient, "$queryRaw">) {
+  const original = prisma.$queryRaw;
+  const batches: number[] = [];
+  prisma.$queryRaw = ((...args: Parameters<typeof original>) => {
+    for (const value of args.slice(1)) {
+      if (typeof value !== "string" || !value.startsWith('[{"id":')) continue;
+      const rows = JSON.parse(value);
+      if (rows[0]?.itemKey) batches.push(rows.length);
+    }
+    return original.apply(prisma, args);
+  }) as typeof original;
+  return { batches, restore: () => { prisma.$queryRaw = original; } };
+}
+
 test("retail-rule compensation uses rule prefixes and exact movement prices with certified returns", {
   skip: !process.env.ANALYTICS_TEST_DATABASE_URL
 }, async () => {
@@ -208,7 +222,7 @@ test("purchase-title prices exact movements by store, dimensions and timestamp a
     const valid = { version: 2, scopes: [first, second] };
     let evidence: unknown = valid;
     let priceCoverage = [{ from: "2026-08-01", to: "2026-09-01" }, { from: "2026-09-01", to: "2026-10-01" }];
-    const read = (params = selected) => getMarketingCompensationReport(params, async () => ({
+    const read = (params: Omit<typeof selected, "activityKey"> & { activityKey?: string } = selected) => getMarketingCompensationReport(params, async () => ({
       coverageSources: [{ source: priceSource, intervals: priceCoverage }, { source: retailSource, intervals: retailCoverage }],
       returnPriceIntervals: []
     }), decodePurchasePriceEvidence(JSON.stringify(evidence) ?? ""));
@@ -422,6 +436,20 @@ test("purchase-title prices exact movements by store, dimensions and timestamp a
     assert.equal(netZero.hasSales, true);
     assert.equal(netZero.hasReturns, true);
 
+    // Both promotions receive the same two movements at the same price, but
+    // each keeps its own rate and stable verified-before-unverified row order.
+    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-29 12:00' where ref_key='r'");
+    retailCoverage = [{ from: "2026-09-01", to: "2026-09-30" }];
+    const pooledPurchase = await read({ from: selected.from, to: selected.to, includeIncomplete: true });
+    for (const [key, rate, known] of [["a", 26, 312], ["b", 10, 120]] as const) {
+      const rows = pooledPurchase.activities.find(a => a.key === key)!.branches.find(b => b.key === "s1")!.rows;
+      assert.deepEqual(rows.map(r => [r.price, r.discountPct, r.quantity, r.compensation]),
+        [[600, rate, 2, known], [600, rate, -2, null]]);
+    }
+    assert.deepEqual(pooledPurchase.totals, { compensation: null, knownCompensation: 432, incompleteRows: 2 });
+    retailCoverage = returnPriceIntervals;
+    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-30 00:30' where ref_key='r'");
+
     await tx.$executeRawUnsafe("drop table document_ustanovka_tsen_nomenklatury_tovary");
     const unsynced = await summarize();
     assert.ok(unsynced.rows.some(r => r.price === null && hasIssue(r, "purchase_price_unverified")));
@@ -463,16 +491,7 @@ test("one October promotion batches complete overlapping scopes without losing k
       ('orphan',null,'item-00001',null,0,null,null),('orphan',null,'item-04200',null,0,null,null)`);
     await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary values
       ('mid',null,'item-00001',null,2,10.55)`);
-    const original = prisma.$queryRaw;
-    const batches: number[] = [];
-    prisma.$queryRaw = ((...args: Parameters<typeof original>) => {
-      for (const value of args.slice(1)) {
-        if (typeof value !== "string" || !value.startsWith('[{"id":')) continue;
-        const rows = JSON.parse(value);
-        if (rows[0]?.itemKey) batches.push(rows.length);
-      }
-      return original.apply(prisma, args);
-    }) as typeof original;
+    const { batches, restore } = observeValuationBatches(prisma);
     const params = { from: new Date("2026-10-01"), to: new Date("2026-11-01"), activityKey: "outside",
       calculationMode: "retail-rule" as const, includeIncomplete: true };
     try {
@@ -496,7 +515,58 @@ test("one October promotion batches complete overlapping scopes without losing k
         binding: String(++reads), returnPriceIntervals: []
       })), {statusCode: 503});
     } finally {
-      prisma.$queryRaw = original;
+      restore();
+    }
+  });
+});
+
+test("consecutive promotions share bounded valuation queries without sharing financial scopes", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationReport }, prisma) => {
+    await tx.$executeRawUnsafe(`update document_marketingovaya_aktsiya set naimenovanie_aktsii = upper(ref_key)
+      where ref_key in ('a','b')`);
+    await tx.$executeRawUnsafe(`insert into document_marketingovaya_aktsiya values
+      ('c','3','C','2026-09-02','2026-09-30',false,true,false)`);
+    await tx.$executeRawUnsafe(`insert into catalog_segmenty_nomenklatury values ('large','Большой состав',false)`);
+    await tx.$executeRawUnsafe(`insert into catalog_skidki_natsenki values
+      ('large-rate','25%',null,null,'large',false),('unknown-rate','Без процента',null,null,'seg',false)`);
+    await tx.$executeRawUnsafe(`update document_marketingovaya_aktsiya_skidki_natsenki
+      set skidka_natsenka_key='large-rate' where _parent_ref_key='b'`);
+    await tx.$executeRawUnsafe(`insert into document_marketingovaya_aktsiya_skidki_natsenki values
+      ('c',null,'unknown-rate','s1','2026-09-10','2026-09-10'),('c',null,'unknown-rate','s2','2026-09-10','2026-09-10')`);
+    await tx.$executeRawUnsafe(`insert into information_register_nomenklatura_segmenta
+      select 'large','pad-' || n,null from generate_series(1,4096) n
+      union all values ('large','i',null),('large','zz-late',null)`);
+    await tx.$executeRawUnsafe(`insert into catalog_nomenklatura values ('zz-late','Поздний товар',null,'002',false)`);
+    await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values ('r',null,'zz-late',null,4,200,null)`);
+    const params = { from: new Date("2026-09-01"), to: new Date("2026-10-01"), calculationMode: "retail-rule" as const };
+    const certified = async () => ({ returnPriceIntervals: [{ from: "2026-09-01", to: "2026-10-01" }] });
+    const { batches, restore } = observeValuationBatches(prisma);
+    try {
+      const report = await getMarketingCompensationReport({ ...params, includeIncomplete: true }, certified);
+      // A has two candidates, B crosses the 4096 limit, C joins B's tail.
+      assert.deepEqual(batches, [4096, 6]);
+      assert.deepEqual(report.activities.map(a => a.key), ["a", "b", "c"]);
+      const [a, b, c] = report.activities;
+      assert.deepEqual(a.branches.find(branch => branch.key === "s1")!.rows.map(r => [r.itemKey, r.discountPct, r.compensation]),
+        [["i", 10, -80], ["i", 10, 200]]);
+      assert.deepEqual(b.branches[0].rows.map(r => [r.itemKey, r.discountPct, r.compensation]),
+        [["zz-late", 25, 200], ["i", 25, -200], ["i", 25, 500]]);
+      assert.deepEqual(c.branches.find(branch => branch.key === "s2")!.rows.map(r => [r.from, r.to, r.quantity, r.compensation]),
+        [["2026-09-10", "2026-09-11", 3, null]]);
+      assert.deepEqual(c.branches.find(branch => branch.key === "s1")!.issues.map(i => i.code), ["missing_quantity"]);
+      assert.deepEqual(report.activities.map(a => a.totals.compensation), [270, 500, null]);
+      assert.deepEqual(report.totals, { compensation: null, knownCompensation: 770, incompleteRows: 1 });
+      const projected = await getMarketingCompensationReport({ ...params, includeIncomplete: false }, certified);
+      assert.deepEqual(projected.activities, [a, b]);
+      assert.deepEqual(projected.totals, report.totals);
+      assert.equal(projected.excludedIncompleteRows, 1);
+      assert.equal(projected.excludedIncompleteBlocks, 2);
+      assert.ok(projected.excludedIncompleteDiagnostics?.some(d => d.activity.key === "c" && d.branch?.key === "s2"
+        && d.row?.itemKey === "i" && d.issues.some(i => i.code === "missing_percentage")));
+    } finally {
+      restore();
     }
   });
 });

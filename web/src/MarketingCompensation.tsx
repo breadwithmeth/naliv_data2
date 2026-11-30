@@ -1,10 +1,10 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { api, ReportTransfer } from "./api";
 import { ReportProgress } from "./ReportProgress";
 import type {
   CompensationActivity, CompensationActivityOption, CompensationBranch, CompensationCalculationMode,
-  CompensationIssue, CompensationRow, CompensationTotals, MarketingCompensationReport,
+  CompensationIssue, CompensationRow, CompensationTotals, MarketingCompensationFilters, MarketingCompensationReport,
   ReportDateRange
 } from "./api";
 import { formatDate, formatNumber } from "./format";
@@ -14,12 +14,13 @@ import {
 } from "../../api/src/services/marketing-compensation-presentation";
 
 type InclusiveDateRange = Required<Pick<ReportDateRange, "from" | "to">>;
-type LoadState<T> =
-  | { key: string; status: "loading"; transfer?: ReportTransfer }
-  | { key: string; status: "success"; data: T }
-  | { key: string; status: "error"; error: string };
-type DownloadState = { key: string; status: "loading"; transfer: ReportTransfer }
-  | { key: string; status: "success" | "error"; message: string };
+type LoadResult<T> = { status: "success"; data: T } | { status: "error"; error: string };
+type DownloadState = { status: "loading"; transfer: ReportTransfer }
+  | { status: "success" | "error"; message: string };
+type ReportSettings = {
+  includeIncomplete: boolean;
+  calculationMode: CompensationCalculationMode;
+};
 const moneyFormatter = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const decimalFormatter = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 6 });
 
@@ -201,99 +202,120 @@ export function CompensationResults({ report: source, showInactive, includeIncom
 }
 
 export function MarketingCompensation({ dateRange }: { dateRange: InclusiveDateRange }) {
+  const [settings, setSettings] = useState<ReportSettings>({ includeIncomplete: false, calculationMode: "purchase-title" });
+  // A new period discards all period-specific choices and work, but keeps calculation settings.
+  return <CompensationPeriod key={`${dateRange.from}/${dateRange.to}`} dateRange={dateRange} settings={settings} onSettingsChange={setSettings} />;
+}
+
+function CompensationPeriod({ dateRange, settings, onSettingsChange }: {
+  dateRange: InclusiveDateRange; settings: ReportSettings; onSettingsChange: (settings: ReportSettings) => void;
+}) {
   const headingId = useId();
   const selectorId = useId();
   const selectorHintId = useId();
   const modeLabelId = useId();
   const modeBasisId = useId();
-  const { from, to } = dateRange;
-  const periodKey = JSON.stringify([from, to]);
-  const [selection, setSelection] = useState({ periodKey, key: "" });
-  // A new period starts with all activities, never an invisible selection from the old period.
-  const activityKey = selection.periodKey === periodKey ? selection.key : "";
-  const [includeIncomplete, setIncludeIncomplete] = useState(false);
-  const [calculationMode, setCalculationMode] = useState<CompensationCalculationMode>("purchase-title");
-  const filters = useMemo(() => ({ from, to, activityKey: activityKey || undefined, includeIncomplete, calculationMode }),
-    [from, to, activityKey, includeIncomplete, calculationMode]);
-  const requestKey = JSON.stringify(filters);
-  const [optionsAttempt, setOptionsAttempt] = useState(0);
-  const [reportAttempt, setReportAttempt] = useState(0);
-  const [optionsState, setOptionsState] = useState<LoadState<CompensationActivityOption[]>>({ key: periodKey, status: "loading" });
-  const [reportState, setReportState] = useState<LoadState<MarketingCompensationReport>>({ key: requestKey, status: "loading" });
+  const [activityKey, setActivityKey] = useState("");
+  const [options, setOptions] = useState<LoadResult<CompensationActivityOption[]> | { status: "loading" } | null>(null);
+  const [state, setState] = useState<LoadResult<{
+    report: MarketingCompensationReport; filters: MarketingCompensationFilters;
+  }> | { status: "loading"; transfer: ReportTransfer } | null>(null);
   const [showInactive, setShowInactive] = useState(false);
-  const [downloadState, setDownloadState] = useState<DownloadState | null>(null);
-  const reportController = useRef<AbortController | null>(null);
-  const downloadController = useRef<AbortController | null>(null);
-  const options = optionsState.key === periodKey ? optionsState : null;
-  const state = reportState.key === requestKey ? reportState : null;
-  const download = downloadState?.key === requestKey ? downloadState : null;
-  const report = state?.status === "success" ? state.data : null;
+  const [download, setDownload] = useState<DownloadState | null>(null);
+  const requests = useRef<{ options?: AbortController; report?: AbortController; excel?: AbortController }>({});
+  const ready = state?.status === "success" ? state.data : null;
+  const report = ready?.report;
+  const { calculationMode, includeIncomplete } = settings;
   const mode = report?.calculationMode ?? calculationMode;
   const basis = compensationBases[mode];
   const activities = options?.status === "success" ? options.data : [];
-  const optionsPending = !options || options.status === "loading";
-  const reportPending = !state || state.status === "loading";
+  const optionsPending = options?.status === "loading";
+  const reportPending = state?.status === "loading";
   const inactiveCount = report?.activities.reduce((count, activity) => {
     if (isInactiveCompensationActivity(activity)) return count + 1;
     return count + (activity.issues.length ? 0 : activity.branches.filter(isInactiveCompensationBranch).length);
   }, 0) ?? 0;
 
-  useEffect(() => {
-    setShowInactive(false);
-  }, [requestKey]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setSelection((current) => current.periodKey === periodKey ? current : { periodKey, key: "" });
-    setOptionsState({ key: periodKey, status: "loading" });
-    api.marketingCompensationActivities(dateRange, controller.signal).then((data) => {
-      if (!controller.signal.aborted) setOptionsState({ key: periodKey, status: "success", data: data.activities });
-    }).catch((caught: unknown) => {
-      if (!controller.signal.aborted) setOptionsState({ key: periodKey, status: "error", error: caught instanceof Error ? caught.message : "Не удалось загрузить список активностей." });
-    });
-    return () => controller.abort();
-  }, [dateRange.from, dateRange.to, periodKey, optionsAttempt]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    reportController.current = controller;
-    const transfer = new ReportTransfer();
-    setReportState({ key: requestKey, status: "loading", transfer });
-    api.marketingCompensationReport(filters, controller.signal, transfer).then((data) => {
-      if (!controller.signal.aborted) setReportState({ key: requestKey, status: "success", data });
-    }).catch((caught: unknown) => {
-      if (!controller.signal.aborted) setReportState({ key: requestKey, status: "error", error: caught instanceof Error ? caught.message : "Не удалось загрузить расчёт компенсаций." });
-    });
-    return () => {
-      controller.abort();
-      reportController.current = null;
-    };
-  }, [filters, requestKey, reportAttempt]);
-
   useLayoutEffect(() => {
-    setDownloadState(null);
+    const active = requests.current;
     return () => {
-      downloadController.current?.abort();
-      downloadController.current = null;
+      active.options?.abort();
+      active.report?.abort();
+      active.excel?.abort();
+      active.options = active.report = active.excel = undefined;
     };
-  }, [requestKey]);
+  }, []);
 
-  function changeCalculationMode(legacy: boolean) {
-    // Invalidate in the event, before React commits the new filters.
-    reportController.current?.abort();
-    downloadController.current?.abort();
-    setCalculationMode(legacy ? "retail-rule" : "purchase-title");
+  function clearDownload() {
+    requests.current.excel?.abort();
+    requests.current.excel = undefined;
+    setDownload(null);
+  }
+
+  function invalidateFilters() {
+    const active = requests.current;
+    if (active.options) {
+      active.options.abort();
+      active.options = undefined;
+      setOptions(null);
+    }
+    active.report?.abort();
+    active.report = undefined;
+    clearDownload();
+    setState(null);
+    setShowInactive(false);
+  }
+
+  async function loadActivities() {
+    const active = requests.current;
+    if (active.options || options?.status === "success") return;
+    const controller = new AbortController();
+    active.options = controller;
+    setOptions({ status: "loading" });
+    try {
+      const data = await api.marketingCompensationActivities(dateRange, controller.signal);
+      if (active.options !== controller) return;
+      setOptions({ status: "success", data: data.activities });
+    } catch (caught: unknown) {
+      if (active.options !== controller) return;
+      setOptions({ status: "error", error: caught instanceof Error ? caught.message : "Не удалось загрузить список активностей." });
+    } finally {
+      if (active.options === controller) active.options = undefined;
+    }
+  }
+
+  async function loadReport() {
+    const active = requests.current;
+    if (active.report) return;
+    clearDownload();
+    setShowInactive(false);
+    const filters = { ...dateRange, activityKey: activityKey || undefined, ...settings };
+    const controller = new AbortController();
+    active.report = controller;
+    const transfer = new ReportTransfer();
+    setState({ status: "loading", transfer });
+    try {
+      const data = await api.marketingCompensationReport(filters, controller.signal, transfer);
+      if (active.report !== controller) return;
+      setState({ status: "success", data: { report: data, filters } });
+    } catch (caught: unknown) {
+      if (active.report !== controller) return;
+      setState({ status: "error", error: caught instanceof Error ? caught.message : "Не удалось загрузить расчёт компенсаций." });
+    } finally {
+      if (active.report === controller) active.report = undefined;
+    }
   }
 
   async function downloadExcel() {
-    if (!report || downloadController.current) return;
+    const active = requests.current;
+    if (!ready || active.report || active.excel) return;
     const controller = new AbortController();
-    downloadController.current = controller;
+    active.excel = controller;
     const transfer = new ReportTransfer();
-    setDownloadState({ key: requestKey, status: "loading", transfer });
+    setDownload({ status: "loading", transfer });
     try {
-      const result = await api.marketingCompensationWorkbook({ ...filters, calculationMode: report.calculationMode }, controller.signal, transfer);
-      if (controller.signal.aborted || downloadController.current !== controller) return;
+      const result = await api.marketingCompensationWorkbook(ready.filters, controller.signal, transfer);
+      if (active.excel !== controller) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
       link.href = url;
@@ -302,49 +324,65 @@ export function MarketingCompensation({ dateRange }: { dateRange: InclusiveDateR
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setDownloadState({ key: requestKey, status: "success", message: `Файл «${result.filename}» подготовлен для скачивания.` });
+      setDownload({ status: "success", message: `Файл «${result.filename}» подготовлен для скачивания.` });
     } catch (caught: unknown) {
-      if (!controller.signal.aborted) setDownloadState({ key: requestKey, status: "error", message: caught instanceof Error ? caught.message : "Не удалось скачать Excel. Повторите выгрузку." });
+      if (active.excel !== controller) return;
+      setDownload({ status: "error", message: caught instanceof Error ? caught.message : "Не удалось скачать Excel. Повторите выгрузку." });
     } finally {
-      if (downloadController.current === controller) downloadController.current = null;
+      if (active.excel === controller) active.excel = undefined;
     }
   }
 
   return <section className="reports-section compensation-workspace" aria-labelledby={headingId}>
     <div className="compensation-heading">
       <div><h2 id={headingId}>Компенсации</h2><p className="compensation-note">Итоги по акциям. Магазины и расчёт товаров — по запросу.</p></div>
-      <button type="button" className="compensation-button compensation-download" disabled={!report || download?.status === "loading"} onClick={downloadExcel}>
+      <button type="button" className="compensation-button" disabled={!ready || download?.status === "loading"} onClick={downloadExcel}>
         <Download size={17} aria-hidden="true" />{download?.status === "loading" ? "Готовим Excel…" : "Скачать Excel"}
       </button>
     </div>
     <div className="compensation-toolbar">
       <label className="compensation-field" htmlFor={selectorId}><span>Акция</span>
-        <select id={selectorId} value={activityKey} disabled={optionsPending || options?.status === "error"} aria-describedby={selectorHintId} onChange={(event) => setSelection({ periodKey, key: event.target.value })}>
+        <select id={selectorId} value={activityKey} aria-describedby={selectorHintId} onChange={(event) => {
+          invalidateFilters();
+          setActivityKey(event.target.value);
+        }}>
           <option value="">Все акции</option>
-          {activityKey && !activities.some((activity) => activity.key === activityKey) ? <option value={activityKey}>Выбранная акция</option> : null}
           {activities.map((activity) => <option key={activity.key} value={activity.key}>{activity.name}</option>)}
         </select>
       </label>
+      {options?.status !== "success" && <button type="button" className="compensation-button" disabled={optionsPending} onClick={loadActivities}>
+        Загрузить список акций
+      </button>}
       <p className="compensation-note" id={selectorHintId}>{formatDate(dateRange.from)} — {formatDate(dateRange.to)}, включительно</p>
       {optionsPending ? <p className="compensation-note" role="status">Загружаем список акций…</p> : null}
       {options?.status === "error" ? <div className="compensation-error" role="alert">
         <p>Не удалось загрузить список акций. Сам отчёт загружается отдельно.</p>
-        <button type="button" className="compensation-button" onClick={() => setOptionsAttempt((attempt) => attempt + 1)}>Повторить</button>
+        <button type="button" className="compensation-button" onClick={loadActivities}>Повторить</button>
         <details className="compensation-method"><summary>Подробности ошибки</summary><div><p>{options.error}</p></div></details>
       </div> : null}
       {options?.status === "success" && !activities.length ? <p className="compensation-note">Акций за выбранный период нет. Выберите другой период или проверьте подробности отчёта.</p> : null}
     </div>
     <label className="compensation-inactive-toggle compensation-mode-toggle">
-      <input type="checkbox" role="switch" checked={calculationMode === "retail-rule"} aria-labelledby={modeLabelId} aria-describedby={modeBasisId} onChange={(event) => changeCalculationMode(event.target.checked)} />
+      <input type="checkbox" role="switch" checked={calculationMode === "retail-rule"} aria-labelledby={modeLabelId} aria-describedby={modeBasisId} onChange={(event) => {
+        invalidateFilters();
+        onSettingsChange({ ...settings, calculationMode: event.target.checked ? "retail-rule" : "purchase-title" });
+      }} />
       <span id={modeLabelId}>{compensationBases["retail-rule"].title}</span>
       <span className="compensation-note" id={modeBasisId}>{basis.priceLabel} · {basis.percentageLabel}</span>
     </label>
     <label className="compensation-inactive-toggle">
-      <input type="checkbox" checked={includeIncomplete} onChange={(event) => setIncludeIncomplete(event.target.checked)} />
+      <input type="checkbox" checked={includeIncomplete} onChange={(event) => {
+        invalidateFilters();
+        onSettingsChange({ ...settings, includeIncomplete: event.target.checked });
+      }} />
       <span>Включить строки без полного расчёта</span>
       <span className="compensation-note">Отбор применяется к сайту и Excel; отсутствие штрихкода не исключает строку</span>
     </label>
-    {state?.status === "loading" && state.transfer && <ReportProgress transfer={state.transfer} />}
+    <div className="compensation-actions">
+      <button type="button" className="compensation-button compensation-primary" disabled={reportPending} onClick={loadReport}>Загрузить отчёт</button>
+      {!state && options?.status !== "success" && <p className="compensation-note">Для отчёта по всем акциям список загружать не нужно.</p>}
+    </div>
+    {state?.status === "loading" && <ReportProgress transfer={state.transfer} />}
     {download?.status === "loading" && <ReportProgress transfer={download.transfer} excel />}
     {download?.status === "success" ? <p className="compensation-note" role="status">{download.message}</p> : null}
     {download?.status === "error" ? <div className="compensation-error" role="alert">
@@ -370,7 +408,7 @@ export function MarketingCompensation({ dateRange }: { dateRange: InclusiveDateR
     <div className="compensation-results" aria-busy={reportPending}>
       {state?.status === "error" ? <div className="compensation-error" role="alert">
         <p>Не удалось загрузить компенсации. Повторите попытку.</p>
-        <button type="button" className="compensation-button" onClick={() => setReportAttempt((attempt) => attempt + 1)}>Повторить</button>
+        <button type="button" className="compensation-button" onClick={loadReport}>Повторить</button>
         <details className="compensation-method"><summary>Подробности ошибки</summary><div><p>{state.error}</p></div></details>
       </div> : null}
       {report ? <>
@@ -379,7 +417,7 @@ export function MarketingCompensation({ dateRange }: { dateRange: InclusiveDateR
           <span>Показать без движений ({formatNumber(inactiveCount)})</span>
           <span className="compensation-note">Акции и магазины с подтверждённым отсутствием продаж и возвратов</span>
         </label>
-        <CompensationResults key={requestKey} report={report} showInactive={showInactive} includeIncomplete={includeIncomplete} />
+        <CompensationResults report={report} showInactive={showInactive} includeIncomplete={includeIncomplete} />
       </> : null}
     </div>
   </section>;

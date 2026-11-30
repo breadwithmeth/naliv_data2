@@ -664,8 +664,11 @@ keys bind the plan, revision and status.
 ## Marketing compensations
 
 `Маркетинг → Компенсации` is a separate calculation; existing promotion
-attribution is unchanged. Choose an inclusive UI period and one activity or
-`Все активности`. The authenticated admin/marketing endpoints are:
+attribution is unchanged. Opening the page or changing filters starts neither
+the activity-list request nor the calculation. Select the inclusive period and
+click **«Загрузить отчёт»** to calculate all activities. To filter by an activity,
+first click **«Загрузить список акций»**, select it, then load the report.
+The authenticated admin/marketing endpoints are:
 
 - `GET /api/marketing/compensations/activities?from=2026-09-01&to=2026-10-01`
 - `GET /api/marketing/compensations?from=2026-09-01&to=2026-10-01&activityKey=...`
@@ -901,9 +904,9 @@ Memory and queue refusals before response headers include a public reason (`REPO
 The UI shows it instead of treating it as an unknown proxy or database error.
 
 Turnover reads facts for at most 32 SKU keys at a time, keeping all selected stores and
-both periods together in one repeatable-read transaction. Compensation processes one
-promotion at a time: it pages item/characteristic memberships, resolves overlapping
-rules for the same scope, then values up to 4,096 candidate windows per SQL batch.
+both periods together in one repeatable-read transaction. Compensation pages item and
+characteristic memberships and resolves overlapping rules within each activity. SQL
+valuation batches can span activities but still hold at most 4,096 candidate windows.
 Purchase evidence and the branch/day coverage calendar are shared across batches.
 Neither calculation adds independently computed daily or store reports to make a monthly total.
 The standard store/SKU summary keeps daily values in compact storage. Its preview

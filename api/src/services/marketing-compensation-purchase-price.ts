@@ -82,7 +82,7 @@ type PurchasePriceContext = {
   evidence: PurchasePriceEvidenceSnapshot;
 };
 
-/** The matched CTE already enforces activity and movement scopes; resolve each exact temporal key once. */
+/** The matched CTE holds one physical movement group per store, item, characteristic and timestamp. */
 export function purchasePriceCte({ table, stores, available, zero, itemKeys, from, to, coverageSources, evidence }: PurchasePriceContext) {
   const { types, documents, lines } = PURCHASE_PRICE_SOURCES;
   if (!available.has(types) || !available.has(documents) || !available.has(lines)) return Prisma.sql`
@@ -103,13 +103,8 @@ export function purchasePriceCte({ table, stores, available, zero, itemKeys, fro
         and t.ref_key not in ('', ${zero}) and t.deletion_mark is false and t.is_folder is not true
     ),
     purchase_movement_keys as materialized (
-      -- Carry the matching rows through price resolution. Joining them back by
-      -- timestamp let PostgreSQL rescan every resolved key for every movement.
-      select m.magazin_key, m.nomenklatura_key, coalesce(m.characteristic, '') as characteristic,
-        m.date, s.price_type, jsonb_agg(jsonb_build_object('id', m.id, 'quantity', m.quantity,
-          'kind', m.kind, 'unverified_movement', m.unverified_movement)) as movements
+      select m.*, s.price_type
       from matched m left join purchase_store_types s on s.ref_key = m.magazin_key
-      group by m.magazin_key, m.nomenklatura_key, coalesce(m.characteristic, ''), m.date, s.price_type
     ),
     purchase_price_keys as materialized (
       select distinct price_type, nomenklatura_key, characteristic
@@ -170,9 +165,8 @@ export function purchasePriceCte({ table, stores, available, zero, itemKeys, fro
         and p.effective_at <= k.date and (p.next_at is null or k.date < p.next_at)
     ),
     priced as (
-      select m.*, case when p.purchase_price_issue is null then p.candidate_price end as known_price,
-        false as unverified_return, false as missing_price, p.purchase_price_issue
-      from purchase_resolution p cross join lateral jsonb_to_recordset(p.movements)
-        as m(id int, quantity numeric, kind text, unverified_movement boolean)
+      select p.*, case when p.purchase_price_issue is null then p.candidate_price end as known_price,
+        false as unverified_return, false as missing_price
+      from purchase_resolution p
     )`;
 }

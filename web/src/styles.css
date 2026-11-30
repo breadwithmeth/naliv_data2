@@ -3498,19 +3498,19 @@ select:focus {
   background: #e8f0ff;
 }
 
-.compensation-download {
+.compensation-primary {
   border-color: #2864d8;
   color: #ffffff;
   background: #2864d8;
 }
 
-.compensation-download:not(:disabled):hover {
+.compensation-primary:not(:disabled):hover {
   border-color: #2057c1;
   color: #ffffff;
   background: #2057c1;
 }
 
-.compensation-download:not(:disabled):active {
+.compensation-primary:not(:disabled):active {
   background: #194185;
 }
 
@@ -3548,17 +3548,19 @@ select:focus {
   font-size: 14px;
 }
 
-.compensation-field select:disabled {
-  color: #667085;
-  background: #f2f4f7;
-}
-
 .compensation-toolbar > .compensation-note {
-  flex: 1 1 260px;
+  flex-basis: 100%;
 }
 
 .compensation-toolbar > .compensation-error {
   flex-basis: 100%;
+}
+
+.compensation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
 }
 
 .compensation-method,
