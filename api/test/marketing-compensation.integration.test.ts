@@ -212,6 +212,51 @@ test("retail-rule compensation uses rule prefixes and exact movement prices with
   });
 });
 
+test("compensation uses retained membership when its optional refresh is unavailable", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
+    const period = [{ from: "2026-09-01", to: "2026-10-01" }];
+    const retail = compensationReadiness(period, period);
+    const membership = "information_register_nomenklatura_segmenta";
+    const rules = "document_marketingovaya_aktsiya_skidki_natsenki";
+    const readiness = async () => ({
+      ...retail,
+      coverageSources: [...retail.coverageSources, {
+        source: { key: membership, entity: "InformationRegister_НоменклатураСегмента",
+          kind: "membership" as const, required: false, tables: [membership] },
+        intervals: []
+      }],
+      sources: [{ table: membership, status: "unavailable" as const, verifiedThrough: null }]
+    });
+    const params = { from: new Date(period[0].from), to: new Date(period[0].to), activityKey: "b", calculationMode: "retail-rule" as const };
+
+    const report = await getMarketingCompensationReport(params, readiness);
+    assert.deepEqual(report.totals, { compensation: 120, knownCompensation: 120, incompleteRows: 0 });
+    assert.deepEqual(report.activities[0].branches[0].rows.map(r => [r.price, r.quantity, r.compensation]),
+      [[800, -1, -80], [1000, 2, 200]]);
+
+    await tx.$executeRawUnsafe("insert into catalog_segmenty_nomenklatury values ('unloaded','Без состава',false)");
+    await tx.$executeRawUnsafe("insert into catalog_skidki_natsenki values ('unloaded','10% правило',null,null,'unloaded',false)");
+    await tx.$executeRawUnsafe("insert into document_marketingovaya_aktsiya_skidki_natsenki values ('b',null,'unloaded','s1',null,null)");
+    const incomplete = await getMarketingCompensationReport(params, readiness);
+    assert.deepEqual(incomplete.totals, { compensation: null, knownCompensation: 120, incompleteRows: 0 });
+    assert.ok(incomplete.activities[0].issues.some(i => i.code === "empty_segment"));
+
+    const pending = await getMarketingCompensationReport(params, async () => {
+      const current = await readiness();
+      return { ...current, sources: [...current.sources, { table: rules, status: "partial", verifiedThrough: null }] };
+    });
+    assert.equal(pending.totals.compensation, null);
+    assert.ok(pending.issues.some(i => i.code === "missing_source" && i.message.includes(rules)));
+
+    await tx.$executeRawUnsafe(`drop table ${membership}`);
+    const missing = await getMarketingCompensationReport(params, readiness);
+    assert.equal(missing.totals.compensation, null);
+    assert.ok(missing.issues.some(i => i.code === "missing_source" && i.message.includes(membership)));
+  });
+});
+
 test("compensation calculates only the first contiguous certified overlap despite later replicated movements", {
   skip: !process.env.ANALYTICS_TEST_DATABASE_URL
 }, async () => {

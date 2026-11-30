@@ -370,8 +370,12 @@ export async function getMarketingCompensationReport(
     return projectCompensationReport(report);
   };
   const required = [names.activities, names.rules, names.activityStores, names.discounts, names.segments, names.membership, names.stores];
+  // An unavailable optional refresh does not invalidate the retained current membership snapshot.
+  const retainedMembership = readiness.coverageSources.some(({ source }) =>
+    source.kind === "membership" && !source.required && source.tables.includes(names.membership));
   const missing = required.filter(name => !available.has(name) || readiness.sources?.some(source =>
-    source.table === name && source.status !== "verified" && source.status !== "empty"));
+    source.table === name && source.status !== "verified" && source.status !== "empty"
+    && !(name === names.membership && source.status === "unavailable" && retainedMembership)));
   if (accepted && missing.length) refuseUncertifiedWorkbook();
   for (const name of missing) {
     report.issues.push(issue("missing_source", `Источник 1С не загружен или не подтверждён: ${name}.`));
