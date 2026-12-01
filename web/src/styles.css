@@ -3158,8 +3158,8 @@ select:focus {
 }
 
 .turnover-preview-table {
-  --turnover-product-width: clamp(144px, 23vw, 240px);
-  --turnover-metric-width: 116px;
+  --turnover-product-width: clamp(144px, 18cqi, 240px);
+  --turnover-metric-width: clamp(88px, calc((100cqi - var(--turnover-product-width)) / var(--turnover-metric-count)), 116px);
   --turnover-day-width: 80px;
   --turnover-row-height: calc(1.35em + 11px);
   width: 100%;
@@ -3205,6 +3205,8 @@ select:focus {
   text-align: center;
   vertical-align: middle;
   text-wrap: balance;
+  overflow-wrap: anywhere;
+  hyphens: auto;
 }
 
 .turnover-preview-table thead th.turnover-money {
@@ -3255,7 +3257,7 @@ select:focus {
   display: flex;
   align-items: stretch;
   justify-content: flex-end;
-  width: 100cqi;
+  width: min(100%, 100cqi);
 }
 
 .turnover-category-jump {
@@ -3378,7 +3380,7 @@ select:focus {
 }
 
 .turnover-idle-label {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .turnover-preview-product {

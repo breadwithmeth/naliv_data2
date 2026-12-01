@@ -177,7 +177,7 @@ test("preview filters show matching rows but keep the full category's daily subt
   const total = (unit: string) => dialog.getByRole("rowheader", { name: `ИТОГО по категории, ${unit}`, exact: true }).locator("..");
   assert.equal((await quantityCells(total("кг")))[1], "150", "average of 100, 0, 200, not 100 + 200 or the visible 200");
   assert.equal((await quantityCells(total("л")))[1], "12", "quantity units stay separate and filter only changes the view");
-  assert.equal((await moneyCells(total("₸")))[0], "—", "unknown cost for a hidden product makes the category cost unknown");
+  assert.equal((await moneyCells(total("₸")))[0], "1 620 Неполная сумма", "known daily stock values survive missing prices in hidden products");
   assert.equal((await quantityCells(quantityTotals(overallTotals(dialog))))[1], "10");
   await dialog.getByRole("searchbox", { name: "Товар или артикул" }).fill("нет такого артикула");
   await dialog.getByText("Нет товаров по фильтрам просмотра.", { exact: true }).waitFor();
@@ -245,6 +245,45 @@ test("a category jump from the top lands below the store heading that becomes st
   const button = dialog.getByRole("button", { name: "К началу категории", exact: true }).first();
   const [header, target] = await Promise.all([store.boundingBox(), button.boundingBox()]);
   assert.ok(header && target && target.y >= header.y + header.height - 1, "the newly pinned store must not cover the return button");
+});
+
+test("desktop report fits without horizontal scrolling until daily columns are opened", async t => {
+  const app = await browser.session(t, { width: 1280 });
+  await app.goto();
+  await setDates(app.page);
+  await ready(app, report());
+  const dialog = await open(app.page);
+  await expandAll(dialog).click();
+  await dialog.getByRole("button", { name: "Фильтры", exact: true }).click();
+  const overflow = () => viewport(dialog).evaluate(el => el.scrollWidth - el.clientWidth);
+  assert.ok(await overflow() <= 1, "category controls and totals must fit the desktop table");
+  await dialog.getByRole("button", { name: "Показать дни (3)" }).click();
+  assert.ok(await overflow() > 0, "daily columns still scroll inside the table");
+  await dialog.getByRole("button", { name: "Скрыть дни" }).click();
+  assert.ok(await overflow() <= 1);
+});
+
+test("shop and report show signed known sales and stock without claiming a complete turnover", async t => {
+  const data = report();
+  Object.assign(data.params, { profile: "summary", includeIncomplete: true });
+  const zero = { ...row(0), averageCost: 0, periodSales: { ...row(0).periodSales, cost: 0 } };
+  zero.daily = zero.daily.map(day => ({ ...day, quantity: 0, stockCost: 0 }));
+  const partial = { ...row(1), averageCost: null, turnoverCostDays: null, periodSales: { ...row(1).periodSales, cost: null } };
+  partial.daily = partial.daily.map((day, index) => ({ ...day, stockCost: [null, 100, null][index],
+    salesCost: [50, null, -10][index], salesQty: [5, 2, -1][index] }));
+  setRows(data, [zero, partial]);
+  const total = { ...data.totals.overall, averageCost: null, turnoverCostDays: null,
+    periodSales: { ...data.totals.overall.periodSales, cost: null } };
+  data.totals.overall = total;
+  data.totals.byStore = [{ storeKey: zero.storeKey, total, byUnit: [] }];
+  const { dialog } = await view(t, data);
+  const expected = ["100 Неполная сумма", "40 Неполная сумма", "—"];
+  assert.deepEqual(await moneyCells(financialTotal(storeTotals(dialog))), expected);
+  assert.deepEqual(await moneyCells(financialTotal(overallTotals(dialog))), expected);
+  await expandAll(dialog).click();
+  const category = dialog.getByRole("rowheader", { name: "ИТОГО по категории, ₸", exact: true }).locator("..");
+  assert.deepEqual(await moneyCells(category), expected);
+  assert.deepEqual((await moneyCells(productRow(dialog, 1))).slice(0, 2), ["—", "—"]);
 });
 
 test("builder keeps advanced filters closed, applies inclusive dates and does not calculate on input", async t => {
@@ -583,7 +622,8 @@ test("every keyed unit has its own quantity total and every scope has one indepe
   const base = data.totals.overall;
   setRows(data, [
     ...units.map(({ unit }, index) => ({ ...row(index), unit })),
-    { ...row(units.length), storeKey: "store-b", storeName: "Магазин Б" }
+    { ...row(units.length), storeKey: "store-b", storeName: "Магазин Б",
+      periodSales: { ...base.periodSales, cost: null }, daily: base.daily.map(day => ({ ...day, salesCost: null })) }
   ]);
   data.totals.byUnit = units.map(({ unitKey, unit, averageQty, quantity }, index) => ({
     ...base, unitKey, unit, averageQty, averageCost: 20 + index,

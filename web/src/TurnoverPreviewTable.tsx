@@ -11,7 +11,7 @@ import {
   turnoverUnitDisplayName, turnoverUnitLabels
 } from "../../api/src/services/turnover-presentation";
 import type { TurnoverStandardColumn } from "../../api/src/services/turnover-presentation";
-import { categoryPreviewTotals, previewUnitKey } from "./turnover-preview-metrics";
+import { categoryPreviewTotals, previewMoneyTotals, previewUnitKey, type PreviewMoney } from "./turnover-preview-metrics";
 import { useTurnoverPreviewViewport } from "./useTurnoverPreviewViewport";
 
 const COEFFICIENT_LABELS = { red: "Плохо", orange: "Средне", green: "Хорошо" } as const;
@@ -21,7 +21,8 @@ const IDLE_STOCK_NOTE = "Есть остаток на конец периода;
 const VIRTUAL_CELL_LIMIT = 20_000;
 const PRODUCT_BLOCK_SIZE = 32;
 const EMPTY_EXPANSION: ReadonlySet<string> = new Set();
-type StandardMetrics = Parameters<typeof turnoverStandardValue>[0] & Pick<TurnoverPreviewRow, "idleStock" | "stockCostFromEntry">;
+type StandardMetrics = Parameters<typeof turnoverStandardValue>[0] & Pick<TurnoverPreviewRow, "idleStock" | "stockCostFromEntry">
+  & Pick<PreviewMoney, "partialStockCost" | "partialSalesCost">;
 type DisplayTotal = StandardMetrics & { unit: string | null; daily: readonly { unitKey?: string; date: string; quantity: number | null; stockCost: number | null }[] };
 const COST_COLUMNS = [
   { kind: "average", label: "Средний запас, ₸", title: "Средняя стоимость товарного запаса за период" },
@@ -110,6 +111,8 @@ function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, only }:
         ? <CoefficientCell key={key} value={value} headers={headers} />
         : <td key={key} headers={headers} className={`turnover-numeric${isMoney ? " turnover-money" : column.kind === "day" ? " turnover-preview-day" : ""}`}>
           <PreviewNumber value={value} />
+          {isMoney && (column.kind === "average" ? metrics.partialStockCost : column.kind === "sales" && metrics.partialSalesCost) &&
+            <span className="turnover-stock-note" title="Только по известным стоимостям. Пропуски не считаются нулями; дни оборота не рассчитаны."> Неполная сумма</span>}
           {isMoney && column.kind === "average" && value !== null && metrics.stockCostFromEntry &&
             <span className="turnover-stock-note" title="В стоимости запаса учтена цена проведённого оприходования. Она не используется для оценки продаж.">по оприходованию</span>}
         </td>);
@@ -242,7 +245,24 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   }, [filterCount, filters, report.rows]);
   const index = useMemo(() => rows === report.rows ? original : categoryIndex(rows, splitStores), [rows, report.rows, original, splitStores]);
   const expanded = useMemo(() => view.expanded ?? new Set(index.byKey.keys()), [view.expanded, index]);
-  const storeTotals = useMemo(() => new Map(report.totals.byStore.map(total => [total.storeKey, total])), [report.totals.byStore]);
+  const storeTotals = useMemo(() => {
+    const totals = new Map(report.totals.byStore.map(total => [total.storeKey, total]));
+    if (report === source) for (const { key, categories } of original.stores) {
+      const entry = totals.get(key);
+      if (!entry) continue;
+      const { total } = entry;
+      const money = previewMoneyTotals(report.rows, categories[0].start, categories.at(-1)!.end, days, total);
+      if (money !== total) totals.set(key, { ...entry, total: { ...total, ...money,
+        periodSales: { ...total.periodSales, ...money.periodSales } } });
+    }
+    return totals;
+  }, [report, source, original, days]);
+  const overallTotal = useMemo(() => {
+    const total = report.totals.overall;
+    if (report !== source || !report.rows.length) return total;
+    const money = previewMoneyTotals(report.rows, 0, report.rows.length, days, total);
+    return money === total ? total : { ...total, ...money, periodSales: { ...total.periodSales, ...money.periodSales } };
+  }, [report, source, days]);
   const unitLabels = useMemo(() => turnoverUnitLabels(report.totals.byUnit), [report.totals.byUnit]);
   const filterUnits = useMemo(() => {
     if (!filtersOpen) return [];
@@ -441,7 +461,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
           <span>{filterCount ? "Нет товаров по фильтрам просмотра." : empty}</span>
         </td></tr></tbody> : null}
         {report.rows.length ? <tfoot aria-label="Итог по всему отбору" data-turnover-boundary="overall">
-          <TotalRows id={`${tableId}-total`} label="ИТОГО по всему отбору" total={report.totals.overall} byUnit={report.totals.byUnit}
+          <TotalRows id={`${tableId}-total`} label="ИТОГО по всему отбору" total={overallTotal} byUnit={report.totals.byUnit}
             columns={columns} periodDays={days.length} unitLabels={unitLabels} />
         </tfoot> : null}
       </table>
