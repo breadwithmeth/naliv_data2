@@ -154,7 +154,7 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
         "catalog_magaziny (ref_key text, description text, deletion_mark boolean default false)",
         "catalog_sklady (ref_key text, description text, magazin_key text, deletion_mark boolean default false)",
         "catalog_marki (ref_key text, description text)",
-        "catalog_tovarnye_gruppy (ref_key text, description text)",
+        "catalog_tovarnye_gruppy (ref_key text, description text, parent_key text)",
         "catalog_bazovye_edinitsy_izmereniya (ref_key text, description text, naimenovanie_polnoe text)",
         "catalog_nomenklatura (ref_key text, description text, parent_key text, is_folder boolean, artikul text, code text, tovarnaya_gruppa_key text, marka_key text, edinitsa_izmereniya_key text)",
         "accumulation_register_tovary_na_skladah_balance (balance_period timestamp, sklad_key text, nomenklatura_key text, harakteristika_key text, kolichestvo_balance numeric)",
@@ -1339,7 +1339,7 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
         }
       });
       await t.test("multiple categories union folder descendants and product groups without duplicating sales", async () => {
-        await tx.$executeRawUnsafe("insert into catalog_tovarnye_gruppy values ('g2','Second product group')");
+        await tx.$executeRawUnsafe("insert into catalog_tovarnye_gruppy (ref_key,description) values ('g2','Second product group')");
         await tx.$executeRawUnsafe("update catalog_nomenklatura set tovarnaya_gruppa_key='g2' where ref_key='i2'");
         try {
           const selection = { ...params, category: ["child", "g2"] };
@@ -1383,6 +1383,86 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
           await assert.rejects(getTurnoverRow({ ...params, category: ["__unknown__"], auditGroup: item.key }), /Строка/);
         } finally {
           await tx.$executeRawUnsafe("update catalog_nomenklatura set parent_key='folder' where ref_key='i2'");
+        }
+      });
+      await t.test("real category trees keep homonyms distinct and exclude nested branches from every turnover population", async () => {
+        await tx.$executeRawUnsafe("savepoint turnover_catalog_scope");
+        try {
+          const before = await getTurnoverReport(params);
+          await tx.$executeRawUnsafe("insert into catalog_bazovye_edinitsy_izmereniya values ('scope-unit','шт','Штука')");
+          await tx.$executeRawUnsafe(`insert into catalog_nomenklatura (ref_key,description,parent_key,is_folder,tovarnaya_gruppa_key,edinitsa_izmereniya_key) values
+            ('outer','Напитки','',true,null,null),
+            ('kept','Соки','outer',true,null,null),
+            ('separate','Соки','00000000-0000-0000-0000-000000000000',true,null,null),
+            ('cycle-a','Цикл А','cycle-b',true,null,null),
+            ('cycle-b','Цикл Б','cycle-a',true,null,null),
+            ('bar','Бар','outer',true,null,null),
+            ('bar-child','Соки','bar',true,null,null),
+            ('bar-grandchild','Холодные','bar-child',true,null,null),
+            ('household','Хоз. товары и расходники',null,true,null,null),
+            ('kitchen','ЕДА (КУХНЯ)','kitchen-child',true,null,null),
+            ('kitchen-child','Полуфабрикаты','kitchen',true,null,null),
+            ('bar-item','Другой напиток','bar-grandchild',false,'group-safe-child','scope-unit'),
+            ('household-item','Прочий товар','household',false,null,'scope-unit'),
+            ('kitchen-item','Горячее','kitchen-child',false,null,'scope-unit'),
+            ('group-item','Другой товар','separate',false,'group-blocked-child','scope-unit'),
+            ('container','Красный белый 20х44мм контейнер','kept',false,null,'scope-unit'),
+            ('juice','Сок с трубочкой','kept',false,'group-safe-child','scope-unit'),
+            ('other-juice','Сок другой','separate',false,null,'scope-unit'),
+            ('cycle-item','Чай','cycle-b',false,null,'scope-unit')`);
+          await tx.$executeRawUnsafe(`insert into catalog_tovarnye_gruppy values
+            ('group-safe','Напитки',null),
+            ('group-safe-child','Соки','group-safe'),
+            ('group-blocked','ЕДА (КУХНЯ)',null),
+            ('group-blocked-child','Соки','group-blocked')`);
+          await tx.$executeRawUnsafe(`insert into accumulation_register_tovary_na_skladah_balance
+            select '2026-08-04'::timestamp,'w1',sku,'',qty from (values
+              ('bar-item',100),('household-item',100),('kitchen-item',100),('group-item',100),('container',100),
+              ('juice',4),('other-juice',5),('cycle-item',6)) items(sku,qty)`);
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary
+            select 'rr-s1-2026-08-02',sku,'','w1',qty,qty * 10 from (values
+              ('bar-item',100),('household-item',100),('kitchen-item',100),('group-item',100),('container',100),
+              ('juice',2),('other-juice',3),('cycle-item',1)) items(sku,qty)`);
+          const report = await getTurnoverReport(params);
+          const directory = await getTurnoverOptions();
+          for (const { categories } of [report.options, directory]) {
+            const byKey = new Map(categories.map(option => [option.key, option]));
+            for (const key of ["bar", "bar-child", "bar-grandchild", "household", "kitchen", "kitchen-child", "group-blocked", "group-blocked-child"]) {
+              assert.equal(byKey.has(key), false, key);
+            }
+            for (const [key, parent] of [["kept", "outer"], ["group-safe-child", "group-safe"], ["separate", null], ["cycle-a", null], ["cycle-b", null]] as const) {
+              assert.ok(byKey.has(key), key);
+              assert.equal(byKey.get(key)?.parentKey ?? null, parent, key);
+            }
+            assert.deepEqual(categories.filter(({ name }) => name === "Соки").map(({ key }) => key).sort(), ["group-safe-child", "kept", "separate"]);
+          }
+          for (const sku of ["bar-item", "household-item", "kitchen-item", "group-item", "container"]) {
+            assert.equal(report.options.skus.some(option => option.key === sku), false, sku);
+            assert.equal(report.rows.some(row => row.sku === sku), false, sku);
+          }
+          assert.equal(report.totals.overall.periodSales.revenue, before.totals.overall.periodSales.revenue! + 60);
+          assert.equal(report.summary.skuCount, before.summary.skuCount + 3);
+          const daily = await getTurnoverReport({ ...params, groupBy: "day" });
+          assert.equal(daily.daily.find(day => day.date === "2026-08-02" && day.unitKey === "scope-unit")?.revenue, 60);
+          for (const category of ["outer", "group-safe", "kept"]) {
+            const result = await getTurnoverReport({ ...params, category: [category, "bar-grandchild"] });
+            assert.deepEqual(result.rows.map(row => row.sku), ["juice"], category);
+            assert.equal(result.totals.overall.closingQty, 4);
+          }
+          const other = await getTurnoverReport({ ...params, category: "separate" });
+          assert.deepEqual(other.rows.map(row => row.sku), ["other-juice"]);
+          const cycle = await getTurnoverReport({ ...params, category: "cycle-a" });
+          assert.deepEqual(cycle.rows, [], "flattened category A does not include the separate displayed root B");
+          const ownCycle = await getTurnoverReport({ ...params, category: "cycle-b" });
+          assert.deepEqual(ownCycle.rows.map(row => row.sku), ["cycle-item"]);
+          assert.deepEqual((await getTurnoverReport({ ...params, category: ["group-blocked", "bar"] })).rows, []);
+          assert.deepEqual((await getTurnoverPreview({ ...params, sku: "bar-item", category: "group-safe" })).rows, []);
+          assert.deepEqual((await getTurnoverReport({ ...params, sku: "group-item" })).rows, []);
+          assert.deepEqual((await getTurnoverReport({ ...params, search: "контейнер" })).rows, []);
+          await assert.rejects(getTurnoverRow({ ...params, auditGroup: `key:s1\u0000bar-item/${params.from}/${params.to}` }), { statusCode: 404 });
+        } finally {
+          await tx.$executeRawUnsafe("rollback to savepoint turnover_catalog_scope");
+          await tx.$executeRawUnsafe("release savepoint turnover_catalog_scope");
         }
       });
       await t.test("SKU row details retain cross-store transfer counterparties", async () => {

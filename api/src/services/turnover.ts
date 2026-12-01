@@ -10,17 +10,15 @@ import {
   buildPhysicalStoreIndex, isUsableWarehouse, type StoreDirectoryEntry
 } from "./turnover-stores.js";
 import { businessToday, evaluateCoverage, getReloadReadiness, readReloadReadiness, type ReloadReadinessState } from "./reload-readiness.js";
-import { isExcludedTurnoverItem } from "./turnover-exclusions.js";
+import { buildTurnoverCatalogScope, cleanKey, EMPTY_GUID, UNKNOWN } from "./turnover-catalog.js";
 import { AtomicTurnoverCalendar } from "./turnover-history.js";
-import { buildTurnoverRootGroups, compareTurnoverPresentationRows, turnoverUnitLabels } from "./turnover-presentation.js";
+import { buildTurnoverRootGroups, compareTurnoverPresentationRows, turnoverUnitLabels, type TurnoverCatalogNode } from "./turnover-presentation.js";
 import type {
   TurnoverDailyRow, TurnoverNorms, TurnoverOption, TurnoverPolicy, TurnoverPreview, TurnoverReport,
   TurnoverOptions, TurnoverPreviewRow, TurnoverRequest, TurnoverRow, TurnoverRowDetail, TurnoverSales, TurnoverTotal, TurnoverTotals, TurnoverWindow
 } from "./turnover-types.js";
 
 const DAY = 86_400_000;
-const UNKNOWN = "__unknown__";
-const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 const DEFAULT_NORMS: TurnoverNorms = {
   minDays: 3, staleDays: 30, criticalStaleDays: 60, excessDays: 45, stopDays: 60,
   changePct: 20, targetDays: 30, highStockCost: null, leadTimeDays: null
@@ -116,9 +114,8 @@ export const turnoverQuerySchema = z.object({
   } : { defaults: { ...DEFAULT_NORMS }, categories: {} }
 }));
 
-type Item = {
-  key: string; name: string; parent: string | null; folder: boolean; article: string | null;
-  code: string | null; group: string | null; brand: string | null; unit: string | null;
+type Item = TurnoverCatalogNode & {
+  article: string | null; code: string | null; group: string | null; brand: string | null; unit: string | null;
   minimums: Record<string, number | null>;
 };
 type Warehouse = TurnoverOption & { storeKey: string | null };
@@ -130,14 +127,14 @@ type CostFact = [priority: number, store: string, sku: string, characteristic: s
 type OrderFact = [store: string, sku: string, at: string, key: string, quantity: number | null, delivery: string | null];
 type ReceiptFact = [order: string, sku: string, at: string, quantity: number | null];
 type SourceContext = {
-  items: Item[]; warehouses: Warehouse[]; brands: TurnoverOption[];
-  units: TurnoverOption[]; groups: TurnoverOption[]; snapshots: string[];
-  selectedSkus: string[];
+  warehouses: Warehouse[]; brands: TurnoverOption[];
+  units: TurnoverOption[]; snapshots: string[];
   batchSkus: string[];
   idleStockActivity: [sku: string | null, headerStore: string | null, warehouseStore: string | null][];
   salesDays: [store: string, date: string][]; receiptDays: [store: string, date: string][];
   bounds: { firstStock: string | null; lastStock: string | null; firstSales: string | null; lastSales: string | null };
 };
+type CatalogSkuScope = { selected: string[] | null; blocked: ReadonlySet<string> };
 type FactBatch = {
   stock: StockFact[]; sales: SaleFact[]; costs: CostFact[]; orders: OrderFact[]; receipts: ReceiptFact[];
   stockEntryEvidence: StockEntryFact[];
@@ -148,7 +145,6 @@ type FactBatch = {
 type SourceClient = Pick<Prisma.TransactionClient, "$queryRaw">;
 const FACT_BATCH_SKUS = 32;
 function table(name: string) { return Prisma.raw(`"${config.PGSCHEMA.replaceAll('"', '""')}"."${name}"`); }
-function cleanKey(value: string | null | undefined) { return value && value !== EMPTY_GUID && value !== UNKNOWN ? value : null; }
 function pairKey(store: string, sku: string) { return `${store}\u0000${sku}`; }
 function numberOrNull(value: unknown): number | null {
   if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
@@ -156,19 +152,48 @@ function numberOrNull(value: unknown): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
-// PostgreSQL in this deployment uses the C collation, so ILIKE does not fold
-// Cyrillic case. Resolve name/article/code/SKU against the small catalog once
-// in Node, then let source queries use an exact key set. Observed barcodes are
-// not part of this pre-filter; the UI labels the search fields accordingly.
-async function searchItemKeys(search: string, db: SourceClient): Promise<string[]> {
-  const needle = search.toLocaleLowerCase("ru");
-  const rows = await db.$queryRaw<{ ref_key: string; description: string | null; artikul: string | null; code: string | null }[]>`
-    select ref_key, description, artikul, code
-    from ${table("catalog_nomenklatura")}
-    where is_folder is not true
-  `;
-  return rows.filter((row) => [row.description, row.artikul, row.code, row.ref_key]
-    .some((value) => value?.toLocaleLowerCase("ru").includes(needle))).map((row) => row.ref_key);
+async function loadTurnoverCatalog(db: SourceClient, includeSkus: boolean) {
+  const minimums = includeSkus ? Prisma.sql`jsonb_build_object(
+    'usolka', n.fields->'normativnyy_zapas_usolka', 'satpaeva', n.fields->'normativnyy_zapas_satpaeva',
+    'gorkogo', n.fields->'normativnyy_zapas_gorkogo', 'karaganda', n.fields->'normativnyy_zapas_karaganda',
+    'shahter', n.fields->'normativnyy_zapas_karaganda_shahter', 'pivzavod', n.fields->'normativnyy_zapas_karagandinskiy_pivzavod',
+    'buhar', n.fields->'normativnyy_zapas_karaganda_buhar_zhyrau', 'tolstogo', n.fields->'normativnyy_zapas_tolstogo',
+    'astana', n.fields->'normativnyy_zapas_astana', 'mira104', n.fields->'normativnyy_zapas_temirtau_mira104',
+    'mira86', n.fields->'normativnyy_zapas_temirtau_mira86'
+  )` : Prisma.sql`'{}'::jsonb`;
+  return queryPacket<{ items: Item[]; groups: TurnoverCatalogNode[] }>(db, Prisma.sql`
+    with item_cards as (
+      select distinct on (n.ref_key) n.ref_key, n.description, n.parent_key, n.is_folder,
+        n.artikul, n.code, n.tovarnaya_gruppa_key, n.marka_key, n.edinitsa_izmereniya_key
+        ${includeSkus ? Prisma.sql`, to_jsonb(n) as fields` : Prisma.empty}
+      from ${table("catalog_nomenklatura")} n where n.ref_key is not null
+      order by n.ref_key, n.description desc nulls last, n.code desc nulls last, n.parent_key desc nulls last
+    ),
+    product_groups as (
+      select distinct on (ref_key) ref_key, description, parent_key
+      from ${table("catalog_tovarnye_gruppy")} where ref_key is not null
+      order by ref_key, description desc nulls last, parent_key desc nulls last
+    )
+    select jsonb_build_object(
+      'items', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key),
+        'parent', parent_key, 'folder', coalesce(is_folder, false), 'article', artikul, 'code', code,
+        'group', tovarnaya_gruppa_key, 'brand', marka_key, 'unit', edinitsa_izmereniya_key, 'minimums', ${minimums}))
+        from item_cards n ${includeSkus ? Prisma.empty : Prisma.sql`where is_folder is true`}), '[]'::jsonb),
+      'groups', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key),
+        'parent', parent_key, 'folder', true)) from product_groups), '[]'::jsonb)
+    ) as data
+  `);
+}
+
+function sortOptions<T extends TurnoverOption>(values: T[]) {
+  return values.sort((a, b) => a.name.localeCompare(b.name, "ru") || a.key.localeCompare(b.key));
+}
+
+// PostgreSQL's C collation does not fold Cyrillic case. Compare keys and
+// catalog fields in Node; only the direct SKU path also has observed barcodes.
+function matchesCatalogSearch(item: Item, needle: string) {
+  return item.name.toLocaleLowerCase("ru").includes(needle) || item.article?.toLocaleLowerCase("ru").includes(needle)
+    || item.code?.toLocaleLowerCase("ru").includes(needle) || item.key.toLocaleLowerCase("ru").includes(needle);
 }
 
 type StoreDirectory = { stores: StoreDirectoryEntry[]; active: Set<string> };
@@ -197,10 +222,10 @@ async function loadStoreDirectory(to?: string, db: SourceClient = prisma): Promi
   };
 }
 
-// Read the catalog, coverage and candidate keys once. Fact queries never fetch
-// history for more than one SKU batch, even for an unfiltered network report.
+// Read coverage and candidate keys once. Fact queries never fetch history
+// for more than one already eligible SKU batch.
 function turnoverSourceQuery(
-  params: NormalizedTurnoverRequest, searchKeys: string[] | undefined, sourceStoreKeys: string[],
+  params: NormalizedTurnoverRequest, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[],
   certifyIdleStock: boolean, includeCosts: boolean, includeStockEntry: boolean,
   stockEntryCoverage: ReloadReadinessState["stockEntryCostCoverage"], batch: string[] | null
 ): Prisma.Sql {
@@ -208,7 +233,6 @@ function turnoverSourceQuery(
   const reports = table("document_otchet_o_roznichnyh_prodazhah");
   const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
   const returnLines = table("document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary");
-  const itemTable = table("catalog_nomenklatura");
   const warehouseTable = table("catalog_sklady");
   const registry = table("information_register_sebestoimost_nomenklatury_record_type");
   const costDocuments = table("document_ustanovka_sebestoimosti");
@@ -228,20 +252,7 @@ function turnoverSourceQuery(
   const stockStore = storeOf(Prisma.sql`w.store_key`, Prisma.sql`null::text`);
   const orderStore = storeOf(Prisma.sql`d.magazin_key`, Prisma.sql`w.store_key`);
   const scopeWarehouse = (expression: Prisma.Sql) => params.warehouse ? Prisma.sql`${expression} = ${params.warehouse}` : Prisma.sql`true`;
-  const categoryKeys = params.category.length ? Prisma.join(params.category) : null;
-  const itemCondition = (expression: Prisma.Sql) => {
-    if (batch) return Prisma.sql`${expression} in (select ref_key from batch_items)`;
-    if (params.sku) {
-      // Exact keys may have source facts before their catalog card arrives.
-      // Category/brand filters still require their original catalog eligibility.
-      const eligible = params.category.length > 0 || params.brand
-        ? Prisma.sql`exists (select 1 from selected_items)`
-        : Prisma.sql`not exists (select 1 from catalog where ref_key = ${params.sku} and is_folder is true)`;
-      return Prisma.sql`${expression} = ${params.sku} and ${eligible}`;
-    }
-    return params.category.length > 0 || params.brand || searchKeys !== undefined
-      ? Prisma.sql`${expression} in (select ref_key from selected_items)` : Prisma.sql`${expression} is not null`;
-  };
+  const itemCondition = (expression: Prisma.Sql) => Prisma.sql`${expression} in (select ref_key from batch_items)`;
   const unknownKey = (expression: Prisma.Sql) => Prisma.sql`(${expression} is null or ${expression} in ('', ${EMPTY_GUID}, ${UNKNOWN}))`;
   const activityRetailLines = (lines: Prisma.Sql) => Prisma.sql`
     select l.nomenklatura_key as sku, r.magazin_key as header_store, l.sklad_key as warehouse
@@ -251,7 +262,7 @@ function turnoverSourceQuery(
   // presence, including unattributed lines and a missing or zero quantity.
   // Retained KKM goods have no warehouse column. A cheque line vetoes
   // inactivity at its outlet even if an unrelated shift already reported sales.
-  const idleStockActivity = certifyIdleStock && sourceStoreKeys.length ? Prisma.sql`
+  const idleStockActivity = !batch && certifyIdleStock && sourceStoreKeys.length && catalogSkus.selected?.length !== 0 ? Prisma.sql`
     coalesce((select jsonb_agg(jsonb_build_array(sku, header_store, store_key)) from (
       select distinct a.sku, a.header_store, w.store_key
       from (
@@ -268,7 +279,11 @@ function turnoverSourceQuery(
         where d.posted = true and d.deletion_mark is not true
           and d.date >= ${params.from}::timestamp and d.date < ${params.to}::timestamp
       ) a left join warehouse_map w on w.ref_key = a.warehouse
-      where (${itemCondition(Prisma.sql`a.sku`)} or ${unknownKey(Prisma.sql`a.sku`)})
+      where (${catalogSkus.selected
+        ? Prisma.sql`a.sku = any(${catalogSkus.selected}::text[])`
+        : catalogSkus.blocked.size
+          ? Prisma.sql`a.sku not in (select unnest(${[...catalogSkus.blocked]}::text[]))`
+          : Prisma.sql`a.sku is not null`} or ${unknownKey(Prisma.sql`a.sku`)})
         ${params.warehouse ? Prisma.sql`and (${scopeWarehouse(Prisma.sql`a.warehouse`)} or ${unknownKey(Prisma.sql`a.warehouse`)})` : Prisma.empty}
     ) activity), '[]'::jsonb)` : Prisma.sql`'[]'::jsonb`;
   const headerCtes = Prisma.sql`
@@ -283,11 +298,7 @@ function turnoverSourceQuery(
   if (!batch) {
     // An unfiltered report is defined by observed facts, not catalog membership.
     // A cost, barcode or receipt by itself never creates an assortment row.
-    const candidates = params.sku
-      ? Prisma.sql`select ${params.sku}::text as sku where ${itemCondition(Prisma.sql`${params.sku}::text`)}`
-      : params.category.length || params.brand || searchKeys !== undefined
-        ? Prisma.sql`select ref_key as sku from selected_items`
-        : Prisma.sql`
+    const candidates = catalogSkus.selected === null ? Prisma.sql`
       select b.nomenklatura_key as sku from ${balances} b
       left join warehouse_map w on w.ref_key = b.sklad_key
       where b.balance_period <= ${params.to}::timestamp
@@ -309,43 +320,9 @@ function turnoverSourceQuery(
       left join warehouse_map w on w.ref_key = d.sklad_key
       where d.posted = true and d.deletion_mark is not true and d.zakryt is not true
         and d.date < ${params.to}::timestamp and ${storeCondition(orderStore)} and ${scopeWarehouse(Prisma.sql`d.sklad_key`)}
-    `;
+    ` : undefined;
     return Prisma.sql`
-    with recursive ${headerCtes},
-    catalog_source as materialized (
-      select distinct on (n.ref_key) n.ref_key, n.description, n.parent_key, n.is_folder,
-        n.artikul, n.code, n.tovarnaya_gruppa_key, n.marka_key, n.edinitsa_izmereniya_key,
-        to_jsonb(n) as fields
-      from ${itemTable} n where n.ref_key is not null
-      order by n.ref_key, n.description desc nulls last, n.code desc nulls last
-    ),
-    catalog as materialized (
-      select n.ref_key, n.description, n.parent_key, n.is_folder,
-        n.artikul, n.code, n.tovarnaya_gruppa_key, n.marka_key, n.edinitsa_izmereniya_key,
-        jsonb_build_object(
-          'usolka', n.fields->'normativnyy_zapas_usolka', 'satpaeva', n.fields->'normativnyy_zapas_satpaeva',
-          'gorkogo', n.fields->'normativnyy_zapas_gorkogo', 'karaganda', n.fields->'normativnyy_zapas_karaganda',
-          'shahter', n.fields->'normativnyy_zapas_karaganda_shahter', 'pivzavod', n.fields->'normativnyy_zapas_karagandinskiy_pivzavod',
-          'buhar', n.fields->'normativnyy_zapas_karaganda_buhar_zhyrau', 'tolstogo', n.fields->'normativnyy_zapas_tolstogo',
-          'astana', n.fields->'normativnyy_zapas_astana', 'mira104', n.fields->'normativnyy_zapas_temirtau_mira104',
-          'mira86', n.fields->'normativnyy_zapas_temirtau_mira86'
-        ) as minimums
-      from catalog_source n
-    ),
-    category_scope(ref_key) as (
-      select ref_key from catalog where ${categoryKeys ? Prisma.sql`ref_key in (${categoryKeys})` : Prisma.sql`false`}
-      union select n.ref_key from catalog n join category_scope s on s.ref_key = n.parent_key
-    ),
-    selected_items as materialized (
-      select c.ref_key from catalog c where c.is_folder is not true
-        and ${params.sku ? Prisma.sql`c.ref_key = ${params.sku}` : Prisma.sql`true`}
-        and (${params.brand ?? null}::text is null or coalesce(nullif(nullif(c.marka_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) = ${params.brand ?? ""})
-        and (${params.category.length === 0} or ${categoryKeys ? Prisma.sql`c.tovarnaya_gruppa_key in (${categoryKeys})` : Prisma.sql`false`}
-          or c.ref_key in (select ref_key from category_scope)
-          or (${params.category.includes(UNKNOWN)} and coalesce(nullif(nullif(c.tovarnaya_gruppa_key, ''), ${EMPTY_GUID}), nullif(nullif(c.parent_key, ''), ${EMPTY_GUID})) is null))
-        and (${searchKeys === undefined ? Prisma.sql`true`
-          : searchKeys.length ? Prisma.sql`c.ref_key in (${Prisma.join(searchKeys)})` : Prisma.sql`false`})
-    ),
+    with ${headerCtes},
     sales_coverage as (
       select coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key,
         r.date::date as day from report_headers r
@@ -369,18 +346,13 @@ function turnoverSourceQuery(
       where d.posted = true and d.deletion_mark is not true
         and d.date >= ${salesFrom}::timestamp and d.date < ${sourceTo}::timestamp
         and ${storeCondition(Prisma.sql`coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN})`)}
-    ),
-    candidate_skus as (${candidates})
+    )
     select jsonb_build_object(
-      'batchSkus', coalesce((select jsonb_agg(sku order by sku) from candidate_skus where sku is not null), '[]'::jsonb),
-      'selectedSkus', coalesce((select jsonb_agg(ref_key) from selected_items where ref_key = ${params.sku ?? null}::text), '[]'::jsonb),
-      'items', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key),
-        'parent', parent_key, 'folder', coalesce(is_folder, false), 'article', artikul, 'code', code,
-        'group', tovarnaya_gruppa_key, 'brand', marka_key, 'unit', edinitsa_izmereniya_key, 'minimums', minimums)) from catalog), '[]'::jsonb),
+      'batchSkus', ${candidates ? Prisma.sql`coalesce((select jsonb_agg(sku order by sku)
+        from (${candidates}) candidate_skus where sku is not null), '[]'::jsonb)` : Prisma.sql`'[]'::jsonb`},
       'warehouses', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key), 'storeKey', store_key)) from warehouse_map), '[]'::jsonb),
       'brands', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key))) from (select ref_key, max(description) as description from ${table("catalog_marki")} group by ref_key) b), '[]'::jsonb),
       'units', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, naimenovanie_polnoe, ref_key))) from (select ref_key, max(nullif(description, '')) as description, max(nullif(naimenovanie_polnoe, '')) as naimenovanie_polnoe from ${table("catalog_bazovye_edinitsy_izmereniya")} group by ref_key) u), '[]'::jsonb),
-      'groups', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key))) from (select ref_key, max(description) as description from ${table("catalog_tovarnye_gruppy")} group by ref_key) g), '[]'::jsonb),
       'snapshots', coalesce((select jsonb_agg(to_char(day, 'YYYY-MM-DD') order by day)
         from generate_series(${stockFrom}::timestamp, ${params.to}::timestamp, interval '1 day') day
         where exists (select 1 from ${balances} b where b.balance_period = day)), '[]'::jsonb),
@@ -1142,7 +1114,25 @@ async function buildTurnoverReport<O extends Output>(
   // A compatible predecessor ledger can lack the four retained columns.
   const includeStockEntry = (includeStockCosts || includePreviewStockCosts)
     && readiness.stockEntryCostAvailable === true && readiness.stockEntryCostBackfillVerified === true;
-  const directory = await loadStoreDirectory(sourceTo, db);
+  const [directory, catalog] = await Promise.all([loadStoreDirectory(sourceTo, db), loadTurnoverCatalog(db, true)]);
+  const { items, categories: categoryOptions, blockedSkuKeys, categoryMatcher, isExcludedCategory } = buildTurnoverCatalogScope(catalog.items, catalog.groups);
+  const matchesCategory = params.category.length ? categoryMatcher(params.category) : undefined;
+  const search = params.search?.toLocaleLowerCase("ru");
+  const matchesFilters = (item: Item) => !item.folder && (!matchesCategory || matchesCategory(item))
+    && (!params.brand || (cleanKey(item.brand) ?? UNKNOWN) === params.brand)
+    && (!search || matchesCatalogSearch(item, search));
+  const requestedItem = params.sku ? items.get(params.sku) : undefined;
+  const seededSku = requestedItem && matchesFilters(requestedItem) ? requestedItem.key : undefined;
+  let selectedSkus: string[] | null = null;
+  if (params.sku) {
+    // A known excluded key never becomes a source-only SKU. An unknown key
+    // still has meaningful facts unless category or brand requires a card.
+    selectedSkus = !blockedSkuKeys.has(params.sku) && (!(matchesCategory || params.brand) || seededSku) ? [params.sku] : [];
+  } else if (matchesCategory || params.brand || search) {
+    selectedSkus = [];
+    for (const item of items.values()) if (matchesFilters(item)) selectedSkus.push(item.key);
+    selectedSkus.sort();
+  }
   const storeIndex = buildPhysicalStoreIndex(directory.stores, directory.active);
   const requested = new Set(params.store.map((key) => storeIndex.bySource.get(key) ?? key));
   const selectedPhysical = params.store.length
@@ -1151,18 +1141,16 @@ async function buildTurnoverReport<O extends Output>(
   // A physical shop includes every source legal entity at its address, so
   // stock recorded under a non-selling duplicate is still counted.
   const sourceStoreKeys = selectedPhysical.flatMap((store) => store.sourceKeys);
-  const searchKeys = params.search ? await searchItemKeys(params.search, db) : undefined;
-  const sourceSql = (batch: string[] | null) => turnoverSourceQuery(params, searchKeys, sourceStoreKeys,
+  const sourceSql = (batch: string[] | null) => turnoverSourceQuery(params,
+    { selected: selectedSkus, blocked: blockedSkuKeys }, sourceStoreKeys,
     certifyIdleStock, includeSalesCosts, includeStockEntry, readiness.stockEntryCostCoverage, batch);
   const source = await queryPacket<SourceContext>(db, sourceSql(null));
-  const items = new Map(source.items.map((item) => [item.key, item]));
   const rootGroups = buildTurnoverRootGroups(items);
   const physicalWarehouses = source.warehouses
     .filter((warehouse) => warehouse.storeKey && sourceStoreKeys.includes(warehouse.storeKey)
       && isUsableWarehouse(warehouse.name))
     .map((warehouse) => ({ ...warehouse, storeKey: storeIndex.bySource.get(warehouse.storeKey!) ?? warehouse.storeKey }))
     .sort((left, right) => left.name.localeCompare(right.name, "ru") || left.key.localeCompare(right.key));
-  const groups = new Map(source.groups.map((group) => [group.key, group.name]));
   const brands = new Map(source.brands.map((brand) => [brand.key, brand.name]));
   const units = turnoverUnitLabels(source.units.filter(({ key, name }) => name.trim() && name.trim() !== key)
     .map(({ key, name }) => ({ unitKey: key, unit: name })));
@@ -1272,15 +1260,11 @@ async function buildTurnoverReport<O extends Output>(
     }
     return turnoverSales(quantity, cost, revenue, denominator);
   };
-  // Only known catalog items are classified. Source-only keys keep their
-  // existing fallback rows, and store/date coverage stays SKU-independent.
-  const excludedSkus = new Set<string>();
-  for (const item of source.items) {
-    if (!item.folder && isExcludedTurnoverItem(item.name)) excludedSkus.add(item.key);
-  }
-  const search = params.search?.toLocaleLowerCase("ru");
+  const norms = { defaults: params.norms.defaults, categories: Object.fromEntries(
+    Object.entries(params.norms.categories).filter(([key]) => !isExcludedCategory(key) && (!blockedSkuKeys.has(key) || items.has(key)))
+  ) };
   const consolidateStores = params.profile === "sample";
-  const retainSkuAudit = Boolean(params.sku && items.get(params.sku)?.folder !== true);
+  const retainSkuAudit = Boolean(params.sku);
   const retainReportDaily = params.profile === "full" || params.groupBy === "day";
   const reportDaily = new Map<string, TurnoverDailyRow>();
   const groupedDaily = new Map<string, Map<string, TurnoverDailyRow>>();
@@ -1294,8 +1278,6 @@ async function buildTurnoverReport<O extends Output>(
   let excludedIncompleteRows = 0;
   let missingPeriodSales = false, missingWindowSales = false, missingMoney = false;
   const idleNetworkSkus = new Set<string>();
-  const categoryOptions = new Map<string, string>(source.items.filter((item) => item.folder).map((item) => [item.key, item.name]));
-  for (const group of source.groups) categoryOptions.set(group.key, group.name);
   const brandOptions = new Map(source.brands.map((brand) => [brand.key, brand.name]));
   let missingBrand = false, missingUnit = false, unknownStore = false;
   const unitByRow = new Map<string, string>();
@@ -1346,36 +1328,35 @@ async function buildTurnoverReport<O extends Output>(
       const unitKey = cleanKey(item.unit);
       const unitName = unitKey ? units.get(unitKey) : null;
       const unit = unitName ?? "Единица не указана";
-      let norms = { ...params.norms.defaults };
-      for (const ancestor of [...ancestors].reverse()) norms = { ...norms, ...params.norms.categories[ancestor] };
-      if (category) norms = { ...norms, ...params.norms.categories[category] };
-      else norms = { ...norms, ...params.norms.categories[UNKNOWN] };
-      if (norms.staleDays > norms.criticalStaleDays || norms.excessDays > norms.stopDays) {
+      let rowNorms = { ...norms.defaults };
+      for (const ancestor of [...ancestors].reverse()) rowNorms = { ...rowNorms, ...norms.categories[ancestor] };
+      if (category) rowNorms = { ...rowNorms, ...norms.categories[category] };
+      else rowNorms = { ...rowNorms, ...norms.categories[UNKNOWN] };
+      if (rowNorms.staleDays > rowNorms.criticalStaleDays || rowNorms.excessDays > rowNorms.stopDays) {
         throw new z.ZodError([{ code: z.ZodIssueCode.custom, path: ["norms", "categories", category ?? UNKNOWN],
           message: "Унаследованные нормативы противоречат друг другу: критический порог ниже обычного" }]);
       }
       const storeName = physical?.name ?? (physicalKey === UNKNOWN ? "Магазин не указан" : `Магазин ${physicalKey}`);
       const rootGroup = rootGroups.get(sku);
       const pair: Pair = { key, store: physicalKey, sku, item, unit, unitToken: unitName ? unitKey! : `unknown:${sku}`,
-        category, categoryName: category ? groups.get(category) ?? items.get(category)?.name ?? `Категория ${category}` : "Категория не указана",
+        category, categoryName: category ? categoryOptions.get(category)?.name ?? items.get(category)?.name ?? `Категория ${category}` : "Категория не указана",
         rootGroupKey: rootGroup?.key ?? null, rootGroupName: rootGroup?.name ?? "Без группы",
         brand, brandName: brand ? brands.get(brand) ?? `Бренд не найден (${brand})` : "Бренд не указан",
-        storeName, norms, minimum: minimumForStore(item, storeName), stock: new Map(), sales: new Map(),
+        storeName, norms: rowNorms, minimum: minimumForStore(item, storeName), stock: new Map(), sales: new Map(),
         positiveDates: [], firstStock: null, orders: [], barcodes: barcodeIndex.get(sku) ?? [] };
       pairs.set(key, pair);
       return pair;
     };
-    // An explicitly selected SKU still has a meaningful unknown row before the
-    // first source day. Seed only when facts are absent, so an exact SKU and a
-    // text search over the same retail network use the same population.
-    if (params.sku && source.selectedSkus.includes(params.sku) && !items.get(params.sku)?.folder && pairs.size === 0) {
+    // An explicitly selected catalog SKU remains meaningful before the first
+    // source day. Seed the requested shops without changing normal assortment.
+    if (seededSku) {
       const selectedWarehouse = params.warehouse ? source.warehouses.find((warehouse) => warehouse.key === params.warehouse) : undefined;
       const warehousePhysical = selectedWarehouse
         ? storeIndex.byKey.get(storeIndex.bySource.get(selectedWarehouse.storeKey ?? UNKNOWN) ?? selectedWarehouse.storeKey ?? UNKNOWN)
         : undefined;
       const seedStores = params.store.length ? selectedPhysical : warehousePhysical ? [warehousePhysical] : selectedPhysical;
-      for (const physical of seedStores) getPair(physical.sourceKeys[0] ?? UNKNOWN, params.sku);
-      if (!seedStores.length) getPair(UNKNOWN, params.sku);
+      for (const physical of seedStores) getPair(physical.sourceKeys[0] ?? UNKNOWN, seededSku);
+      if (!seedStores.length) getPair(UNKNOWN, seededSku);
     }
     const entryPrices = new Map<string, Map<string, number>>();
     for (const [store, sku, characteristic, transitions] of factsBatch.stockEntryEvidence) {
@@ -1588,11 +1569,13 @@ async function buildTurnoverReport<O extends Output>(
         openOrderQty, nextDeliveryDate, ...risk, daily
       };
     };
-    const selectedPairs = [...pairs.values()].filter((pair) => !excludedSkus.has(pair.sku)
-      && (!search || [pair.item.name, pair.item.article ?? "", pair.item.code ?? "", pair.sku, ...pair.barcodes]
-        .some((value) => value.toLocaleLowerCase("ru").includes(search))));
-    for (const pair of selectedPairs) {
-      if (pair.category) categoryOptions.set(pair.category, pair.categoryName);
+    if (params.sku && search) for (const [key, pair] of pairs) {
+      if (!matchesCatalogSearch(pair.item, search) && !pair.barcodes.some(code => code.toLocaleLowerCase("ru").includes(search))) pairs.delete(key);
+    }
+    for (const pair of pairs.values()) {
+      if (pair.category && !categoryOptions.has(pair.category) && !isExcludedCategory(pair.category)) {
+        categoryOptions.set(pair.category, { key: pair.category, name: pair.categoryName });
+      }
       if (pair.brand) brandOptions.set(pair.brand, pair.brandName); else missingBrand = true;
       missingUnit ||= pair.unit.startsWith("Единица не указана");
       unknownStore ||= pair.store === UNKNOWN;
@@ -1625,7 +1608,7 @@ async function buildTurnoverReport<O extends Output>(
       batchRows.push(row);
     };
     if (!consolidateStores) {
-      for (const pair of selectedPairs) {
+      for (const pair of pairs.values()) {
         const row = makeRow(pair, params.from, params.to, params.comparisonFrom, params.comparisonTo);
         collect(pair, row, includeTurnoverRow(row, params), false);
       }
@@ -1633,7 +1616,7 @@ async function buildTurnoverReport<O extends Output>(
       // Certify and admit a network SKU before committing any of its stores to totals.
       // Buffer daily rows for just one SKU, including offsets at stores with negative stock.
       const members = new Map<string, Pair[]>();
-      for (const pair of selectedPairs) {
+      for (const pair of pairs.values()) {
         const group = members.get(pair.sku);
         if (group) group.push(pair); else members.set(pair.sku, [pair]);
       }
@@ -1681,8 +1664,9 @@ async function buildTurnoverReport<O extends Output>(
     const risk = params.risk;
     return risk === "all" ? rows : rows.filter(row => row.risks.includes(risk));
   }
-  for (let offset = 0; offset < source.batchSkus.length; offset += FACT_BATCH_SKUS) {
-    const keys = source.batchSkus.slice(offset, offset + FACT_BATCH_SKUS);
+  const batchSkus = selectedSkus ?? source.batchSkus.filter(key => !blockedSkuKeys.has(key));
+  for (let offset = 0; offset < batchSkus.length; offset += FACT_BATCH_SKUS) {
+    const keys = batchSkus.slice(offset, offset + FACT_BATCH_SKUS);
     processBatch(await queryPacket<FactBatch>(db, sourceSql(keys)));
   }
   const visibleFull = riskFiltered(atomicRows);
@@ -1766,8 +1750,7 @@ async function buildTurnoverReport<O extends Output>(
     warningSet.add("Исторические статусы заказов не версионируются: учтены текущие незакрытые проведённые заказы, созданные до даты отчёта, за вычетом проведённых к той дате поступлений.");
     warningSet.add("Штрихкоды получены из проведённых чеков до конца периода; это наблюдаемые значения, не полный справочник карточек товара.");
   }
-  const optionSort = (values: TurnoverOption[]) => values.sort((a, b) => a.name.localeCompare(b.name, "ru") || a.key.localeCompare(b.key));
-  categoryOptions.set(UNKNOWN, "Категория не указана");
+  categoryOptions.set(UNKNOWN, { key: UNKNOWN, name: "Категория не указана" });
   brandOptions.set(UNKNOWN, "Бренд не указан");
   const stockCost = allAtoms.length ? sumNullable(allAtoms.map(row => row.closingCost))
     : !excludedIncompleteRows && snapshots.has(params.to) ? 0 : null;
@@ -1777,7 +1760,7 @@ async function buildTurnoverReport<O extends Output>(
   if (output.kind === "preview") output.rows = visiblePreview ?? rows.map(previewRow);
   else output.rows = rows;
   return {
-    params, comparison: { from: params.comparisonFrom, to: params.comparisonTo, days: expectedDates.length }, norms: params.norms,
+    params, comparison: { from: params.comparisonFrom, to: params.comparisonTo, days: expectedDates.length }, norms,
     rows: output.rows, daily: retainReportDaily ? [...reportDaily.values()].sort((a, b) => a.date.localeCompare(b.date) || a.unit.localeCompare(b.unit, "ru")) : [], transfers,
     totals, excludedIncompleteRows, populationFiltered: params.includeIncomplete ? undefined : true,
     summary: {
@@ -1795,15 +1778,15 @@ async function buildTurnoverReport<O extends Output>(
       stockCoveragePct: observedDays / expectedDates.length * 100
     },
     options: {
-      stores: optionSort([
+      stores: sortOptions([
         ...storeIndex.stores.filter((store) => params.storeScope === "all" || store.retailActive
           || selectedPhysical.some((selected) => selected.key === store.key)).map(({ key, name }) => ({ key, name })),
         ...(unknownStore ? [{ key: UNKNOWN, name: "Магазин не указан" }] : [])
       ]),
       warehouses: physicalWarehouses,
-      categories: optionSort([...categoryOptions].map(([key, name]) => ({ key, name }))),
-      brands: optionSort([...brandOptions].map(([key, name]) => ({ key, name }))),
-      skus: optionSort(source.items.filter((item) => !item.folder && !excludedSkus.has(item.key))
+      categories: sortOptions([...categoryOptions.values()]),
+      brands: sortOptions([...brandOptions].map(([key, name]) => ({ key, name }))),
+      skus: sortOptions([...items.values()].filter(item => !item.folder)
         .map((item) => ({ key: item.key, name: `${item.name}${item.article ? ` · ${item.article}` : ""}` })))
     },
     coverage: {
@@ -1824,7 +1807,7 @@ async function buildTurnoverReport<O extends Output>(
       "Магазин — физическая точка: ключи catalog_magaziny с одинаковым точным адресом от «г.» объединяются, остатки и продажи юридических лиц суммируются, а себестоимость каждого исходного ключа применяется до объединения. По умолчанию retail-охват включает только физические магазины с проведёнными розничными отчётами; офисы и отделы доступны явно через storeScope=all. Склад по умолчанию — склад выбранного магазина; удалённые и помеченные «не использовать» склады исключены.",
       "excludeZero удаляет строку только тогда, когда все дневные остатки и продажи равны точному нулю за весь период в выбранном режиме. Пропуски, null и нулевая продажа при ненулевом остатке не считаются нулевой строкой.",
       "По умолчанию в отбор входят строки с полным расчётом и товары с положительным конечным остатком без продаж, возвратов и закупок за проверенный период. Закупка — проведённое поступление товара, а не заказ поставщику. Дни оборота при нулевых продажах не определены. includeIncomplete=true дополнительно возвращает прочие строки с недоступными значениями.",
-      "Классификация — текущая товарная группа карточки, иначе ближайшая папка номенклатуры; фильтр категории-папки включает потомков, конкретный SKU отбирается по точной ссылке. Нормативы наследуются от родительских папок к ближайшей категории. Историческая классификация и бренды из названий не восстанавливаются.",
+      "Классификация — текущая товарная группа карточки, иначе ближайшая папка номенклатуры. Фильтр родительской категории включает потомков по связям справочника. Исключённые ветки и отдельные расходники не входят в расчёт. SKU отбирается по точной ссылке. Нормативы наследуются от родительских папок к ближайшей категории. Историческая классификация и бренды из названий не восстанавливаются.",
       "Дни без движения считаются до последнего дня выбранного периода по последней положительной продаже SKU в конкретном магазине за всю доступную историю; возвраты её не обновляют. При полном отсутствии продаж возраст без движения ограничен первой наблюдаемой положительной доступностью SKU.",
       "Дни запаса = конечный остаток / среднедневные нетто-продажи выбранного горизонта. Цель 30 дней — редактируемое прикладное значение, не норма 1С. Целевое количество = max(спрос × max(целевые дни, известный срок поставки), известный минимум карточки); открытые заказы вычитаются из заказа. Нулевой наблюдаемый спрос не создаёт заказ только ради минимума. Денежный порог и срок поставки неизвестны, пока явно не заданы; минимум карточки используется лишь при подтверждённом сопоставлении магазина с нормативным полем 1С.",
       "Риски и решения консультативны. Падение спроса и стабильность требуют положительных остатков на всех дневных закрытиях обоих окон. Открытые заказы уменьшают рекомендуемый заказ; срок поставки расширяет целевой горизонт, если задан. Дата ожидаемой поставки берётся из документа заказа и может быть просрочена.",
@@ -1840,11 +1823,12 @@ async function buildTurnoverReport<O extends Output>(
 }
 
 export async function getTurnoverOptions(): Promise<TurnoverOptions> {
-  const directory = await loadStoreDirectory();
+  const [directory, catalog] = await Promise.all([loadStoreDirectory(), loadTurnoverCatalog(prisma, false)]);
   const index = buildPhysicalStoreIndex(directory.stores, directory.active);
   const retailStores = index.stores.filter((store) => store.retailActive);
   const retailSources = new Set(retailStores.flatMap((store) => store.sourceKeys));
-  const rows = await prisma.$queryRaw<{ data: Pick<TurnoverOptions, "warehouses" | "categories" | "brands"> }[]>`
+  const { categories } = buildTurnoverCatalogScope(catalog.items, catalog.groups);
+  const rows = await prisma.$queryRaw<{ data: Pick<TurnoverOptions, "warehouses" | "brands"> }[]>`
     select jsonb_build_object(
       'warehouses', coalesce((
         select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key),
@@ -1853,17 +1837,6 @@ export async function getTurnoverOptions(): Promise<TurnoverOptions> {
           select ref_key, max(description) as description, max(nullif(magazin_key, '')) as max_key
           from ${table("catalog_sklady")} where deletion_mark is not true group by ref_key
         ) w
-      ), '[]'::jsonb),
-      'categories', coalesce((
-        select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(name, ref_key)) order by coalesce(name, ref_key))
-        from (
-          select ref_key, max(name) as name from (
-            select ref_key, max(description) as name from ${table("catalog_tovarnye_gruppy")} group by ref_key
-            union all
-            select ref_key, max(description) as name from ${table("catalog_nomenklatura")}
-            where is_folder = true group by ref_key
-          ) c group by ref_key
-        ) c
       ), '[]'::jsonb),
       'brands', coalesce((
         select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key)) order by coalesce(description, ref_key))
@@ -1879,7 +1852,7 @@ export async function getTurnoverOptions(): Promise<TurnoverOptions> {
   return {
     stores: retailStores.map(({ key, name }) => ({ key, name })),
     warehouses,
-    categories: rows[0].data.categories,
+    categories: sortOptions([...categories.values()]),
     brands: rows[0].data.brands
   };
 }

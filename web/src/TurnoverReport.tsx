@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import type { RefObject } from "react";
 import { Download } from "lucide-react";
 import { api, ReportTransfer } from "./api";
+import { CategoryChoices, categoryHierarchy, categoryRequestKeys, type CategoryHierarchy } from "./CategoryTree";
 import { ReportProgress } from "./ReportProgress";
 import type {
   ReportDateRange, TurnoverOption, TurnoverOptions, TurnoverPreview, TurnoverRequest
@@ -71,7 +72,7 @@ function selectedNames(values: string[], options: TurnoverOption[]): string {
 }
 
 
-function prepareRequest(range: InclusiveDateRange, filters: Filters): PreparedRequest {
+function prepareRequest(range: InclusiveDateRange, filters: Filters, categoryKeys: string[]): PreparedRequest {
   const from = dateNumber(range.from);
   const to = dateNumber(range.to);
   if (from === null || to === null) {
@@ -97,7 +98,7 @@ function prepareRequest(range: InclusiveDateRange, filters: Filters): PreparedRe
       includeIncomplete: filters.includeIncomplete,
       ...(filters.store.length ? { store: [...filters.store].sort() } : {}),
       ...(filters.warehouse ? { warehouse: filters.warehouse } : {}),
-      ...(filters.category.length ? { category: [...filters.category].sort() } : {}),
+      ...(categoryKeys.length ? { category: [...categoryKeys].sort() } : {}),
       ...(filters.brand ? { brand: filters.brand } : {}),
       ...(filters.search.trim() ? { search: filters.search.trim() } : {})
     }
@@ -119,18 +120,20 @@ function OptionSelect({ label, value, options, disabled, onChange, placeholder =
   </label>;
 }
 
-function CheckboxSelect({ label, values, options, allLabel, searchLabel, clearLabel, onChange, pending, unavailable }: {
+function CheckboxSelect({ label, values, options, allLabel, searchLabel, clearLabel, onChange, pending, unavailable, category }: {
   label: string; values: string[]; options: TurnoverOption[]; allLabel: string;
   searchLabel: string; clearLabel: string; onChange: (values: string[]) => void;
   pending: boolean; unavailable: boolean;
+  category?: { hierarchy: CategoryHierarchy; count: number };
 }) {
   const searchId = useId();
   const [search, setSearch] = useState("");
   const term = search.trim().toLocaleLowerCase("ru-RU");
-  const visibleOptions = options.filter((option) => `${option.name} ${option.key}`.toLocaleLowerCase("ru-RU").includes(term));
+  const visibleOptions = category ? null : options.filter((option) => `${option.name} ${option.key}`.toLocaleLowerCase("ru-RU").includes(term));
+  const count = category?.count ?? values.length;
   return <div className="turnover-multiselect">
     <details className="turnover-selector">
-      <summary>{label}<span className="turnover-selection-count">{values.length ? `Выбрано: ${formatNumber(values.length)}` : allLabel}</span></summary>
+      <summary>{label}<span className="turnover-selection-count">{count ? `Выбрано: ${formatNumber(count)}` : allLabel}</span></summary>
       <div className="turnover-selector-body">
         <div className="turnover-selector-tools">
           <label className="turnover-field" htmlFor={searchId}><span>{searchLabel}</span>
@@ -140,16 +143,17 @@ function CheckboxSelect({ label, values, options, allLabel, searchLabel, clearLa
         </div>
         <fieldset className="turnover-checkbox-fieldset">
           <legend className="turnover-visually-hidden">{label}; без выбора — {allLabel.toLocaleLowerCase("ru-RU")}</legend>
-          <div className="turnover-checkbox-list">{visibleOptions.map((option) => <label key={option.key}>
-            <input type="checkbox" checked={values.includes(option.key)} onChange={(event) => onChange(
-              event.target.checked ? [...values, option.key] : values.filter((key) => key !== option.key)
-            )} /><span>{option.name}</span>
-          </label>)}</div>
+          {category ? <CategoryChoices hierarchy={category.hierarchy} term={term} values={values} onChange={onChange} />
+            : <div className="turnover-checkbox-list">{visibleOptions?.map((option) => <label key={option.key}>
+              <input type="checkbox" checked={values.includes(option.key)} onChange={(event) => onChange(
+                event.target.checked ? [...values, option.key] : values.filter((key) => key !== option.key)
+              )} /><span>{option.name}</span>
+            </label>)}</div>}
         </fieldset>
         {pending ? <p className="turnover-note" role="status">Загружаем список…</p>
           : unavailable ? <p className="turnover-note">Список недоступен. Повторите загрузку справочников.</p>
           : !options.length ? <p className="turnover-note">Справочник пока пуст. Без выбора — {allLabel.toLocaleLowerCase("ru-RU")}.</p>
-          : !visibleOptions.length ? <p className="turnover-note">Ничего не найдено. Измените поиск — выбранные значения сохранятся.</p> : null}
+          : visibleOptions?.length === 0 ? <p className="turnover-note">Ничего не найдено. Измените поиск — выбранные значения сохранятся.</p> : null}
       </div>
     </details>
   </div>;
@@ -218,9 +222,12 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
   const jsonController = useRef<AbortController | null>(null);
   const excelController = useRef<AbortController | null>(null);
   const openButton = useRef<HTMLButtonElement>(null);
-  const prepared = useMemo(() => prepareRequest(dateRange, filters), [dateRange.from, dateRange.to, filters]);
+  const categories = options?.categories ?? EMPTY_OPTIONS;
+  const hierarchy = useMemo(() => categoryHierarchy(categories), [categories]);
+  const categoryKeys = useMemo(() => categoryRequestKeys(hierarchy, filters.category), [hierarchy, filters.category]);
+  const prepared = useMemo(() => prepareRequest(dateRange, filters, categoryKeys), [dateRange.from, dateRange.to, filters, categoryKeys]);
   const requestKey = JSON.stringify(prepared.valid ? prepared.request : {
-    ...filters, store: [...filters.store].sort(), category: [...filters.category].sort(),
+    ...filters, store: [...filters.store].sort(), category: [...categoryKeys].sort(),
     search: filters.search.trim(), from: dateRange.from, to: dateRange.to
   });
   const activeKey = useRef(requestKey);
@@ -255,7 +262,6 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
 
 
   const stores = options?.stores ?? EMPTY_OPTIONS;
-  const categories = options?.categories ?? EMPTY_OPTIONS;
   const brands = options?.brands ?? EMPTY_OPTIONS;
   const warehouses = (options?.warehouses ?? []).filter((warehouse) => !filters.store.length || warehouse.storeKey === null || filters.store.includes(warehouse.storeKey));
   const optionsPending = !options && !optionsError;
@@ -268,7 +274,7 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
   const selectedFilters = [
     ...(filters.store.length ? [`Магазины: ${selectedNames(filters.store, stores)}`] : []),
     ...(filters.search.trim() ? [`Товар: ${filters.search.trim()}`] : []),
-    ...(filters.category.length ? [`Категории: ${selectedNames(filters.category, categories)}`] : []),
+    ...(categoryKeys.length ? [`Категории: ${selectedNames(categoryKeys, categories)}`] : []),
     ...(filters.warehouse ? [`Склад: ${selectedNames([filters.warehouse], warehouses)}`] : []),
     ...(filters.brand ? [`Бренд: ${selectedNames([filters.brand], brands)}`] : []),
     ...(filters.format === "stores" ? ["По магазинам"] : []),
@@ -392,8 +398,10 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
           <div className="turnover-advanced-content">
             <fieldset className="turnover-fieldset" aria-describedby={categoryHintId}>
               <legend className="turnover-visually-hidden">Категории</legend>
-              <CheckboxSelect label="Категории / группы товаров" values={filters.category} options={categories} allLabel="Все категории" searchLabel="Найти категорию" clearLabel="Очистить выбор" onChange={(value) => update("category", value)} pending={optionsPending} unavailable={optionsUnavailable} />
-              <p className="turnover-note" id={categoryHintId}>Включая вложенные категории; пересечения не дублируют товары.</p>
+              <CheckboxSelect label="Категории / группы товаров" values={filters.category} options={categories} allLabel="Все категории"
+                searchLabel="Найти категорию" clearLabel="Очистить выбор" onChange={(value) => update("category", value)}
+                pending={optionsPending} unavailable={optionsUnavailable} category={{ hierarchy, count: categoryKeys.length }} />
+              <p className="turnover-note" id={categoryHintId}>Выбор папки включает все её подкатегории. Снимите отметку папки, чтобы изменить выбор внутри неё: прежние отметки подкатегорий сохранятся. Без выбора — все категории.</p>
             </fieldset>
             <div className="turnover-filter-grid">
               <OptionSelect label="Склад" value={filters.warehouse} options={warehouses} disabled={!options} onChange={(value) => update("warehouse", value)} placeholder="Все склады" />

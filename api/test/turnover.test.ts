@@ -181,15 +181,22 @@ test("default turnover population is filtered before daily, grouping and totals,
   let alternatePrice: number | null = null;
   let pieceLabel = "шт";
   let firstItemName = "complete";
+  let blockFirstItemByParent = false;
   const source = () => ({
-    items: ["complete", "missing-cost", "zero-sales", "returns"].map(key => ({
-      key, name: key === "complete" ? firstItemName : key, parent: null, folder: false, article: null, code: null, group: "group", brand: null,
-      unit: unknownUnit ? null : mixedUnits && key === "missing-cost" ? "piece" : "litre", minimums: {}
-    })),
+    items: [
+      ...["complete", "missing-cost", "zero-sales", "returns"].map(key => ({
+        key, name: key === "complete" ? firstItemName : key, parent: blockFirstItemByParent && key === "complete" ? "bar-child" : null,
+        folder: false, article: null, code: null, group: "group", brand: null,
+        unit: unknownUnit ? null : mixedUnits && key === "missing-cost" ? "piece" : "litre", minimums: {}
+      })),
+      ...(blockFirstItemByParent ? [
+        { key: "bar", name: "Бар", parent: null }, { key: "bar-child", name: "Холодные напитки", parent: "bar" }
+      ].map(folder => ({ ...folder, folder: true, article: null, code: null, group: null, brand: null, unit: null, minimums: {} })) : [])
+    ],
     stores: [{ key: "s", name: "Shop" }], warehouses: [], brands: [], groups: [{ key: "group", name: "Group" }],
     units: [{ key: "litre", name: "л" }, { key: "piece", name: pieceLabel }, { key: "fd33bbe6-8cd3-11e8-840d-3085a9455e10", name: "шт" },
       ...(duplicateLitres ? [{ key: "other-litre", name: "л" }] : [])],
-    snapshots: unavailableOpening ? dates.slice(1).concat("2026-11-04") : [...dates, "2026-11-04"], selectedSkus: [],
+    snapshots: unavailableOpening ? dates.slice(1).concat("2026-11-04") : [...dates, "2026-11-04"],
     stock: ["complete", "missing-cost", "zero-sales", "returns"].map(sku => ["s", sku, "", [...dates, "2026-11-04"].map(date => [date, 10])]),
     sales: ["complete", "missing-cost", "zero-sales", "returns"].map(sku => ["s", sku, "", dates.map(date =>
       [date, sku === "zero-sales" ? 0 : sku === "returns" ? -1 : 2, sku === "zero-sales" ? 0 : sku === "returns" ? -15 : 30, sku !== "returns" && sku !== "zero-sales"])]),
@@ -228,9 +235,10 @@ test("default turnover population is filtered before daily, grouping and totals,
       data.salesDays = ["s", "r"].flatMap(store => history.map(date => [store, date]));
       data.costs = [[0, "r", "complete", "", "2026-09-01T00:00:00", 10]];
     }
-    const { stock, sales, costs, stockEntryEvidence, orders, receipts, lastSales, firstStock, barcodes, ...context } = data;
+    const { items, groups, stock, sales, costs, stockEntryEvidence, orders, receipts, lastSales, firstStock, barcodes, ...context } = data;
+    if (query.sql.includes("item_cards as")) return [{ data: { items, groups: groups.map(group => ({ ...group, parent: null, folder: true })) } }];
     if (query.sql.includes("'batchSkus'")) {
-      return [{ data: { ...context, batchSkus: [...data.items.map(item => item.key), ...extraSkus] } }];
+      return [{ data: { ...context, batchSkus: [...items.map(item => item.key), ...extraSkus] } }];
     }
     const keys = query.values.find(Array.isArray) as string[];
     assert.ok(keys?.length, "fact reads must bind a nonempty SKU partition");
@@ -431,6 +439,29 @@ test("default turnover population is filtered before daily, grouping and totals,
     assert.equal(withoutBottle.totals.overall.closingQty, 30);
     assert.equal(withoutBottle.totals.overall.periodSales.quantity, 3);
     firstItemName = "complete";
+    await t.test("an excluded branch cannot reappear in a workbook or through an exact SKU request", async () => {
+      blockFirstItemByParent = true;
+      firstItemName = "Напиток из бара";
+      try {
+        const selection = { ...request, includeIncomplete: true };
+        const preview = await getTurnoverPreview(selection, reloadReader);
+        assert.equal(preview.summary.skuCount, 3);
+        assert.equal(preview.totals.overall.closingQty, 30);
+        assert.deepEqual(preview.options.categories.map(({ key }) => key).sort(), ["__unknown__", "group"]);
+        assert.deepEqual((await getTurnoverReport({ ...selection, sku: "complete", category: "group" }, reloadReader)).rows, []);
+        const output = new PassThrough();
+        const [bytes] = await Promise.all([buffer(output), deliverTurnover("turnover-xlsx", selection, output, () => {})]);
+        const book = new ExcelJS.Workbook();
+        await book.xlsx.load(bytes);
+        const values = new Set<ExcelJS.CellValue>();
+        book.getWorksheet("Оборачиваемость")!.eachRow(row => row.eachCell(cell => { values.add(cell.value); }));
+        assert.equal(values.has("Напиток из бара"), false);
+        assert.equal(values.has("missing-cost"), true);
+      } finally {
+        firstItemName = "complete";
+        blockFirstItemByParent = false;
+      }
+    });
     transferScenario = true;
     const filteredTransfers = await getTurnoverReport(request, reloadReader);
     assert.equal(filteredTransfers.excludedIncompleteRows, 1);

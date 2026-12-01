@@ -146,6 +146,7 @@ export type TurnoverTotals = {
   byStore: Array<{ storeKey: string | null; total: TurnoverTotal; byUnit: TurnoverUnitTotal[] }>;
 };
 export type TurnoverOption = { key: string; name: string };
+export type TurnoverCategoryOption = TurnoverOption & { parentKey?: string | null };
 export type TurnoverTransfer = {
   sku: string;
   name: string;
@@ -188,7 +189,7 @@ export type TurnoverReport = {
   options: {
     stores: TurnoverOption[];
     warehouses: (TurnoverOption & { storeKey: string | null })[];
-    categories: TurnoverOption[];
+    categories: TurnoverCategoryOption[];
     brands: TurnoverOption[];
     skus: TurnoverOption[];
   };
@@ -221,6 +222,6 @@ export type TurnoverRowDetail = { row: TurnoverRow; generatedAt: string };
 export type TurnoverOptions = {
   stores: TurnoverOption[];
   warehouses: (TurnoverOption & { storeKey: string | null })[];
-  categories: TurnoverOption[];
+  categories: TurnoverCategoryOption[];
   brands: TurnoverOption[];
 };

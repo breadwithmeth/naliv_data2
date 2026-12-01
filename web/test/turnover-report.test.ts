@@ -4,7 +4,7 @@ import { after, before, test, type TestContext } from "node:test";
 import ExcelJS from "exceljs";
 import type { Locator, Page, Route } from "playwright";
 import { turnoverCoefficientBand } from "../../api/src/services/turnover-domain";
-import type { TurnoverPreview, TurnoverPreviewRow } from "../src/api";
+import type { TurnoverOptions, TurnoverPreview, TurnoverPreviewRow } from "../src/api";
 import {
   previewPath, startTurnoverBrowser, workbookMime, workbookPath, type TurnoverBrowser, type TurnoverBrowserSession
 } from "./turnover-browser";
@@ -90,6 +90,19 @@ async function session(t: TestContext, dates?: [string, string]) {
   await app.goto();
   await loadButton(app.page).waitFor();
   await setDates(app.page, ...(dates ?? []));
+  return app;
+}
+
+async function categorySession(t: TestContext, categories: TurnoverOptions["categories"]) {
+  const app = await browser.session(t);
+  const { page } = app;
+  await page.route(`**${previewPath}/options`, route => route.fulfill({
+    json: { stores: [], warehouses: [], brands: [], categories } satisfies TurnoverOptions
+  }));
+  await app.goto();
+  await setDates(page);
+  await page.locator("summary").filter({ hasText: /^Дополнительные настройки/ }).click();
+  await page.locator("summary").filter({ hasText: /^Категории \/ группы товаров/ }).click();
   return app;
 }
 
@@ -327,6 +340,98 @@ test("builder keeps advanced filters closed, applies inclusive dates and does no
   assert.equal(await openButton(page).count(), 0);
   assert.equal(await excelButton(page).count(), 0);
   assert.equal(app.previews.count, 1);
+});
+
+test("builder category folders send only the parent scope and restore separately selected children", async t => {
+  const app = await categorySession(t, [
+    { key: "catalog", name: "Каталог", parentKey: null },
+    { key: "drinks", name: "Напитки", parentKey: "catalog" },
+    { key: "tea", name: "Чай", parentKey: "drinks" },
+    { key: "coffee", name: "Кофе", parentKey: "drinks" },
+    { key: "water", name: "Вода", parentKey: "drinks" }
+  ]);
+  const { page } = app;
+  const catalog = page.getByRole("checkbox", { name: "Каталог", exact: true });
+  const tea = page.getByRole("checkbox", { name: "Чай", exact: true });
+  const coffee = page.getByRole("checkbox", { name: "Кофе", exact: true });
+  const water = page.getByRole("checkbox", { name: "Вода", exact: true });
+  const catalogToggle = page.getByRole("button", { name: "Раскрыть «Каталог»" });
+  assert.equal(await tea.isVisible(), false);
+  await catalogToggle.press("Enter");
+  assert.equal(await tea.isVisible(), false);
+  await page.getByRole("button", { name: "Раскрыть «Напитки»" }).click();
+  await tea.check();
+  assert.equal(await catalog.evaluate(input => (input as HTMLInputElement).indeterminate), true);
+  assert.deepEqual(query(await ready(app, report())).getAll("category"), ["tea"]);
+  await coffee.check();
+  assert.deepEqual(query(await ready(app, report())).getAll("category"), ["coffee", "tea"]);
+
+  await catalog.check();
+  for (const descendant of [tea, coffee, water]) {
+    assert.equal(await descendant.isChecked(), true);
+    assert.equal(await descendant.isDisabled(), true);
+  }
+  const parentPreview = await ready(app, report());
+  assert.deepEqual(query(parentPreview).getAll("category"), ["catalog"]);
+  await excelButton(page).click();
+  const parentWorkbook = await app.workbooks.at(0);
+  assert.deepEqual(query(parentWorkbook).getAll("category"), ["catalog"]);
+  await page.getByRole("button", { name: "Отменить", exact: true }).click();
+
+  await page.getByRole("button", { name: "Свернуть «Напитки»" }).click();
+  assert.equal(await tea.isVisible(), false);
+  assert.equal(await openButton(page).isEnabled(), true, "disclosure keeps the current report");
+  await page.getByRole("button", { name: "Раскрыть «Напитки»" }).click();
+  await catalog.uncheck();
+  assert.equal(await tea.isChecked(), true);
+  assert.equal(await tea.isEnabled(), true);
+  assert.equal(await coffee.isChecked(), true);
+  assert.equal(await water.isChecked(), false);
+  assert.deepEqual(query(await ready(app, report())).getAll("category"), ["coffee", "tea"]);
+});
+
+test("builder category search reveals all ancestors and retains selected keys until cleared", async t => {
+  const app = await categorySession(t, [
+    { key: "root", name: "Каталог" },
+    { key: "drinks", name: "Напитки", parentKey: "root" },
+    { key: "leaf", name: "Чай", parentKey: "drinks" },
+    { key: "sibling", name: "Кофе", parentKey: "drinks" },
+    { key: "standalone", name: "Прочее", parentKey: null }
+  ]);
+  const { page } = app;
+  const search = page.getByRole("searchbox", { name: "Найти категорию" });
+  const tea = page.getByRole("checkbox", { name: "Чай", exact: true });
+  await search.fill("leaf");
+  await tea.waitFor();
+  assert.equal(await page.getByRole("checkbox", { name: "Каталог", exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole("checkbox", { name: "Напитки", exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole("checkbox", { name: "Кофе", exact: true }).isVisible(), false);
+  await tea.check();
+  const preview = await ready(app, report());
+  assert.deepEqual(query(preview).getAll("category"), ["leaf"]);
+  await search.fill("ПРОЧЕЕ");
+  assert.equal(await tea.isChecked(), true);
+  assert.equal(await page.getByRole("checkbox", { name: "Прочее", exact: true }).isVisible(), true);
+  assert.equal(await openButton(page).isEnabled(), true, "search keeps the current report");
+  await page.getByRole("button", { name: "Очистить выбор", exact: true }).click();
+  assert.equal(await tea.isVisible(), false);
+  assert.equal(await search.inputValue(), "ПРОЧЕЕ");
+  assert.deepEqual(query(await ready(app, report())).getAll("category"), []);
+});
+
+test("builder category hierarchy keeps orphans and cyclic entries selectable", async t => {
+  const app = await categorySession(t, [
+    { key: "orphan", name: "Без родителя", parentKey: "absent" },
+    { key: "loop-a", name: "Папка А", parentKey: "loop-b" },
+    { key: "loop-b", name: "Папка Б", parentKey: "loop-a" },
+    { key: "child", name: "Дочерняя группа", parentKey: "loop-b" }
+  ]);
+  const { page } = app;
+  await page.getByRole("checkbox", { name: "Без родителя", exact: true }).check();
+  await page.getByRole("checkbox", { name: "Папка А", exact: true }).check();
+  await page.getByRole("button", { name: "Раскрыть «Папка Б»" }).click();
+  await page.getByRole("checkbox", { name: "Дочерняя группа", exact: true }).check();
+  assert.deepEqual(query(await ready(app, report())).getAll("category"), ["child", "loop-a", "orphan"]);
 });
 
 test("builder accepts 366 inclusive days but rejects one day and 367 days", async t => {
