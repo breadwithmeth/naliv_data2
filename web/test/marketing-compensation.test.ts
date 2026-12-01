@@ -127,7 +127,7 @@ test("unknown scopes and unresolved quantity rows are retained despite false mov
     assert.ok(html.includes(name), `${name} remains available`);
   }
   assert.match(html, /Общее ограничение источника сохраняется/);
-  assert.match(html, /Нет данных для суммы/);
+  assert.match(html, /Нет рассчитанных строк/);
   assert.doesNotMatch(html, /<details[^>]*\sopen(?:=|>)/);
 });
 
@@ -187,7 +187,7 @@ test("a missing-coverage branch is not mistaken for a safely inactive activity",
   data.includeIncomplete = true;
   const html = render(data);
   assert.match(html, /Акция с неподтверждёнными данными/);
-  assert.match(html, /Нет данных для суммы/);
+  assert.match(html, /Нет рассчитанных строк/);
   assert.doesNotMatch(html, /За выбранный период продаж и возвратов не было/);
 });
 
@@ -197,8 +197,8 @@ test("report-level limitations stay visible when all safely inactive activity bl
   data.includeIncomplete = true;
   data.issues = [{ code: "missing_source", message: "Общий источник для расчёта недоступен." }];
   const html = render(data);
-  assert.match(overall(html), /Нет данных для суммы/);
-  assert.doesNotMatch(overall(html), /Не рассчитано|0,00\s*₸/);
+  assert.match(overall(html), /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
+  assert.match(overall(html), /Нет рассчитанных строк/);
   assert.match(html, /Подробности проверки отчёта \(1\)/);
   assert.match(html, /Общий источник для расчёта недоступен/);
   assert.doesNotMatch(html, /За выбранный период продаж и возвратов не было|<details[^>]*\sopen(?:=|>)/);
@@ -215,13 +215,13 @@ test("default results exclude all-unusable scopes and distinguish filtered empti
   assert.doesNotMatch(html, /<span>Неизвестная акция<\/span>|За выбранный период продаж и возвратов не было|Итого компенсация<\/dt><dd>Не рассчитано/);
   assert.match(html, /Строк без расчёта: 1/);
   assert.match(html, /Включить строки без полного расчёта/);
-  assert.match(overall(html), /Нет данных для суммы/);
-  assert.doesNotMatch(overall(html), /0,00\s*₸/);
+  assert.match(overall(html), /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
+  assert.match(overall(html), /Нет рассчитанных строк/);
   data.includeIncomplete = true;
   const restored = render(data);
   assert.match(restored, /<span>Неизвестная акция<\/span>/);
-  assert.match(overall(restored), /Нет данных для суммы/);
-  assert.doesNotMatch(overall(restored), /0,00\s*₸|Не рассчитано/);
+  assert.match(overall(restored), /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
+  assert.match(overall(restored), /Нет рассчитанных строк/);
 });
 
 test("default mixed results use authoritative calculated part without an unavailable full-total cell", () => {
@@ -261,7 +261,7 @@ test("a calculated net zero remains visible alongside unpriced movements", () =>
   for (const includeIncomplete of [false, true]) {
     const summary = overall(render({ ...data, includeIncomplete }));
     assert.match(summary, /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
-    assert.doesNotMatch(summary, /Нет данных для суммы|Не рассчитано/);
+    assert.doesNotMatch(summary, /Нет рассчитанных строк|Не рассчитано/);
   }
 });
 
@@ -274,16 +274,16 @@ test("calculation starts in purchase-title mode with a named, unchecked legacy s
   const html = renderToStaticMarkup(createElement(MarketingCompensation, { dateRange: { from: "2026-11-01", to: "2026-11-03" } }));
   assert.match(html, /<input[^>]*type="checkbox"[^>]*role="switch"[^>]*\/><span[^>]*>Прежний расчёт: розничная цена и процент из правила<\/span>/);
   assert.doesNotMatch(html, /<input[^>]*role="switch"[^>]*checked/);
-  assert.match(html, /Закупочная цена · Процент из названия акции/);
+  assert.match(html, /Цена поступления · Процент из названия акции/);
 });
 
 test("the result identifies precisely the financial basis the service actually returned", () => {
   const data = report();
-  assert.match(overall(render(data)), /Закупочная цена и процент из названия акции/);
+  assert.match(overall(render(data)), /Цена поступления и процент из названия акции/);
   data.calculationMode = "retail-rule";
   const legacy = overall(render(data));
   assert.match(legacy, /Прежний расчёт: розничная цена и процент из правила/);
-  assert.doesNotMatch(legacy, /Закупочная цена|названия акции/);
+  assert.doesNotMatch(legacy, /Цена поступления|названия акции/);
   assert.match(legacy, /987,65\s*₸/);
 });
 

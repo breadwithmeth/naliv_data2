@@ -11,3 +11,4 @@ web/dist/
 verify-out/
 verify-out-*/
 verify-promo-out/
+/var/compensation-receipt-prices.jsonl

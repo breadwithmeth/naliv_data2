@@ -5,61 +5,92 @@ import { z } from "zod";
 import type { ReloadReadinessState } from "./reload-readiness.js";
 
 export const PURCHASE_PRICE_SOURCES = {
-  types: "catalog_vidy_tsen",
-  documents: "document_ustanovka_tsen_nomenklatury",
-  lines: "document_ustanovka_tsen_nomenklatury_tovary"
+  documents: "document_postuplenie_tovarov",
+  lines: "document_postuplenie_tovarov_tovary"
 } as const;
-
+const key = z.string().min(1).max(100);
+const dimension = z.string().max(100).nullable();
 const localTimestamp = z.string().regex(/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?$/).refine(s => {
   const parsed = new Date(`${s}Z`);
   return s.slice(0, 4) !== "0000" && Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === s.slice(0, 10);
 });
-const key = z.string().min(1).max(100);
-const scopeSchema = z.object({
-  priceTypeKey: key, itemKey: key, characteristicKey: key.nullable(), packagingKey: z.null(),
-  documentKeys: z.array(key).nonempty().refine(keys => keys.every((value, i) => i === 0 || keys[i - 1] < value)).readonly(),
-  effectiveAt: localTimestamp, verifiedThroughExclusive: localTimestamp, currency: z.literal("KZT"),
-  price: z.string().max(100).regex(/^\d+(?:\.\d+)?$/)
+const decimalText = z.string().max(100).regex(/^-?\d+(?:\.\d+)?$/);
+const sourceNumber = z.union([decimalText, z.number().finite().transform(String)]);
+const lineNumber = z.union([z.string().regex(/^[1-9]\d{0,17}$/), z.number().int().positive().max(Number.MAX_SAFE_INTEGER).transform(String)]);
+const documentSchema = z.object({
+  Ref_Key: key, Date: localTimestamp, Posted: z.literal(true), DeletionMark: z.literal(false),
+  Магазин_Key: key, Товары: z.array(z.unknown())
 });
-const evidenceSchema = z.object({ version: z.literal(2), scopes: z.array(z.unknown()) });
-export type PurchasePriceEvidenceSnapshot = {
-  readonly binding: string;
-  readonly scopes: readonly Readonly<z.infer<typeof scopeSchema>>[];
+const lineSchema = z.object({
+  LineNumber: lineNumber, Номенклатура_Key: key, Характеристика_Key: dimension, Упаковка_Key: dimension,
+  Количество: sourceNumber, Сумма: sourceNumber, Цена: z.union([decimalText, z.number().int().safe().transform(String)]).nullable()
+});
+const archiveManifest = z.object({ binding: z.string(), sha256: z.string().regex(/^[0-9a-f]{64}$/) });
+type ReceiptLine = {
+  receiptKey: string; receiptAt: string; storeKey: string; lineNumber: string; itemKey: string;
+  characteristic: string | null; packaging: string | null; quantity: string; amount: string; price: string | null;
 };
-const unavailable: PurchasePriceEvidenceSnapshot = { binding: "unavailable", scopes: [] };
+export type ReceiptPriceSnapshot = ReadonlyMap<string, readonly ReceiptLine[]>;
 
-/** Offline reconciliation confirms active base-package register history and KZT for the exact scope. */
-export function decodePurchasePriceEvidence(bytes: Buffer | string): PurchasePriceEvidenceSnapshot {
-  try {
-    const evidence = evidenceSchema.safeParse(JSON.parse(bytes.toString()));
-    if (!evidence.success) return unavailable;
-    const scopes = evidence.data.scopes.flatMap(value => {
-      const scope = scopeSchema.safeParse(value);
-      return scope.success ? [scope.data] : [];
-    });
-    return scopes.length ? { binding: createHash("sha256").update(bytes).digest("hex"), scopes } : unavailable;
-  } catch {
-    return unavailable;
+/** One original 1C receipt per JSONL line. Never derive Цена from the compact sum. */
+export function decodeReceiptPrices(text: string): ReceiptPriceSnapshot {
+  const docs = new Map<string, ReceiptLine[] | null>();
+  for (const row of text.split(/\r?\n/)) {
+    if (!row.trim()) continue;
+    let json: unknown;
+    try { json = JSON.parse(row); } catch { continue; }
+    const result = documentSchema.safeParse(json);
+    if (!result.success) continue;
+    const doc = result.data;
+    if (docs.has(doc.Ref_Key)) {
+      docs.set(doc.Ref_Key, null);
+      continue;
+    }
+    const parsed = new Map<string, ReceiptLine | null>();
+    for (const raw of doc.Товары) {
+      const item = lineSchema.safeParse(raw);
+      if (!item.success) continue;
+      const l = item.data;
+      parsed.set(l.LineNumber, parsed.has(l.LineNumber) ? null : {
+        receiptKey: doc.Ref_Key, receiptAt: doc.Date, storeKey: doc.Магазин_Key, lineNumber: l.LineNumber,
+        itemKey: l.Номенклатура_Key, characteristic: l.Характеристика_Key, packaging: l.Упаковка_Key,
+        quantity: l.Количество, amount: l.Сумма, price: l.Цена
+      });
+    }
+    docs.set(doc.Ref_Key, [...parsed.values()].filter((line): line is ReceiptLine => line !== null));
   }
+  const byItem = new Map<string, ReceiptLine[]>();
+  for (const lines of docs.values()) for (const line of lines ?? []) {
+    const group = byItem.get(line.itemKey);
+    if (group) group.push(line);
+    else byItem.set(line.itemKey, [line]);
+  }
+  return byItem;
 }
 
-export async function loadPurchasePriceEvidence(): Promise<PurchasePriceEvidenceSnapshot> {
+export async function loadReceiptPrices(binding: string | undefined): Promise<ReceiptPriceSnapshot> {
+  if (binding === undefined) return new Map();
+  const path = process.env.COMPENSATION_RECEIPT_PRICE_PATH || "var/compensation-receipt-prices.jsonl";
   try {
-    return decodePurchasePriceEvidence(await readFile(process.env.COMPENSATION_PURCHASE_PRICE_EVIDENCE_PATH ?? "var/compensation-purchase-price-evidence.json"));
+    const manifest = archiveManifest.parse(JSON.parse(await readFile(`${path}.manifest.json`, "utf8")));
+    if (manifest.binding === binding) {
+      const payload = await readFile(path);
+      if (createHash("sha256").update(payload).digest("hex") === manifest.sha256)
+        return decodeReceiptPrices(payload.toString("utf8"));
+    }
   } catch {
-    return unavailable;
+    // Missing or invalid evidence must not supply a confirmed purchase price.
   }
+  return new Map();
 }
 
-export function verifiedCompensationCoverage(
-  sources: ReloadReadinessState["coverageSources"] | undefined, kind: "prices" | "retail", tables: readonly string[]
-) {
-  const entry = sources?.find(s => s.source.key === kind && s.source.kind === "dated" && !s.source.unavailable
-    && tables.every(table => s.source.tables.includes(table)));
+function receiptCoverage(sources: ReloadReadinessState["coverageSources"]) {
+  const entry = sources.find(({ source }) => source.key === PURCHASE_PRICE_SOURCES.documents
+    && source.entity === "Document_ПоступлениеТоваров" && source.kind === "dated" && !source.unavailable
+    && Object.values(PURCHASE_PRICE_SOURCES).every(table => source.tables.includes(table)));
   const floor = entry?.source.floor;
   const merged: Array<{ from: string; to: string }> = [];
   if (!entry || !floor) return merged;
-  // Jobs are sorted by start in reload readiness. Combine neighboring verified days, never bridge gaps.
   for (const interval of entry.intervals) {
     const from = interval.from < floor ? floor : interval.from;
     if (interval.to <= from) continue;
@@ -71,102 +102,82 @@ export function verifiedCompensationCoverage(
 }
 
 type PurchasePriceContext = {
-  table: (name: string) => Prisma.Sql;
-  stores: string;
-  available: Set<string>;
-  zero: string;
-  itemKeys: Set<string>;
-  from: string;
-  to: string;
-  coverageSources: ReloadReadinessState["coverageSources"] | undefined;
-  evidence: PurchasePriceEvidenceSnapshot;
+  table: (name: string) => Prisma.Sql; available: Set<string>; zero: string;
+  itemKeys: Set<string>; branchKeys: Set<string>; from: string; to: string;
+  coverageSources: ReloadReadinessState["coverageSources"]; receiptPrices: ReceiptPriceSnapshot;
 };
 
-/** The matched CTE holds one physical movement group per store, item, characteristic and timestamp. */
-export function purchasePriceCte({ table, stores, available, zero, itemKeys, from, to, coverageSources, evidence }: PurchasePriceContext) {
-  const { types, documents, lines } = PURCHASE_PRICE_SOURCES;
-  if (!available.has(types) || !available.has(documents) || !available.has(lines)) return Prisma.sql`
+/** The replica establishes which receipt was last; the offline export supplies its exact decimal price and dimensions. */
+export function purchasePriceCte({ table, available, zero, itemKeys, branchKeys, from, to, coverageSources, receiptPrices }: PurchasePriceContext) {
+  const { documents, lines } = PURCHASE_PRICE_SOURCES;
+  const coverage = receiptCoverage(coverageSources).filter(interval => interval.from < to && interval.to > from);
+  const floor = coverage[0]?.from;
+  const evidence: ReceiptLine[] = [];
+  if (floor) for (const item of itemKeys) for (const line of receiptPrices.get(item) ?? []) {
+    if (branchKeys.has(line.storeKey) && line.receiptAt.slice(0, 10) >= floor && line.receiptAt.slice(0, 10) < to) evidence.push(line);
+  }
+  if (!available.has(documents) || !available.has(lines) || !floor || !evidence.length) return Prisma.sql`
     priced as (
       select matched.*, null::numeric as known_price, false as unverified_return, false as missing_price,
-        'purchase_price_unverified'::text as purchase_price_issue
-      from matched
+        'purchase_price_unverified'::text as purchase_price_issue from matched
     )`;
-  const coverage = verifiedCompensationCoverage(coverageSources, "prices", [documents, lines]);
-  const scopes = evidence.scopes.filter(s => itemKeys.has(s.itemKey) && s.effectiveAt.slice(0, 10) < to && s.verifiedThroughExclusive.slice(0, 10) >= from);
   return Prisma.sql`
-    purchase_store_types as materialized (
-      select s.ref_key, t.ref_key as price_type
-      from (select distinct magazin_key from matched) m
-      join ${table(stores)} s on s.ref_key = m.magazin_key and s.deletion_mark is not true
-      join ${table(types)} t on t.ref_key = (to_jsonb(s)->>'vid_tsen_zakupa_key')
-        -- 1C's non-hierarchical price-type catalog omits IsFolder; NULL is normal in the replica.
-        and t.ref_key not in ('', ${zero}) and t.deletion_mark is false and t.is_folder is not true
+    purchase_keys as materialized (
+      select distinct magazin_key, nomenklatura_key, characteristic from matched
     ),
-    purchase_movement_keys as materialized (
-      select m.*, s.price_type
-      from matched m left join purchase_store_types s on s.ref_key = m.magazin_key
-    ),
-    purchase_price_keys as materialized (
-      select distinct price_type, nomenklatura_key, characteristic
-      from purchase_movement_keys where price_type is not null
-    ),
-    purchase_price_lines as materialized (
-      select l.vid_tseny_key as price_type, l.nomenklatura_key,
-        coalesce(nullif(l.harakteristika_key, ${zero}), '') as characteristic,
-        coalesce(l._parent_ref_key, l.ref_key) as document_key, l.tsena
-      from ${table(lines)} l
-      where exists (select 1 from purchase_price_keys)
-        and coalesce(nullif(l.upakovka_key, ''), ${zero}) = ${zero}
-        -- A hashed membership filter keeps the unindexed history scan outside the per-key join.
-        and ((l.vid_tseny_key, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${zero}), ''))
-          in (select price_type, nomenklatura_key, characteristic from purchase_price_keys)) is true
-    ),
-    purchase_price_changes as (
-      select l.price_type, l.nomenklatura_key, l.characteristic, d.date as effective_at,
-        array_agg(distinct d.ref_key) as document_keys,
-        count(distinct l.tsena) > 1 as conflicting,
-        case when count(distinct l.tsena) = 1 and bool_and(l.tsena is not null and l.tsena > 0 and l.tsena::text not in ('NaN','Infinity','-Infinity'))
-          then min(l.tsena) end as candidate_price
-      from purchase_price_lines l
-      join ${table(documents)} d on d.ref_key = l.document_key
-        and d.posted is true and d.deletion_mark is not true
-        and d.date <= (select max(date) from purchase_movement_keys where price_type is not null)
-      group by l.price_type, l.nomenklatura_key, l.characteristic, d.date
-    ),
-    purchase_price_intervals as materialized (
-      select p.*, lead(effective_at) over (partition by price_type, nomenklatura_key, characteristic order by effective_at) as next_at
-      from purchase_price_changes p
-    ),
-    purchase_price_coverage as (
-      select * from jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb) as c("from" date, "to" date)
-    ),
-    purchase_price_evidence as (
-      select * from jsonb_to_recordset(${JSON.stringify(scopes)}::jsonb) as e(
-        "priceTypeKey" text, "itemKey" text, "characteristicKey" text, "documentKeys" text[],
-        "effectiveAt" timestamp, price numeric, "verifiedThroughExclusive" timestamp
+    receipt_evidence as materialized (
+      select * from jsonb_to_recordset(${JSON.stringify(evidence)}::jsonb) as e(
+        "receiptKey" text, "receiptAt" timestamp, "storeKey" text, "lineNumber" bigint, "itemKey" text,
+        characteristic text, packaging text, quantity numeric, amount numeric, price numeric
       )
     ),
-    purchase_resolution as materialized (
+    receipt_headers as materialized (
+      select h.ref_key, h.magazin_key, h.date from ${table(documents)} h
+      where h.posted is true and h.deletion_mark is not true and h.date >= ${floor}::timestamp and h.date < ${to}::timestamp
+        and h.magazin_key in (select magazin_key from purchase_keys)
+    ),
+    receipt_lines as materialized (
+      select h.magazin_key, l.nomenklatura_key, h.date, e.characteristic, e.price, e."receiptKey" is null as missing_details
+      from ${table(lines)} l
+      join receipt_headers h on h.ref_key = coalesce(nullif(nullif(l._parent_ref_key, ''), ${zero}), l.ref_key)
+      left join receipt_evidence e on e."receiptKey" = h.ref_key and e."receiptAt" = h.date and e."storeKey" = h.magazin_key
+        and e."lineNumber" = l.line_number and e."itemKey" = l.nomenklatura_key
+        and (e.quantity = l.kolichestvo or trunc(e.quantity) = l.kolichestvo)
+        and (e.amount = l.summa or trunc(e.amount) = l.summa)
+      -- A compact zero without exact details can be a truncated fractional receipt.
+      where (e.quantity > 0 or (e."receiptKey" is null and (l.kolichestvo >= 0 or l.kolichestvo is null)))
+        and ((h.magazin_key, l.nomenklatura_key) in (select magazin_key, nomenklatura_key from purchase_keys)) is true
+        and coalesce(e.packaging, '') in ('', ${zero})
+    ),
+    receipt_events as (
+      select k.magazin_key, k.nomenklatura_key, k.characteristic, l.date as effective_at,
+        bool_or(l.missing_details) as missing_details, count(distinct l.price) > 1 as conflicting,
+        case when bool_and(l.price is not null and l.price > 0) then min(l.price) end as candidate_price
+      from purchase_keys k join receipt_lines l using (magazin_key, nomenklatura_key)
+      where l.missing_details or coalesce(nullif(l.characteristic, ${zero}), '') = k.characteristic
+      group by k.magazin_key, k.nomenklatura_key, k.characteristic, l.date
+    ),
+    receipt_intervals as materialized (
+      select p.*, lead(effective_at) over (partition by magazin_key, nomenklatura_key, characteristic order by effective_at) as next_at
+      from receipt_events p
+    ),
+    receipt_coverage as (
+      select * from jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb) as c("from" date, "to" date)
+    ),
+    purchase_resolution as (
       select k.*, p.candidate_price,
-        case when k.price_type is null then 'missing_purchase_price_type'
+        case when not exists (select 1 from receipt_coverage c
+            where c."from" <= coalesce(p.effective_at::date, k.date::date) and k.date::date < c."to")
+            or p.missing_details then 'purchase_price_unverified'
           when p.conflicting then 'ambiguous_purchase_price'
-          when p.effective_at is not null and p.candidate_price is null then 'missing_purchase_price'
-          when not exists (select 1 from purchase_price_coverage c
-            where c."from" <= coalesce(p.effective_at::date, k.date::date) and k.date::date < c."to") then 'purchase_price_unverified'
-          when p.effective_at is null then 'missing_purchase_price'
-          when not exists (select 1 from purchase_price_evidence e
-            where e."priceTypeKey" = k.price_type and e."itemKey" = k.nomenklatura_key
-              and coalesce(nullif(e."characteristicKey", ${zero}), '') = k.characteristic
-              and e."effectiveAt" = p.effective_at and e."documentKeys" @> p.document_keys and p.document_keys @> e."documentKeys"
-              and e.price = p.candidate_price and k.date < e."verifiedThroughExclusive") then 'purchase_price_unverified'
+          when p.candidate_price is null then 'missing_purchase_price'
         end as purchase_price_issue
-      from purchase_movement_keys k left join purchase_price_intervals p
-        on p.price_type = k.price_type and p.nomenklatura_key = k.nomenklatura_key and p.characteristic = k.characteristic
-        and p.effective_at <= k.date and (p.next_at is null or k.date < p.next_at)
+      from matched k left join receipt_intervals p
+        on p.magazin_key = k.magazin_key and p.nomenklatura_key = k.nomenklatura_key and p.characteristic = k.characteristic
+        and p.effective_at < k.date and (p.next_at is null or k.date <= p.next_at)
     ),
     priced as (
       select p.*, case when p.purchase_price_issue is null then p.candidate_price end as known_price,
-        false as unverified_return, false as missing_price
-      from purchase_resolution p
+        false as unverified_return, false as missing_price from purchase_resolution p
     )`;
 }

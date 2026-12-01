@@ -696,23 +696,23 @@ current `information_register_nomenklatura_segmenta` snapshot. Returns use
 
 The `calculationMode` parameter switches **both** the price and the percentage:
 
-- `purchase-title` (default): use the source store's current `vid_tsen_zakupa_key`
-  and the latest posted, non-deleted base-package price installation at or before
-  the movement, for this exact SKU and characteristic. Returns use their own
-  branch and timestamp, not the original sale. The rate is a single unambiguous
+- `purchase-title` (default): use the exact `Цена` of the latest posted,
+  non-deleted receipt strictly before the movement, for the same store, SKU,
+  characteristic and base package. Returns use their own store and timestamp;
+  this method does not identify the sold lot. The rate is a single unambiguous
   0–100% value in the raw activity title. Rules still determine assortment,
-  period and stores. Current store cards do not version historical price-type links.
-  Sales and returns require ordinary verified retail movement coverage, separately
-  from the price evidence. An uncovered day prevents certifying the full payout
-  or the absence of movements, even if another day has a posted report.
+  period and stores. If no confirmed purchase price is available, use the
+  retail-rule basis below for that movement only. The website and Excel
+  explain this and mark the rows as «Розничная замена».
 - `retail-rule`: use the retail line's pre-discount `Цена` and the prefix of the
   linked rule's `description` (`18,57% …` means 18.57). Return prices require
   verified retail evidence containing `nullCounts.tsena`; an absent or uncertified
   retail price never becomes zero. This mode does not require purchase-price data.
 
-Neither mode substitutes receipts, cost of goods, retail revenue or an inferred VAT
-adjustment. A missing, conflicting, non-positive or unverified purchase price does
-not authorize a payout. A known rate of 0% is valid. Prices group movements only
+Neither mode substitutes cost of goods, retail revenue or an inferred VAT
+adjustment. If receipt prices conflict, no purchase price is confirmed, so the
+same retail replacement applies. A replacement remains unresolved if the retail
+price or rule rate is missing or conflicting. A known rate of 0% is valid. Prices group movements only
 after the applicable price has been selected. Round HALF_UP to two places per
 unit, multiply by signed quantity, round again, then total the price groups.
 For +2 sales and −1 return, retail 1000/800 at 10% gives **120**; verified
@@ -722,38 +722,42 @@ The activity selector is period-only. The JSON report and XLSX identify the
 calculation mode; switching the UI invalidates the old result and download.
 Each workbook is a snapshot, not a switchable Excel calculation.
 
-**Purchase-price verification.** The compact replica does not retain a currency
-or an authoritative register snapshot. Outside the request path, use the
-collector's Python environment (`psycopg`, `python-dotenv`) and a sibling
-`naliv_data1` checkout that provides the shared OData source guard. For example,
-from `naliv_data2`, using a verified June–November coverage interval (not an
-assumption that every SKU has a price):
+**Exact receipt prices.** Install a trusted read-only 1C export outside the repo,
+as JSONL at `COMPENSATION_RECEIPT_PRICE_PATH` (default `var/compensation-receipt-prices.jsonl`).
+Use one original `Document_ПоступлениеТоваров` object per line, without the OData
+page envelope. Export `Ref_Key`, `Date`, `Posted`, `DeletionMark`, `Магазин_Key`
+and the `Товары` collection. Each receipt line needs `LineNumber`,
+`Номенклатура_Key`, `Характеристика_Key`, `Упаковка_Key`, `Количество`, `Сумма`
+and `Цена`. Preserve fractional `Цена` as a decimal string. Export all
+applicable posted supplier receipts from the certified history floor through
+the calculation period, including receipts before the selected dates. The
+report uses this field as recorded in KZT; it does not divide the rounded
+replica amount by quantity and never calls 1C itself.
 
-```bash
-python api/src/scripts/reconcile_compensation_purchase_prices.py \
-  --activity 3b89847a-d56d-11f1-9644-10ffe0910b88 --from 2026-11-01 --to 2026-11-20 \
-  --coverage-floor 2026-06-01 --coverage-to 2026-11-20 \
-  --out verify-out-compensation-price-audit/evidence.json
-```
+The replica determines the last applicable receipt. Exact export lines are
+matched by receipt and line IDs, store, timestamp, item, quantity and amount
+(the replica can retain only the integer part). A newer receipt absent from
+the exact export cannot silently fall back to an older price.
 
-The command uses read-only SQL and serial filtered 1C GETs, and writes the
-candidate-level audit next to the snapshot. A source pause exits with code 75
-and leaves both files unchanged. Keep both outside version control.
-For an intentional installation, point `COMPENSATION_PURCHASE_PRICE_EVIDENCE_PATH`
-at the trusted, access-controlled evidence file, **not** its `.audit.json`.
-The command replaces its output; it does not append other activities. The API
-also checks the verified `prices` intervals and the local installation at the
-movement timestamp. A blank source currency is not evidence of KZT. Reconcile
-again after source corrections; remove superseded evidence until replaced.
-Without applicable evidence the full payout is unknown, not zero.
+Next to the private archive, install `<archive-path>.manifest.json` containing
+`{"binding":"…","sha256":"…"}`. `binding` is `readReloadReadiness().binding`
+for the certified PostgreSQL snapshot against which the export was verified;
+`sha256` is the SHA-256 of the exact JSONL bytes. Record the binding before
+exporting and recheck it after reconciliation; do not reuse a stale export by
+just updating its manifest. A missing archive, mismatched digest or changed
+binding means no archive price is confirmed and the retail replacement applies.
+Replace files atomically after re-exporting and rechecking a new snapshot.
+Before enabling purchase pricing on a deployed instance, verify a known receipt
+row in JSON and Excel: exact purchase price, no «Розничная замена» marker.
 
 Only compensation amounts are totaled across products. Net quantities remain
 on item rows; kilograms, litres and pieces are not combined into a branch,
 activity or general quantity total.
 
 Missing source tables, segment/rule/branch identity, price, percentage or quantity
-prevent an apparently complete financial total. The known subtotal is labeled
-separately; no reports for a branch/interval are not treated as measured zero.
+prevent a complete financial total. The report and workbook always show the
+subtotal of calculated rows. If no rows could be calculated, a note explicitly
+distinguishes the empty 0 ₸ subtotal from a known zero compensation.
 A missing barcode or product label does not invalidate a calculable movement
 with a known item key. Receipt barcodes are not substituted for item-card barcodes.
 
@@ -770,12 +774,28 @@ with a known item key. Receipt barcodes are not substituted for item-card barcod
 Продажа с полным возвратом и возвратные корректировки сохраняются, если расчёт полный;
 отсутствие движения и неполнота расчёта — разные признаки.
 
+«Накопительная система Бонусные Баллы», «Оптовые цены Темиртау Мира 104»
+и «Бонусные баллы» не входят в отчёт о компенсациях, в том числе при
+включённом флажке «Включить строки без полного расчёта». Это не меняет
+атрибуцию продаж в других отчётах.
+
+Акции показаны как **«Продажи без процента»**, если бонусная механика (`+1`,
+`+2`, `3+1`, `4+1` и т. п.) указана в названии акции или во всех её действующих
+в расчётном периоде правилах, а знака процента нет ни в названии, ни в одном
+из этих правил. Для каждого товара видны продажи,
+возвраты, количество и сумма продаж нетто. Это фактические движения в магазинах
+и в периоде действия акции, а не подтверждение выдачи подарка. Если сумма
+продажи или возврата неизвестна, известное количество сохраняется. Эти строки
+не входят в итог компенсации и остаются доступны при любом положении флажка
+«Включить строки без полного расчёта».
+
 Excel sheet order: **«Компенсации»**, **«Детализация»**, optional **«Корректировки»**,
-**«Диагностика»**. The first sheet contains store/activity summaries, inclusive
+optional **«Продажи без процента»**, **«Диагностика»**. The first sheet contains store/activity summaries, inclusive
 calculation periods, status, full compensation or the separately labeled known
 part, and the detail-sheet name; it has no product rows. Store subtotals use the
 included branch blocks; the report total comes only from `report.totals`.
-The seven product columns and all distinct price groups remain on the detail sheets.
+Detail sheets keep all distinct price groups. If the report contains retail replacements,
+the «Основание» column distinguishes them from purchase-price rows.
 Return-only blocks contribute once to the summary and appear on «Корректировки».
 При включении неполных расчётов строки с нерешёнными flags движения доступны
 в «Требует проверки». По умолчанию неполные строки не появляются ни в сводке,

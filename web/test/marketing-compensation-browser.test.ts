@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
+import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import type { Page, Route } from "playwright";
 import type { CompensationActivityOption, MarketingCompensationReport } from "../src/api";
@@ -339,6 +340,95 @@ test("partial coverage keeps search and drill-down local and pins Excel to the d
   assert.equal((await downloaded).suggestedFilename(), "partial.xlsx");
 });
 
+test("bonus promotion sales remain visible without the incomplete-compensation filter", async t => {
+  const { page, at } = await session(t);
+  await setDates(page, "2026-11-06");
+  await loadReport(page).click();
+  const route = await at(0);
+  const data = emptyReport(route);
+  data.activities = [{
+    ...activity, name: "Акция 3+1", salesOnly: true, from: data.from, to: data.to, issues: [], totals: data.totals,
+    branches: [{
+      key: "shop", name: "Магазин Север", hasSales: true, hasReturns: true, issues: [],
+      totals: data.totals, rows: [{
+        itemKey: "gift", characteristicKey: null, name: "Товар по акции", barcode: "001234", price: null,
+        quantity: 5, discountPct: null, unitCompensation: null, compensation: null,
+        from: data.from, to: data.to, issues: [], sales: { sold: 6, returned: 1, netAmount: 4580 }
+      }]
+    }]
+  }];
+  await route.fulfill({ json: data });
+  await openReport(page).click();
+  const dialog = page.getByRole("dialog", { name: "Компенсации" });
+  await dialog.getByRole("button", { name: "Акция 3+1", exact: true }).click();
+  await dialog.getByRole("button", { name: "Магазин Север", exact: true }).click();
+  const products = dialog.getByRole("table", { name: "Товары: Магазин Север" });
+  await products.getByRole("columnheader", { name: "Сумма продаж нетто, ₸" }).waitFor();
+  const product = products.getByRole("button", { name: "Товар по акции" });
+  const productRow = products.getByRole("row").filter({ has: page.getByRole("button", { name: "Товар по акции" }) });
+  assert.match(await productRow.innerText(), /4\s*580,00\s*₸/);
+  assert.equal(await productRow.getByRole("cell", { name: "5", exact: true }).count(), 1);
+  await product.click();
+  const detail = products.getByRole("row").filter({ has: page.getByText("Продано", { exact: true }) });
+  assert.match(await detail.innerText(), /Продано\s+6\s+Возвраты\s+1/);
+  assert.equal(await products.getByText("Компенсация на единицу").count(), 0);
+  assert.doesNotMatch(await result(page).innerText(), /Строк без расчёта|4\s*580/);
+  assert.match(await result(page).innerText(), /только продажи без процента/i);
+  if (process.env.COMPENSATION_VISUAL_DIR) {
+    const viewport = dialog.getByRole("region", { name: "Результаты отчёта" });
+    for (const width of [375, 768, 1280]) for (const colorScheme of ["light", "dark"] as const) {
+      await page.setViewportSize({ width, height: 820 });
+      await page.emulateMedia({ colorScheme });
+      assert.equal(await viewport.evaluate(el => el.scrollWidth <= el.clientWidth), true, `${width} ${colorScheme}`);
+      await dialog.screenshot({ path: join(process.env.COMPENSATION_VISUAL_DIR, `${width}-${colorScheme}-bonus.png`), animations: "disabled" });
+    }
+  }
+});
+
+test("the purchase-price preview labels retail replacements and shows their actual price and rate", async t => {
+  const { page, at } = await session(t);
+  await setDates(page, "2026-11-06");
+  await loadReport(page).click();
+  const route = await at(0);
+  const data = emptyReport(route);
+  data.totals = { compensation: 120, knownCompensation: 120, incompleteRows: 0 };
+  data.activities = [{
+    ...activity, from: data.from, to: data.to, issues: [], totals: data.totals,
+    branches: [{ key: "shop", name: "Магазин Север", hasSales: true, hasReturns: false, issues: [],
+      totals: data.totals, rows: [{
+        itemKey: "item-retail", characteristicKey: null, name: "Товар без цены поступления", barcode: "000123",
+        retailFallback: true, price: 1200, discountPct: 10, unitCompensation: 120, quantity: 1, compensation: 120,
+        from: data.from, to: data.to, issues: []
+      }] }]
+  }];
+  await route.fulfill({ json: data });
+  await openReport(page).click();
+  const dialog = page.getByRole("dialog", { name: "Компенсации" });
+  await dialog.getByText(/нет подтверждённой цены поступления.*розничная цена.*процент из правила/i).waitFor();
+  await dialog.getByRole("button", { name: activity.name, exact: true }).click();
+  await dialog.getByRole("button", { name: "Магазин Север", exact: true }).click();
+  const products = dialog.getByRole("table", { name: "Товары: Магазин Север" });
+  await products.getByText("Розничная замена", { exact: true }).waitFor();
+  await products.getByRole("button", { name: "Товар без цены поступления", exact: true }).click();
+  await products.getByText("Розничная цена до скидки", { exact: true }).waitFor();
+  await products.getByText("Процент из правила скидки", { exact: true }).waitFor();
+  assert.doesNotMatch(await products.innerText(), /Процент из названия акции/);
+  if (process.env.COMPENSATION_VISUAL_DIR) {
+    const viewport = dialog.getByRole("region", { name: "Результаты отчёта" });
+    for (const width of [375, 768, 1280]) for (const colorScheme of ["light", "dark"] as const) {
+      await page.setViewportSize({ width, height: 820 });
+      await page.emulateMedia({ colorScheme });
+      assert.ok(await viewport.evaluate(el => el.scrollWidth <= el.clientWidth), `${width} ${colorScheme}`);
+      await dialog.screenshot({ path: join(process.env.COMPENSATION_VISUAL_DIR, `${width}-${colorScheme}-replacement.png`), animations: "disabled" });
+    }
+  }
+  await dialog.getByRole("button", { name: "Закрыть" }).click();
+  await page.getByText("Как считается", { exact: true }).click();
+  await page.locator("details.compensation-method[open]").getByText(
+    /нет подтверждённой цены поступления.*розничная цена.*процент из правила/i
+  ).waitFor();
+});
+
 test("partial coverage limits the no-movements notice whether inactive promotions are hidden or shown", async t => {
   const { page, at } = await session(t);
   await setDates(page, "2026-11-06");
@@ -363,7 +453,7 @@ test("partial coverage limits the no-movements notice whether inactive promotion
   await dialog.getByText(message, { exact: true }).waitFor();
 });
 
-test("unavailable coverage is inspectable without totals or export, with focus carried through loading", async t => {
+test("unavailable coverage shows an empty calculated subtotal without enabling unpinned export", async t => {
   const { page, at, calls } = await session(t);
   await setDates(page, "2026-11-06");
   await loadReport(page).press("Enter");
@@ -385,8 +475,8 @@ test("unavailable coverage is inspectable without totals or export, with focus c
   await dialog.getByText(unavailable, { exact: true }).waitFor();
   await dialog.getByText(/Запрошено: 01\.11\.2026 — 06\.11\.2026/).waitFor();
   assert.equal(await dialog.getByText(/^В расчёте:/).count(), 0);
-  assert.equal(await result(page).count(), 0);
-  assert.doesNotMatch(await dialog.innerText(), /0,00\s*₸/);
+  assert.match(await result(page).innerText(), /0,00\s*₸/);
+  await dialog.getByText(/^Нет рассчитанных строк\./).waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   assert.equal(await openReport(page).evaluate(el => document.activeElement === el), true);

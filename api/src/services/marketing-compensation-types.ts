@@ -16,6 +16,8 @@ export type CompensationRow = {
   barcode: string | null; price: number | null; discountPct: number | null;
   unitCompensation: number | null; quantity: number | null;
   compensation: number | null;
+  retailFallback?: true;
+  sales?: { sold: number | null; returned: number | null; netAmount: number | null };
   from: string; to: string; issues: CompensationIssue[];
 };
 export type CompensationBranch = {
@@ -26,6 +28,7 @@ export type CompensationBranch = {
 };
 export type CompensationActivity = CompensationActivityOption & {
   from: string; to: string; branches: CompensationBranch[];
+  salesOnly?: true;
   totals: CompensationTotals; issues: CompensationIssue[];
   excludedIncompleteRows?: number;
   excludedIncompleteBlocks?: number;

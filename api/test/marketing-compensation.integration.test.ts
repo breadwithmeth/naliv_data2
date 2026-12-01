@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { PassThrough } from "node:stream";
 import { buffer } from "node:stream/consumers";
@@ -6,8 +10,7 @@ import ExcelJS from "exceljs";
 import type { Prisma } from "@prisma/client";
 import { compensationReadiness } from "./marketing-compensation-fixture.js";
 import type * as CompensationEngine from "../src/services/marketing-compensation.js";
-import { decodePurchasePriceEvidence } from "../src/services/marketing-compensation-purchase-price.js";
-import type { MarketingCompensationReport } from "../src/services/marketing-compensation-types.js";
+import { decodeReceiptPrices } from "../src/services/marketing-compensation-purchase-price.js";
 import { writeMarketingCompensationWorkbook } from "../src/services/marketing-compensation-workbook.js";
 
 // Real PostgreSQL TEMP fixtures only: source records are never changed.
@@ -41,7 +44,7 @@ async function withCompensationSources(run: (
         "catalog_nomenklatura (ref_key text, description text, naimenovanie_polnoe text, shtrihkod text, deletion_mark boolean)",
         "document_otchet_o_roznichnyh_prodazhah (ref_key text, date timestamp, magazin_key text, posted boolean, deletion_mark boolean)",
         "document_otchet_o_roznichnyh_prodazhah_tovary (_parent_ref_key text, ref_key text, nomenklatura_key text, harakteristika_key text, kolichestvo numeric, tsena numeric, summa numeric)",
-        "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary (_parent_ref_key text, ref_key text, nomenklatura_key text, harakteristika_key text, kolichestvo numeric, tsena numeric)"
+        "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary (_parent_ref_key text, ref_key text, nomenklatura_key text, harakteristika_key text, kolichestvo numeric, tsena numeric, summa numeric)"
       ]) await tx.$executeRawUnsafe(`create temp table ${definition} on commit drop`);
       await tx.$executeRawUnsafe(`insert into document_marketingovaya_aktsiya values
         ('a','26','Акция 26%','2026-09-02','2026-09-30',false,true,false),
@@ -304,274 +307,318 @@ test("a promotion ending mid-period includes its last day and ignores out-of-sco
   });
 });
 
-test("purchase-title prices exact movements by store, dimensions and timestamp and fails closed without proof", {
+test("sales-only promotions with a plus and no percent stay visible without blocking financial subtotals", {
   skip: !process.env.ANALYTICS_TEST_DATABASE_URL
 }, async () => {
   await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
-    const returnPriceIntervals = [{ from: "2026-09-01", to: "2026-10-01" }];
-    const fullRetail = [{ from: "2026-09-01", to: "2026-10-01" }];
-    let retailCoverage = fullRetail;
-    const priceSource = {
-      key: "prices", entity: "Document_УстановкаЦенНоменклатуры", kind: "dated" as const, floor: "2026-08-01", required: true,
-      tables: ["document_ustanovka_tsen_nomenklatury", "document_ustanovka_tsen_nomenklatury_tovary"]
-    };
-    const selected = { from: new Date("2026-09-01"), to: new Date("2026-10-01"), activityKey: "b", includeIncomplete: true };
-    const readRetail = () => getMarketingCompensationReport({ ...selected, calculationMode: "retail-rule" },
-      async () => compensationReadiness(retailCoverage, returnPriceIntervals));
-    const first = {
-      priceTypeKey: "purchase-1", itemKey: "i", characteristicKey: null, packagingKey: null,
-      documentKeys: ["first"], effectiveAt: "2026-08-30T13:00:00", price: "600", currency: "KZT",
-      verifiedThroughExclusive: "2026-09-30T12:00:00"
-    };
-    const second = { ...first, documentKeys: ["second"], effectiveAt: "2026-09-30T12:00:00", price: "500", verifiedThroughExclusive: "2026-10-01T00:00:00" };
-    const valid = { version: 2, scopes: [first, second] };
-    let evidence: unknown = valid;
-    let priceCoverage = [{ from: "2026-08-01", to: "2026-09-01" }, { from: "2026-09-01", to: "2026-10-01" }];
-    const read = (params: Omit<typeof selected, "activityKey"> & { activityKey?: string } = selected) => getMarketingCompensationReport(params, async () => {
-      const readiness = compensationReadiness(retailCoverage);
-      return { ...readiness, coverageSources: [...readiness.coverageSources, { source: priceSource, intervals: priceCoverage }] };
-    }, decodePurchasePriceEvidence(JSON.stringify(evidence) ?? ""));
-    const zero = "00000000-0000-0000-0000-000000000000";
-    const summarize = async () => {
+    await tx.$executeRawUnsafe("insert into catalog_skidki_natsenki values ('gift','Подарок','Подарок',null,'seg',false)");
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya_skidki_natsenki set skidka_natsenka_key='gift' where _parent_ref_key='b'");
+    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set summa=700");
+    const period = [{ from: "2026-09-01", to: "2026-10-01" }];
+    const params = { from: new Date(period[0].from), to: new Date(period[0].to), calculationMode: "retail-rule" as const };
+    const read = (overrides: { activityKey?: string; includeIncomplete?: boolean } = {}) =>
+      getMarketingCompensationReport({ ...params, ...overrides }, async () => compensationReadiness(period, period), new Map());
+    for (const title of ["Акция +1", "+2", "Пиво + 3", "3+1 (Астана)", "4 + 1"]) {
+      await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii=$1 where ref_key='b'", title);
       const report = await read();
-      return report.activities[0].branches[0];
-    };
-    const hasIssue = (row: { issues: Array<{ code: string }> }, code: string) => row.issues.some(i => i.code === code);
-    const openWorkbook = async (report: MarketingCompensationReport) => {
-      const output = new PassThrough();
-      const [, bytes] = await Promise.all([writeMarketingCompensationWorkbook(report, output), buffer(output)]);
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(bytes);
-      return workbook;
-    };
+      const bonus = report.activities.find(a => a.key === "b")!;
+      assert.equal(bonus?.salesOnly, true);
+      assert.deepEqual(bonus.issues, []);
+      assert.deepEqual(bonus.branches[0].rows.map(r => [r.sales, r.quantity, r.compensation, r.issues]),
+        [[{ sold: 2, returned: 1, netAmount: 1100 }, 1, null, []]]);
+      assert.deepEqual(report.totals, { compensation: 270, knownCompensation: 270, incompleteRows: 0 });
+    }
+    const included = await read({ includeIncomplete: true });
+    assert.equal(included.activities.find(a => a.key === "b")!.branches[0].rows[0].sales?.netAmount, 1100);
+    assert.deepEqual(included.totals, { compensation: 270, knownCompensation: 270, incompleteRows: 0 });
+    const purchase = await getMarketingCompensationReport({ ...params, calculationMode: "purchase-title", activityKey: "b" },
+      async () => compensationReadiness(period), new Map());
+    assert.equal(purchase.activities[0].salesOnly, true);
+    assert.equal(purchase.excludedIncompleteRows, 0);
+    assert.equal(purchase.activities[0].branches[0].rows[0].sales?.netAmount, 1100);
+    const stream = new PassThrough();
+    const [, bytes] = await Promise.all([writeMarketingCompensationWorkbook(purchase, stream), buffer(stream)]);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes);
+    const summary = workbook.getWorksheet("Компенсации")!;
+    const salesRows: ExcelJS.CellValue[][] = [];
+    workbook.getWorksheet("Продажи без процента")!.eachRow(row => {
+      if (row.getCell(2).text === "Полное имя") salesRows.push([1, 3, 4, 5, 6].map(i => row.getCell(i).value));
+    });
+    assert.deepEqual(salesRows, [["001234", 2, 1, 1, 1100]]);
+    const bonusBlocks: ExcelJS.CellValue[][] = [];
+    summary.eachRow(row => {
+      if (row.getCell(2).text === "4 + 1") bonusBlocks.push([row.getCell(4).value, row.getCell(5).value]);
+    });
+    assert.deepEqual(bonusBlocks, [["Продажи без процента", null]]);
+    assert.equal(workbook.getWorksheet("Корректировки"), undefined);
+    workbook.getWorksheet("Детализация")!.eachRow(row => {
+      assert.notEqual(row.getCell(2).text, "Полное имя");
+      assert.doesNotMatch(row.getCell(1).text, /продаж и возвратов не было/);
+    });
 
-    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='Акция ноябрь 2026 25%' where ref_key='b'");
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-30 00:30' where ref_key='r'");
-    await tx.$executeRawUnsafe("insert into document_otchet_o_roznichnyh_prodazhah values ('return','2026-09-30 12:00','s1',true,false)");
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set _parent_ref_key='return', harakteristika_key=''");
-    await tx.$executeRawUnsafe("alter table catalog_magaziny add column vid_tsen_zakupa_key text");
-    await tx.$executeRawUnsafe("update catalog_magaziny set vid_tsen_zakupa_key = case ref_key when 's1' then 'purchase-1' else 'purchase-2' end");
+    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set summa=null");
+    const unknown = (await read({ activityKey: "b" })).activities[0].branches[0].rows[0];
+    assert.equal(unknown.sales?.netAmount, null);
+    assert.equal(unknown.quantity, 1);
+    assert.ok(unknown.issues.some(i => i.code === "missing_sales_amount"));
+
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='4+1 и 10％' where ref_key='b'");
+    const percentTitle = (await read({ activityKey: "b", includeIncomplete: true })).activities[0];
+    assert.notEqual(percentTitle.salesOnly, true);
+    assert.ok(percentTitle.branches[0].rows.every(r => !r.sales));
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='4+1' where ref_key='b'");
+    await tx.$executeRawUnsafe("update catalog_skidki_natsenki set description='10% скидка' where ref_key='gift'");
+    const percentRule = (await read({ activityKey: "b" })).activities[0];
+    assert.notEqual(percentRule.salesOnly, true);
+    assert.equal(percentRule.totals.compensation, 120);
+  });
+});
+
+test("bonus-only rules classify a promotion whose title does not say how it works", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
+    await tx.$executeRawUnsafe(`insert into catalog_skidki_natsenki values
+      ('gift1','Подарок (пиво 1+1)','Подарок',null,'seg',false),
+      ('gift2','Пиво 4 + 1','Подарок',null,'seg',false)`);
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya_skidki_natsenki set skidka_natsenka_key='gift1' where _parent_ref_key='b'");
+    await tx.$executeRawUnsafe(`insert into document_marketingovaya_aktsiya_skidki_natsenki values
+      ('b',null,'gift2','s1','2026-09-02','2026-09-30'),
+      ('b',null,'d','s1','2026-10-01','2026-10-02')`);
+    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set summa=700");
+    const period = [{ from: "2026-09-01", to: "2026-10-01" }];
+    const read = (calculationMode: "purchase-title" | "retail-rule", includeIncomplete = false) =>
+      getMarketingCompensationReport({ from: new Date(period[0].from), to: new Date(period[0].to),
+        activityKey: "b", calculationMode, includeIncomplete }, async () => compensationReadiness(period, period), new Map());
+    for (const mode of ["purchase-title", "retail-rule"] as const) {
+      const report = await read(mode);
+      const activity = report.activities[0];
+      assert.equal(activity?.salesOnly, true);
+      assert.deepEqual(activity.branches[0].rows.map(r => [r.quantity, r.sales, r.compensation]),
+        [[1, { sold: 2, returned: 1, netAmount: 1100 }, null]]);
+      assert.equal(report.totals.incompleteRows, 0);
+    }
+    for (const otherRule of ["10％ на товар", "Подарок", null]) {
+      await tx.$executeRawUnsafe("update catalog_skidki_natsenki set description=$1 where ref_key='gift2'", otherRule);
+      const report = await read("purchase-title", true);
+      assert.notEqual(report.activities[0].salesOnly, true);
+      assert.ok(report.totals.incompleteRows > 0);
+    }
+  });
+});
+
+test("only the confirmed non-compensation programs stay out of the activity selector and calculation", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationActivities, getMarketingCompensationReport }) => {
+    const period = [{ from: "2026-09-01", to: "2026-10-01" }];
+    const params = { from: new Date(period[0].from), to: new Date(period[0].to), calculationMode: "retail-rule" as const, includeIncomplete: true };
+    const readiness = async () => compensationReadiness(period, period);
+    for (const title of ["Накопительная система Бонусные Баллы", "Оптовые цены Темиртау Мира 104", " Бонусные баллы "]) {
+      await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii=$1 where ref_key='b'", title);
+      assert.deepEqual((await getMarketingCompensationActivities(params)).activities.map(a => a.key), ["a"]);
+      const report = await getMarketingCompensationReport(params, readiness);
+      assert.deepEqual(report.activities.map(a => a.key), ["a"]);
+      assert.deepEqual(report.totals, { compensation: 270, knownCompensation: 270, incompleteRows: 0 });
+      assert.deepEqual((await getMarketingCompensationReport({ ...params, activityKey: "b" }, readiness)).activities, []);
+    }
+    for (const title of ["Бонусные баллы 10%", null]) {
+      await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii=$1 where ref_key='b'", title);
+      assert.equal((await getMarketingCompensationReport({ ...params, activityKey: "b" }, readiness)).totals.compensation, 120);
+    }
+  });
+});
+
+test("purchase-title uses exact receipt prices strictly before each movement and retains the calculated subtotal", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
+    const period = [{ from: "2026-09-01", to: "2026-10-01" }];
+    let retail = period;
+    let returnPrices = period;
+    let receipts = [{ from: "2026-08-01", to: "2026-10-01" }];
+    const source = {
+      key: "document_postuplenie_tovarov", entity: "Document_ПоступлениеТоваров", kind: "dated" as const,
+      floor: "2026-08-01", required: true, tables: ["document_postuplenie_tovarov", "document_postuplenie_tovarov_tovary"]
+    };
+    const params = { from: new Date(period[0].from), to: new Date(period[0].to), activityKey: "b", includeIncomplete: true };
+    const read = (settings = params) => getMarketingCompensationReport(settings, async () => ({
+      ...compensationReadiness(retail, returnPrices),
+      coverageSources: [...compensationReadiness(retail).coverageSources, { source, intervals: receipts }]
+    }), decodeReceiptPrices(snapshot.map(doc => JSON.stringify(doc)).join("\n")));
+    const date = { first: "2026-08-30T13:00:00", second: "2026-09-30T12:00:00" };
+    const zero = "00000000-0000-0000-0000-000000000000";
+    const line = (price: string | null, sum: string, characteristic: string | null = zero, pack: string | null = zero) => ({
+      LineNumber: "1", Номенклатура_Key: "i", Характеристика_Key: characteristic, Упаковка_Key: pack,
+      Количество: 3, Сумма: sum, Цена: price
+    });
+    const make = (key: string, tick: string, price: string, sum: string, store = "s1", characteristic = zero, pack = zero) => ({
+      Ref_Key: key, Date: tick, Posted: true, DeletionMark: false, Магазин_Key: store, Товары: [line(price, sum, characteristic, pack)]
+    });
+    const first = make("first", date.first, "6379.33", "19137.99");
+    const second = make("second", date.second, "5110.31", "15330.93");
+    const variant = make("variant", "2026-09-29T12:00:00", "40", "120", "s1", "other");
+    const pack = make("pack", "2026-09-29T13:00:00", "41", "123", "s1", zero, "case");
+    const otherStore = make("other", "2026-09-29T13:00:00", "42", "126", "s2");
+    const full = [first, second, variant, pack, otherStore];
+    let snapshot = full;
     for (const definition of [
-      "catalog_vidy_tsen (ref_key text, description text, is_folder boolean, deletion_mark boolean)",
-      "document_ustanovka_tsen_nomenklatury (ref_key text, date timestamp, posted boolean, deletion_mark boolean)",
-      "document_ustanovka_tsen_nomenklatury_tovary (_parent_ref_key text, ref_key text, vid_tseny_key text, nomenklatura_key text, harakteristika_key text, upakovka_key text, tsena numeric)"
+      "document_postuplenie_tovarov (ref_key text, date timestamp, magazin_key text, posted boolean, deletion_mark boolean)",
+      "document_postuplenie_tovarov_tovary (_parent_ref_key text, ref_key text, line_number bigint, nomenklatura_key text, kolichestvo numeric, summa numeric)"
     ]) await tx.$executeRawUnsafe(`create temp table ${definition} on commit drop`);
-    await tx.$executeRawUnsafe(`insert into catalog_vidy_tsen values
-      ('purchase-1','Не искать по названию',null,false), ('purchase-2','закуп',null,false)`);
-    await tx.$executeRawUnsafe(`insert into document_ustanovka_tsen_nomenklatury values
-      ('first','2026-08-30 13:00',true,false), ('second','2026-09-30 12:00',true,false),
-      ('unposted','2026-09-30 11:59',false,false), ('deleted','2026-09-30 11:59',true,true),
-      ('future','2026-09-30 13:00',true,false), ('different','2026-09-30 11:59',true,false)`);
-    await tx.$executeRawUnsafe(`insert into document_ustanovka_tsen_nomenklatury_tovary values
-      (null,'first','purchase-1','i','${zero}',null,600), ('first',null,'purchase-1','i',null,'${zero}',600.00),
-      ('second',null,'purchase-1','i','','',500), ('future',null,'purchase-1','i',null,null,99),
-      ('unposted',null,'purchase-1','i',null,null,75), ('deleted',null,'purchase-1','i',null,null,76),
-      ('different',null,'purchase-2','i',null,null,77), ('different',null,'purchase-1','i','other',null,78),
-      ('different',null,'purchase-1','i',null,'case',79), ('different',null,'purchase-1','other',null,null,80)`);
-    const purchased = await read();
-    assert.equal(purchased.calculationMode, "purchase-title");
-    const branch = purchased.activities[0].branches[0];
+    await tx.$executeRawUnsafe(`insert into document_postuplenie_tovarov values
+      ('first','2026-08-30 13:00','s1',true,false),('second','2026-09-30 12:00','s1',true,false),
+      ('unposted','2026-09-30 11:59','s1',false,false),('deleted','2026-09-30 11:59','s1',true,true),
+      ('future','2026-09-30 13:00','s1',true,false),('variant','2026-09-29 12:00','s1',true,false),
+      ('pack','2026-09-29 13:00','s1',true,false),('other','2026-09-29 13:00','s2',true,false)`);
+    await tx.$executeRawUnsafe(`insert into document_postuplenie_tovarov_tovary values
+      (null,'first',1,'i',3,19137), ('second',null,1,'i',3,15330), ('unposted',null,1,'i',1,1),
+      ('deleted',null,1,'i',1,1), ('future',null,1,'i',1,1), ('variant',null,1,'i',3,120),
+      ('pack',null,1,'i',3,123), ('other',null,1,'i',3,126)`);
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='Акция ноябрь 2026 25%' where ref_key='b'");
+    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-30 12:00' where ref_key='r'");
+    await tx.$executeRawUnsafe("insert into document_otchet_o_roznichnyh_prodazhah values ('return','2026-09-30 12:00:01','s1',true,false)");
+    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set _parent_ref_key='return'");
+    const report = await read();
+    const branch = report.activities[0].branches[0];
     assert.deepEqual(branch.rows.map(r => [r.price, r.discountPct, r.quantity, r.unitCompensation, r.compensation]),
-      [[500, 25, -1, 125, -125], [600, 25, 2, 150, 300]]);
-    assert.equal(purchased.totals.compensation, 175);
-    assert.equal((await read({ ...selected, from: new Date("2026-09-30") })).totals.compensation, 175);
-    assert.equal(branch.hasSales, true);
-    assert.equal(branch.hasReturns, true);
-    const retail = await readRetail();
-    assert.equal(retail.totals.compensation, 120);
-    for (const [report, total, mode, detail] of [
-      [purchased, 175, /Закупочная цена и процент из названия акции/, [[500, 0.25, -1, -125], [600, 0.25, 2, 300]]],
-      [retail, 120, /Прежний расчёт: розничная цена и процент из правила/, [[800, 0.1, -1, -80], [1000, 0.1, 2, 200]]]
-    ] as const) {
-      const workbook = await openWorkbook(report);
-      const summary = workbook.getWorksheet("Компенсации")!;
-      assert.match(summary.getCell("A2").text, mode);
-      const totals: ExcelJS.CellValue[] = [];
-      summary.eachRow(row => { if (row.getCell(1).text === "ОБЩИЙ ИТОГ") totals.push(row.getCell(5).value); });
-      assert.deepEqual(totals, [total]);
-      const items: ExcelJS.CellValue[][] = [];
-      workbook.getWorksheet("Детализация")!.eachRow(row => {
-        if (row.getCell(2).text === "Полное имя") items.push([3, 4, 6, 7].map(i => row.getCell(i).value));
-      });
-      assert.deepEqual(items, detail);
-    }
+      [[5110.31, 25, -1, 1277.58, -1277.58], [6379.33, 25, 2, 1594.83, 3189.66]]);
+    assert.deepEqual(report.totals, { compensation: 1912.08, knownCompensation: 1912.08, incompleteRows: 0 });
+    assert.equal(branch.hasSales && branch.hasReturns, true);
+    assert.equal((await read({ ...params, from: new Date("2026-09-30") })).totals.compensation, 1912.08);
 
-    // The first batch has two certified as-of prices for 'i'; the last batch has a different SKU and proof.
-    await tx.$executeRawUnsafe(`insert into information_register_nomenklatura_segmenta
-      select 'seg','pad-' || n,null from generate_series(1,4096) n union all select 'seg','zz-late',null`);
-    await tx.$executeRawUnsafe("insert into catalog_nomenklatura values ('zz-late','Последний',null,'002',false)");
-    await tx.$executeRawUnsafe("insert into document_otchet_o_roznichnyh_prodazhah_tovary values ('r',null,'zz-late',null,1,9999,9999)");
-    await tx.$executeRawUnsafe("insert into document_ustanovka_tsen_nomenklatury_tovary values ('first',null,'purchase-1','zz-late',null,null,640)");
-    const partialAcrossBatches = await summarize();
-    assert.deepEqual(partialAcrossBatches.totals, { compensation: null, knownCompensation: 175, incompleteRows: 1 });
-    assert.ok(partialAcrossBatches.rows.some(r => r.itemKey === "zz-late" && r.price === null && hasIssue(r, "purchase_price_unverified")));
-    evidence = { version: 2, scopes: [...valid.scopes, { ...first, itemKey: "zz-late", price: "640" }] };
-    assert.deepEqual((await summarize()).totals, { compensation: 335, knownCompensation: 335, incompleteRows: 0 });
-    evidence = valid;
-    await tx.$executeRawUnsafe("delete from information_register_nomenklatura_segmenta where nomenklatura_key like 'pad-%' or nomenklatura_key='zz-late'");
-
-    await tx.$executeRawUnsafe("insert into document_ustanovka_tsen_nomenklatury values ('second-duplicate','2026-09-30 12:00',true,false)");
-    await tx.$executeRawUnsafe("insert into document_ustanovka_tsen_nomenklatury_tovary values ('second-duplicate',null,'purchase-1','i',null,null,500)");
-    const uncoveredRegistrar = await summarize();
-    assert.equal(uncoveredRegistrar.totals.knownCompensation, 300);
-    assert.ok(uncoveredRegistrar.rows.some(r => r.quantity === -1 && r.price === null && hasIssue(r, "purchase_price_unverified")));
-    evidence = { version: 2, scopes: [first, { ...second, documentKeys: ["second", "second-duplicate"] }] };
-    assert.equal((await summarize()).totals.compensation, 175);
-    await tx.$executeRawUnsafe("delete from document_ustanovka_tsen_nomenklatury_tovary where _parent_ref_key='second-duplicate'");
-    evidence = valid;
-
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-29 12:00' where ref_key='r'");
-    retailCoverage = [{ from: "2026-09-01", to: "2026-09-30" }];
-    const clipped = await read({ ...selected, from: new Date("2026-08-25"), to: new Date("2026-10-02") });
-    assert.deepEqual(clipped.coverage, {
-      status: "partial", requestedFrom: "2026-08-25", requestedToExclusive: "2026-10-02", from: "2026-09-01", toExclusive: "2026-09-30"
+    snapshot = [first, variant, pack, otherStore];
+    const replacement = await read({ ...params, includeIncomplete: false });
+    assert.deepEqual(replacement.totals, { compensation: 3109.66, knownCompensation: 3109.66, incompleteRows: 0 });
+    assert.deepEqual(replacement.activities[0].branches[0].rows.map(r => [r.retailFallback, r.price, r.discountPct, r.compensation]),
+      [[true, 800, 10, -80], [undefined, 6379.33, 25, 3189.66]]);
+    const stream = new PassThrough();
+    const [, bytes] = await Promise.all([writeMarketingCompensationWorkbook(replacement, stream), buffer(stream)]);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(bytes);
+    const summary = workbook.getWorksheet("Компенсации")!;
+    assert.match(summary.getCell("A2").text, /Цена поступления/);
+    assert.match(summary.getCell("A2").text, /нет подтверждённой цены поступления.*розничная цена.*процент из правила/i);
+    const detail = workbook.getWorksheet("Детализация")!;
+    const bases: ExcelJS.CellValue[][] = [];
+    detail.eachRow(row => {
+      if (row.getCell(2).text === "Полное имя") bases.push([row.getCell(3).value, row.getCell(7).value, row.getCell(8).value]);
     });
-    const coveredMovement = clipped.activities[0].branches[0];
-    assert.deepEqual(coveredMovement.totals, { compensation: 300, knownCompensation: 300, incompleteRows: 0 });
-    assert.deepEqual(coveredMovement.rows.map(r => [r.quantity, r.price, r.compensation]), [[2, 600, 300]]);
-    assert.equal(coveredMovement.hasReturns, false);
-    assert.equal((await readRetail()).totals.compensation, 200);
-    retailCoverage = fullRetail;
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-30 00:30' where ref_key='r'");
+    assert.deepEqual(bases, [[800, -80, "Розничная замена"], [6379.33, 3189.66, "Цена поступления"]]);
+    const totals: ExcelJS.CellValue[][] = [];
+    summary.eachRow(r => { if (r.getCell(1).text === "ОБЩИЙ ИТОГ") totals.push([r.getCell(5).value, r.getCell(6).value]); });
+    assert.deepEqual(totals, [[3109.66, null]]);
+    returnPrices = [];
+    const unverifiedReturn = await read({ ...params, includeIncomplete: false });
+    assert.deepEqual(unverifiedReturn.totals, { compensation: null, knownCompensation: 3189.66, incompleteRows: 1 });
+    assert.ok(unverifiedReturn.excludedIncompleteDiagnostics?.some(d => d.issues.some(i => i.code === "return_price_unverified")));
+    returnPrices = period;
+    await tx.$executeRawUnsafe("update catalog_skidki_natsenki set description='Скидка без ставки' where ref_key='d'");
+    const noRuleRate = await read();
+    assert.deepEqual(noRuleRate.totals, unverifiedReturn.totals);
+    assert.ok(noRuleRate.activities[0].branches[0].rows.some(r => r.retailFallback && r.issues.some(i => i.code === "missing_percentage")));
+    await tx.$executeRawUnsafe("update catalog_skidki_natsenki set description='10% в строке' where ref_key='d'");
 
-    for (const altered of [
-      { ...second, price: "501" }, { ...second, currency: "USD" }, { ...second, documentKeys: ["other"] },
-      { ...second, verifiedThroughExclusive: "2026-09-30T12:00:00" }, { ...second, characteristicKey: "other" },
-      { ...second, packagingKey: "case" }, { ...second, effectiveAt: "2026-09-30T11:59:59" }
-    ]) {
-      evidence = { version: 2, scopes: [first, altered] };
-      const unverified = await summarize();
-      assert.deepEqual(unverified.totals, { compensation: null, knownCompensation: 300, incompleteRows: 1 }, JSON.stringify(altered));
-      assert.ok(unverified.rows.some(r => r.quantity === -1 && r.price === null && hasIssue(r, "purchase_price_unverified")), JSON.stringify(altered));
+    snapshot = full;
+    receipts = [{ from: "2026-08-01", to: "2026-09-01" }, { from: "2026-09-02", to: "2026-10-01" }];
+    assert.deepEqual((await read()).totals, { compensation: -1077.58, knownCompensation: -1077.58, incompleteRows: 0 });
+    receipts = [{ from: "2026-08-01", to: "2026-10-01" }];
+    await tx.$executeRawUnsafe("insert into document_postuplenie_tovarov_tovary values ('second',null,2,'i',3,15000)");
+    snapshot = [first, { ...second, Товары: [...second.Товары, { ...line("5000", "15000"), LineNumber: "2" }] }, variant, pack, otherStore];
+    const conflict = await read();
+    assert.deepEqual(conflict.totals, replacement.totals, "conflicting receipts cannot supply a purchase price");
+    assert.ok(conflict.activities[0].branches[0].rows.some(r => r.retailFallback && r.price === 800 && r.discountPct === 10));
+    await tx.$executeRawUnsafe("delete from document_postuplenie_tovarov_tovary where line_number=2");
+
+    snapshot = [first, { ...second, Товары: [line("5100", "15300")] }, variant, pack, otherStore];
+    assert.deepEqual((await read()).totals, replacement.totals, "changed receipt must not use stale imported price");
+    snapshot = full;
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=false where ref_key='first'");
+    const noEarlierReceipt = await read();
+    assert.deepEqual(noEarlierReceipt.totals, { compensation: -1077.58, knownCompensation: -1077.58, incompleteRows: 0 });
+    assert.ok(noEarlierReceipt.activities[0].branches[0].rows.some(r =>
+      r.quantity === 2 && r.price === 1000 && r.discountPct === 10 && r.retailFallback));
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=true where ref_key='first'");
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov_tovary set kolichestvo=0,summa=2555 where _parent_ref_key='second'");
+    snapshot = [first, { ...second, Товары: [{ ...line("5110.31", "2555.155"), Количество: "0.5" }] }, variant, pack, otherStore];
+    assert.deepEqual((await read()).totals, report.totals, "a fractional receipt can be the latest exact purchase price");
+    snapshot = [first, variant, pack, otherStore];
+    assert.deepEqual((await read()).totals, replacement.totals, "a newer truncated receipt cannot be skipped for an older price");
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov_tovary set kolichestvo=3,summa=15330 where _parent_ref_key='second'");
+    snapshot = full;
+
+    const folder = await mkdtemp(join(tmpdir(), "naliv-receipt-binding-"));
+    const path = join(folder, "receipts.jsonl");
+    const savedPath = process.env.COMPENSATION_RECEIPT_PRICE_PATH;
+    process.env.COMPENSATION_RECEIPT_PRICE_PATH = path;
+    let binding = "fixture:3659";
+    const readFileReport = () => getMarketingCompensationReport(params, async () => ({
+      ...compensationReadiness(period, period), binding,
+      coverageSources: [...compensationReadiness(period).coverageSources, { source, intervals: receipts }]
+    }));
+    try {
+      const exported = full.map(doc => JSON.stringify(doc)).join("\n");
+      await writeFile(path, exported);
+      await writeFile(`${path}.manifest.json`, JSON.stringify({
+        binding, sha256: createHash("sha256").update(exported).digest("hex")
+      }));
+      assert.equal((await readFileReport()).totals.compensation, 1912.08);
+      binding = "fixture:3660";
+      const stale = await readFileReport();
+      assert.equal(stale.totals.compensation, 120);
+      assert.ok(stale.activities[0].branches[0].rows.every(r => r.retailFallback));
+      binding = "fixture:3659";
+      await writeFile(path, exported.replace("5110.31", "5110.32"));
+      assert.equal((await readFileReport()).totals.compensation, 120, "mismatched archive bytes cannot supply a price");
+    } finally {
+      if (savedPath === undefined) delete process.env.COMPENSATION_RECEIPT_PRICE_PATH;
+      else process.env.COMPENSATION_RECEIPT_PRICE_PATH = savedPath;
+      await rm(folder, { recursive: true, force: true });
     }
-    evidence = { version: 2, scopes: [first] };
-    const partialWorkbook = await openWorkbook(await read());
-    const partialTotals: ExcelJS.CellValue[][] = [];
-    partialWorkbook.getWorksheet("Компенсации")!.eachRow(row => {
-      if (row.getCell(1).text === "ОБЩИЙ ИТОГ") partialTotals.push([row.getCell(5).value, row.getCell(6).value]);
-    });
-    assert.deepEqual(partialTotals, [[null, 300]]);
-    const issueRows: string[] = [];
-    partialWorkbook.getWorksheet("Диагностика")!.eachRow(row => {
-      if (row.getCell(6).text === "purchase_price_unverified") issueRows.push(row.getCell(7).text);
-    });
-    assert.equal(issueRows.length, 1);
-    assert.match(issueRows[0], /Закупочная цена не подтверждена/);
-    evidence = undefined;
-    const noEvidence = await summarize();
-    assert.deepEqual(noEvidence.rows.map(r => [r.price, r.quantity]), [[null, 1]]);
-    assert.equal(noEvidence.hasSales && noEvidence.hasReturns, true);
-    assert.equal(noEvidence.totals.knownCompensation, 0);
-    const projected = await read({ ...selected, includeIncomplete: false });
-    assert.equal(projected.excludedIncompleteRows, 1);
-    assert.ok(projected.excludedIncompleteDiagnostics?.some(d => hasIssue(d, "purchase_price_unverified")));
-    evidence = valid;
-
-    priceCoverage = [{ from: "2026-08-01", to: "2026-09-10" }, { from: "2026-09-11", to: "2026-10-01" }];
-    const gap = await summarize();
-    assert.deepEqual(gap.totals, { compensation: null, knownCompensation: -125, incompleteRows: 1 });
-    assert.ok(gap.rows.some(r => r.quantity === 2 && r.price === null && hasIssue(r, "purchase_price_unverified")));
-    priceCoverage = [{ from: "2026-08-01", to: "2026-10-01" }];
-
-    await tx.$executeRawUnsafe("update document_ustanovka_tsen_nomenklatury_tovary set _parent_ref_key='future' where _parent_ref_key='second'");
-    evidence = { version: 2, scopes: [{ ...first, verifiedThroughExclusive: "2026-10-01T00:00:00" }] };
-    // An absent change must not invalidate another store's key or reset to retail price.
-    await tx.$executeRawUnsafe("delete from document_ustanovka_tsen_nomenklatury_tovary where vid_tseny_key='purchase-2'");
-    await tx.$executeRawUnsafe("delete from document_otchet_o_roznichnyh_prodazhah_tovary where _parent_ref_key='other'");
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set magazin_key='s2' where ref_key='return'");
-    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set dlya_vseh_magazinov=true where ref_key='b'");
-    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya_skidki_natsenki set magazin_key=null where _parent_ref_key='b'");
-    const otherStore = (await read()).activities[0].branches.find(b => b.key === "s2")!;
-    assert.ok(otherStore.rows.some(r => r.quantity === -1 && r.price === null && hasIssue(r, "missing_purchase_price")));
-    assert.equal(otherStore.hasReturns, true);
-    assert.equal((await readRetail()).activities[0].branches.find(b => b.key === "s2")!.rows.find(r => r.quantity === -1)?.compensation, -80);
-    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya_skidki_natsenki set magazin_key='s1' where _parent_ref_key='b'");
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set magazin_key='s1' where ref_key='return'");
-    await tx.$executeRawUnsafe("update document_ustanovka_tsen_nomenklatury_tovary set _parent_ref_key='second' where _parent_ref_key='future' and tsena=500");
-    evidence = valid;
-
-    await tx.$executeRawUnsafe("insert into document_ustanovka_tsen_nomenklatury_tovary values ('second',null,'purchase-1','i',null,null,510)");
-    const conflict = await summarize();
-    assert.equal(conflict.totals.knownCompensation, 300);
-    assert.ok(conflict.rows.some(r => r.quantity === -1 && r.price === null && hasIssue(r, "ambiguous_purchase_price")));
-    await tx.$executeRawUnsafe("delete from document_ustanovka_tsen_nomenklatury_tovary where tsena=510");
-    for (const price of [null, "0", "-1", "NaN", "Infinity"]) {
-      await tx.$executeRawUnsafe("update document_ustanovka_tsen_nomenklatury_tovary set tsena=$1::numeric where _parent_ref_key='second'", price);
-      const malformed = await summarize();
-      assert.equal(malformed.totals.knownCompensation, 300);
-      assert.ok(malformed.rows.some(r => r.quantity === -1 && r.price === null && hasIssue(r, "missing_purchase_price")));
-    }
-    await tx.$executeRawUnsafe("update document_ustanovka_tsen_nomenklatury_tovary set tsena=500 where _parent_ref_key='second'");
-    await tx.$executeRawUnsafe("update catalog_vidy_tsen set is_folder=true where ref_key='purchase-1'");
-    assert.ok((await summarize()).rows.every(r => r.price === null && hasIssue(r, "missing_purchase_price_type")));
-    await tx.$executeRawUnsafe("update catalog_vidy_tsen set is_folder=false where ref_key='purchase-1'");
-    await tx.$executeRawUnsafe("update catalog_vidy_tsen set deletion_mark=true where ref_key='purchase-1'");
-    assert.ok((await summarize()).rows.every(r => r.price === null && hasIssue(r, "missing_purchase_price_type")));
-    await tx.$executeRawUnsafe("update catalog_vidy_tsen set deletion_mark=false where ref_key='purchase-1'");
-    await tx.$executeRawUnsafe("update catalog_magaziny set vid_tsen_zakupa_key=null where ref_key='s1'");
-    assert.ok((await summarize()).rows.every(r => r.price === null && hasIssue(r, "missing_purchase_price_type")));
-    await tx.$executeRawUnsafe("update catalog_magaziny set vid_tsen_zakupa_key='purchase-1' where ref_key='s1'");
 
     await tx.$executeRawUnsafe("alter table document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary drop column tsena");
-    assert.equal((await summarize()).totals.compensation, 175);
-    assert.equal((await readRetail()).totals.knownCompensation, 200);
+    assert.equal((await read()).totals.compensation, 1912.08);
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='25% и 30%' where ref_key='b'");
+    assert.ok((await read()).activities[0].branches[0].rows.every(r => r.discountPct === null && r.compensation === null));
 
-    for (const [title, expected] of [["0%", 0], ["Акция 100%", 700], ["Акция 12,5% и повтор 12.50%", 87.5]] as const) {
-      await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii=$1 where ref_key='b'", title);
-      assert.equal((await summarize()).totals.compensation, expected);
-    }
-    for (const [title, code] of [[null, "missing_percentage"], ["25% и 30%", "conflicting_percentage"]] as const) {
-      await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii=$1, number='25%' where ref_key='b'", title);
-      const unknown = await read();
-      assert.equal(unknown.totals.compensation, null);
-      assert.ok(unknown.activities[0].branches[0].rows.every(r => r.discountPct === null && hasIssue(r, code)));
-      assert.ok(hasIssue(unknown.activities[0], code));
-    }
-
-    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='10%' where ref_key='b'");
-    await tx.$executeRawUnsafe("update document_ustanovka_tsen_nomenklatury_tovary set tsena=1.251 where _parent_ref_key='second'");
-    evidence = { version: 2, scopes: [first, { ...second, price: "1.251" }] };
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set kolichestvo=0.5");
-    const rounded = (await summarize()).rows.find(r => r.quantity === -0.5)!;
-    assert.deepEqual([rounded.unitCompensation, rounded.compensation], [0.13, -0.07]);
-
-    await tx.$executeRawUnsafe("update document_ustanovka_tsen_nomenklatury_tovary set tsena=600 where _parent_ref_key='second'");
-    evidence = { version: 2, scopes: [first, { ...second, price: "600" }] };
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set kolichestvo=2");
-    const netZero = await summarize();
-    assert.deepEqual(netZero.rows.map(r => [r.price, r.quantity, r.compensation]), [[600, 0, 0]]);
-    assert.equal(netZero.hasSales, true);
-    assert.equal(netZero.hasReturns, true);
-
-    // Both promotions receive the same certified movement and retain their own rate.
-    // The return at the excluded boundary must not contribute to either scope.
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-29 12:00' where ref_key='r'");
-    retailCoverage = [{ from: "2026-09-01", to: "2026-09-30" }];
-    const pooledPurchase = await read({ from: selected.from, to: selected.to, includeIncomplete: true });
-    for (const [key, rate, known] of [["a", 26, 312], ["b", 10, 120]] as const) {
-      const rows = pooledPurchase.activities.find(a => a.key === key)!.branches.find(b => b.key === "s1")!.rows;
-      assert.deepEqual(rows.map(r => [r.price, r.discountPct, r.quantity, r.compensation]), [[600, rate, 2, known]]);
-    }
-    assert.deepEqual(pooledPurchase.totals, { compensation: 432, knownCompensation: 432, incompleteRows: 0 });
-    retailCoverage = fullRetail;
-    await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah set date='2026-09-30 00:30' where ref_key='r'");
-
-    await tx.$executeRawUnsafe("drop table document_ustanovka_tsen_nomenklatury_tovary");
-    const unsynced = await summarize();
-    assert.ok(unsynced.rows.some(r => r.price === null && hasIssue(r, "purchase_price_unverified")));
-    await tx.$executeRawUnsafe("delete from document_otchet_o_roznichnyh_prodazhah_tovary where _parent_ref_key='r' and harakteristika_key is null");
-    await tx.$executeRawUnsafe("delete from document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary");
-    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='Недействительный диапазон 25–30%' where ref_key='b'");
-    const noMovements = await summarize();
-    retailCoverage = [{ from: "2026-09-02", to: "2026-09-30" }];
-    const unverifiedInactivity = await summarize();
-    assert.deepEqual(unverifiedInactivity.rows, []);
-    assert.equal(unverifiedInactivity.totals.compensation, null);
-    assert.ok(hasIssue(unverifiedInactivity, "missing_quantity"));
-    retailCoverage = fullRetail;
-    assert.deepEqual(noMovements.rows, []);
-    assert.equal(noMovements.hasSales || noMovements.hasReturns, false);
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya set naimenovanie_aktsii='0%' where ref_key='b'");
     assert.equal((await read()).totals.compensation, 0);
+    retail = [{ from: "2026-09-01", to: "2026-09-30" }];
+    const clipped = await read();
+    assert.equal(clipped.coverage.toExclusive, "2026-09-30");
+    assert.equal(clipped.activities[0].branches[0].hasReturns, false);
+  });
+});
+
+test("retail fallback uses the rule active on each movement and leaves unusable rows in diagnostics", {
+  skip: !process.env.ANALYTICS_TEST_DATABASE_URL
+}, async () => {
+  await withCompensationSources(async (tx, { getMarketingCompensationReport }) => {
+    await tx.$executeRawUnsafe("update document_marketingovaya_aktsiya_skidki_natsenki set data_okonchaniya='2026-09-18' where _parent_ref_key='b'");
+    await tx.$executeRawUnsafe("insert into catalog_skidki_natsenki values ('replacement','20% сезон',null,null,'seg',false)");
+    await tx.$executeRawUnsafe(`insert into document_marketingovaya_aktsiya_skidki_natsenki
+      values ('b',null,'replacement','s1','2026-09-16','2026-09-30')`);
+    await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah values
+      ('early','2026-09-10','s1',true,false),('unpriced','2026-09-11','s1',true,false),
+      ('overlap','2026-09-17','s1',true,false),('late','2026-09-25','s1',true,false)`);
+    await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
+      ('early',null,'i',null,1,1000,null),('unpriced',null,'i',null,1,null,null),
+      ('overlap',null,'i',null,1,1000,null),('late',null,'i',null,1,1000,null)`);
+    const period = [{ from: "2026-09-01", to: "2026-10-01" }];
+    const report = await getMarketingCompensationReport({
+      from: new Date(period[0].from), to: new Date(period[0].to), activityKey: "b"
+    }, async () => compensationReadiness(period, period), new Map());
+    assert.deepEqual(report.totals, { compensation: null, knownCompensation: 540, incompleteRows: 2 });
+    assert.deepEqual(report.activities[0].branches[0].rows.map(r =>
+      [r.from, r.to, r.retailFallback, r.price, r.discountPct, r.quantity, r.compensation]), [
+      ["2026-09-02", "2026-09-16", true, 1000, 10, 1, 100],
+      ["2026-09-19", "2026-10-01", true, 800, 20, -1, -160],
+      ["2026-09-19", "2026-10-01", true, 1000, 20, 3, 600]
+    ]);
+    assert.deepEqual(report.excludedIncompleteDiagnostics?.flatMap(d => d.row
+      ? d.issues.filter(i => i.code !== "incomplete_calculation").map(i => i.code) : []).sort(),
+      ["conflicting_percentage", "missing_price"]);
   });
 });
 

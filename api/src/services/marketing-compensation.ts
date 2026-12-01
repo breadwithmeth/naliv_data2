@@ -7,11 +7,16 @@ import type { CompensationActivity, CompensationActivityOption, CompensationBran
 import { getReloadReadiness, readReloadReadiness, type ReloadReadinessState } from "./reload-readiness.js";
 import { projectCompensationReport } from "./marketing-compensation-presentation.js";
 import { parseCompensationTitlePercentage } from "./marketing-compensation-percentage.js";
-import { loadPurchasePriceEvidence, purchasePriceCte, PURCHASE_PRICE_SOURCES, type PurchasePriceEvidenceSnapshot } from "./marketing-compensation-purchase-price.js";
+import { loadReceiptPrices, purchasePriceCte, PURCHASE_PRICE_SOURCES, type ReceiptPriceSnapshot } from "./marketing-compensation-purchase-price.js";
 import { getCertifiedRetailCoverage, RETAIL_REPORT_TABLES } from "./retail-report-coverage.js";
 
 const ZERO = "00000000-0000-0000-0000-000000000000";
 const DAY = 86_400_000;
+const hasPercent = /[%％]/u;
+const bonusMechanic = /(?<![\p{L}\p{N}_])(?<!\d[.,])(?:[1-9]\d*\s*)?[+＋]\s*[1-9]\d*(?![\p{L}\p{N}_]|[.,]\d)/u;
+const nonCompensationPrograms = [
+  "Накопительная система Бонусные Баллы", "Оптовые цены Темиртау Мира 104", "Бонусные баллы"
+];
 const names = {
   activities: "document_marketingovaya_aktsiya",
   rules: "document_marketingovaya_aktsiya_skidki_natsenki",
@@ -71,12 +76,6 @@ const titlePercentageMessages = {
   missing_percentage: "В названии акции 1С нет корректного процента компенсации.",
   conflicting_percentage: "В названии акции 1С указаны разные проценты или диапазон."
 } as const;
-const purchasePriceMessages = {
-  missing_purchase_price_type: "Для магазина не найден действующий закупочный вид цен 1С.",
-  missing_purchase_price: "В загруженной истории нет применимой корректной закупочной цены 1С.",
-  ambiguous_purchase_price: "На момент последней применимой установки обнаружены разные закупочные цены 1С.",
-  purchase_price_unverified: "Закупочная цена не подтверждена: недоступны данные установок, проверенный период или сверка с регистром 1С в ₸."
-} as const;
 const money = (d: Prisma.Decimal) => d.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 function totals(rows: Iterable<CompensationRow>, blocking = false): CompensationTotals {
   let incompleteRows = 0;
@@ -92,7 +91,7 @@ function totals(rows: Iterable<CompensationRow>, blocking = false): Compensation
   };
 }
 function* financialRows(activities: Iterable<CompensationActivity>) {
-  for (const a of activities) for (const b of a.branches) yield* b.rows;
+  for (const a of activities) if (!a.salesOnly) for (const b of a.branches) yield* b.rows;
 }
 function addIssue(issues: CompensationIssue[], code: string, message: string) {
   if (!issues.some(i => i.code === code && i.message === message)) issues.push(issue(code, message));
@@ -114,6 +113,7 @@ async function activityOptions(params: Period, available: Set<string>, activityK
       case when data_okonchaniya_deystviya::date > date '0001-01-01' then data_okonchaniya_deystviya::date::text end as "endsOn"
     from ${table(names.activities)}
     where posted is true and deletion_mark is not true
+      and not (coalesce(btrim(naimenovanie_aktsii), '') = any(${nonCompensationPrograms}::text[]))
       ${activityKey ? Prisma.sql`and ref_key = ${activityKey}` : Prisma.empty}
       and (data_nachala_deystviya is null or data_nachala_deystviya < ${iso(params.to)}::timestamp)
       and (data_okonchaniya_deystviya is null or data_okonchaniya_deystviya::date <= date '0001-01-01' or data_okonchaniya_deystviya::date >= ${iso(params.from)}::date)
@@ -127,9 +127,11 @@ export async function getMarketingCompensationActivities(input: Params) {
 const CANDIDATE_BATCH_SIZE = 4096;
 type Window = { from: string; to: string };
 type RateWindow = Window & { discountPct: string | null; conflict: boolean };
-type Schedule = RateWindow & { branchKeys: (string | null)[] };
+type Schedule = RateWindow & { branchKeys: (string | null)[]; fallbackRate?: string | null };
 type Candidate = RateWindow & {
   id: number; branchKey: string | null; itemKey: string; characteristicKey: string | null;
+  salesOnly?: true;
+  fallbackRates?: RateWindow[];
   branch: CompensationBranch;
 };
 type DiagnosticWindow = Window & { activityKey: string; segmentKey: string; branchKeys: (string | null)[] };
@@ -234,7 +236,7 @@ async function queueCandidates(
 ) {
   const branches = new Map<string | null, CompensationBranch>();
   for await (const page of memberPages([...schedules.keys()])) for (const member of page) {
-    const byBranch = new Map<string | null, RateWindow[]>();
+    const byBranch = new Map<string | null, Schedule[]>();
     for (const segment of member.segments) for (const schedule of schedules.get(segment)!) {
       for (const branch of schedule.branchKeys) {
         const windows = byBranch.get(branch);
@@ -252,9 +254,13 @@ async function queueCandidates(
         branches.set(branchKey, branch);
         activity.branches.push(branch);
       }
+      // Keep purchase groups intact even when the retail rule changes mid-period.
+      const fallbackRates = windows[0].fallbackRate === undefined ? undefined : [...rateWindows(windows.map(w => ({
+        from: w.from, to: w.to, discountPct: w.fallbackRate ?? null, conflict: false
+      })))];
       for (const { from, to, discountPct, conflict } of rateWindows(windows)) {
         batch.push({ id: batch.length, branchKey, itemKey: member.item, characteristicKey: member.characteristic || null,
-          from, to, discountPct, conflict, branch });
+          from, to, discountPct, conflict, branch, salesOnly: activity.salesOnly, fallbackRates });
         if (batch.length === CANDIDATE_BATCH_SIZE) await flush();
       }
     }
@@ -316,11 +322,13 @@ type CalculatedSource = {
   id: number; quantity: string | null; missing_quantity: boolean;
   price: string | null; has_sales: boolean; has_returns: boolean;
   unverified_return: boolean; missing_price: boolean;
-  purchase_price_issue: keyof typeof purchasePriceMessages | null;
+  sold?: string | null; returned?: string | null; net_amount?: string | null;
+  retail_fallback?: boolean | null; fallback_rate?: string | null; fallback_conflict?: boolean | null;
+  fallback_from?: string | null; fallback_to?: string | null;
 };
 type BatchContext = {
   purchaseTitle: boolean; available: Set<string>; readiness: Readiness;
-  daysByBranch: Map<string, string[]>; purchaseEvidence?: PurchasePriceEvidenceSnapshot;
+  daysByBranch: Map<string, string[]>; receiptPrices?: ReceiptPriceSnapshot;
 };
 
 function refuseUncertifiedWorkbook(): never {
@@ -331,7 +339,7 @@ function refuseUncertifiedWorkbook(): never {
 export async function getMarketingCompensationReport(
   input: Params & { acceptedPeriod?: Window },
   reloadReader: () => Promise<Readiness> = getReloadReadiness,
-  purchaseEvidence?: PurchasePriceEvidenceSnapshot
+  receiptPrices?: ReceiptPriceSnapshot
 ): Promise<MarketingCompensationReport> {
   const params = compensationQuerySchema.parse(input);
   const purchaseTitle = params.calculationMode === "purchase-title";
@@ -399,9 +407,11 @@ export async function getMarketingCompensationReport(
   const flush = async () => {
     batchContext ??= {
       readiness, purchaseTitle, available,
-      daysByBranch: await reportDays(report),
-      purchaseEvidence: purchaseTitle ? purchaseEvidence ?? await loadPurchasePriceEvidence() : undefined
+      daysByBranch: await reportDays(report)
     };
+    if (purchaseTitle && !batchContext.receiptPrices && batch.some(c => !c.salesOnly)) {
+      batchContext.receiptPrices = receiptPrices ?? await loadReceiptPrices(readiness.binding);
+    }
     await appendBatch(batch, batchContext);
     batch.length = 0;
   };
@@ -416,7 +426,26 @@ export async function getMarketingCompensationReport(
     report.activities.push(activity);
     if (start === null || end === null) activity.issues.push(issue("missing_activity_dates", "Не определён период действия активности."));
     if (from >= to) continue;
-    const titlePercentage = purchaseTitle ? parseCompensationTitlePercentage(raw.naimenovanie_aktsii) : null;
+    const rawTitle = text(raw.naimenovanie_aktsii);
+    if (!hasPercent.test(rawTitle ?? "")) {
+      let hasPercentRule = false;
+      let hasBonusRule = false;
+      let hasOtherRule = false;
+      for (const rule of activityRules) {
+        if (Math.max(from, boundary(rule.data_nachala) ?? from) >= Math.min(to, boundary(rule.data_okonchaniya, true) ?? to)) continue;
+        const discount = discountByKey.get(ref(rule.skidka_natsenka_key));
+        if (discount?.deletion_mark === true) continue;
+        const description = text(discount?.description) ?? "";
+        if (hasPercent.test(description)) {
+          hasPercentRule = true;
+          break;
+        }
+        if (bonusMechanic.test(description)) hasBonusRule = true;
+        else hasOtherRule = true;
+      }
+      if (!hasPercentRule && (bonusMechanic.test(rawTitle ?? "") || (hasBonusRule && !hasOtherRule))) activity.salesOnly = true;
+    }
+    const titlePercentage = purchaseTitle && !activity.salesOnly ? parseCompensationTitlePercentage(rawTitle) : null;
     if (titlePercentage?.issue) activity.issues.push(issue(titlePercentage.issue, titlePercentageMessages[titlePercentage.issue]));
     const listedStores = [...new Set(activityStores.map(r => ref(r.magazin_key)).filter((k): k is string => k !== null))];
     if (!activityRules.length) activity.issues.push(issue("missing_rule", "У активности нет правил скидки."));
@@ -427,8 +456,9 @@ export async function getMarketingCompensationReport(
       if (windowFrom >= windowTo) continue;
       const discount = discountByKey.get(ref(rule.skidka_natsenka_key));
       if (!discount || discount.deletion_mark === true) { activity.issues.push(issue("missing_rule", "Не найдено действующее правило скидки.")); continue; }
-      const rate = titlePercentage ? titlePercentage.rate : parseCompensationPercentage(discount.description);
-      if (!purchaseTitle && rate === null) activity.issues.push(issue("missing_percentage", "В начале названия правила 1С нет корректного процента компенсации."));
+      const ruleRate = activity.salesOnly ? null : parseCompensationPercentage(discount.description);
+      const rate = titlePercentage ? titlePercentage.rate : ruleRate;
+      if (!activity.salesOnly && !purchaseTitle && rate === null) activity.issues.push(issue("missing_percentage", "В начале названия правила 1С нет корректного процента компенсации."));
       const segmentKey = ref(discount.segment_nomenklatury_predostavleniya_key);
       const segment = segmentByKey.get(segmentKey);
       if (!segment || segment.deletion_mark === true) { activity.issues.push(issue("missing_segment", "Не найден сегмент номенклатуры правила скидки.")); continue; }
@@ -441,7 +471,8 @@ export async function getMarketingCompensationReport(
       const discountPct = rate?.toString() ?? null;
       if (membershipStats.get(segmentKey)) addIssue(activity.issues, "missing_item", "В составе сегмента отсутствует ссылка на номенклатуру.");
       const schedule = { branchKeys: branchKeys.length ? branchKeys : [null], from: fromDay, to: toDay, discountPct,
-        conflict: titlePercentage?.issue === "conflicting_percentage" };
+        conflict: titlePercentage?.issue === "conflicting_percentage",
+        fallbackRate: purchaseTitle && !activity.salesOnly ? ruleRate?.toString() ?? null : undefined };
       const existing = schedules.get(segmentKey);
       if (existing) existing.push(schedule);
       else schedules.set(segmentKey, [schedule]);
@@ -455,24 +486,33 @@ export async function getMarketingCompensationReport(
   for (const activity of report.activities) if (unassigned.has(activity.key)) {
     activity.issues.push(issue("missing_branch", "Есть движения товаров активности с неопределённым филиалом за её расчётный интервал."));
   }
-  if (unassigned.size) report.issues.push(issue("missing_branch", "Есть движения товаров отчёта с неопределённым филиалом; полный общий итог недоступен."));
+  if (report.activities.some(a => !a.salesOnly && unassigned.has(a.key))) {
+    report.issues.push(issue("missing_branch", "Есть движения товаров отчёта с неопределённым филиалом; полный общий итог недоступен."));
+  }
   for (const a of report.activities) {
     a.branches.sort((x, y) => x.name.localeCompare(y.name, "ru") || (x.key ?? "").localeCompare(y.key ?? ""));
     for (const b of a.branches) {
       b.rows.sort((x, y) => x.name.localeCompare(y.name, "ru") || x.itemKey.localeCompare(y.itemKey)
         || (x.characteristicKey ?? "").localeCompare(y.characteristicKey ?? "") || x.from.localeCompare(y.from) || x.to.localeCompare(y.to)
-        || (x.price === null ? y.price === null ? 0 : 1 : y.price === null ? -1 : x.price - y.price));
-      b.totals = totals(b.rows, b.issues.length > 0);
+        || (x.price === null ? y.price === null ? 0 : 1 : y.price === null ? -1 : x.price - y.price)
+        || Number(!!x.retailFallback) - Number(!!y.retailFallback));
+      b.totals = totals(a.salesOnly ? [] : b.rows, b.issues.length > 0);
+    }
+    if (purchaseTitle && a.issues.some(i => i.code === "missing_percentage" || i.code === "conflicting_percentage")
+        && a.branches.some(b => b.rows.length > 0) && a.branches.every(b => b.rows.every(r => r.retailFallback))) {
+      a.issues = a.issues.filter(i => i.code !== "missing_percentage" && i.code !== "conflicting_percentage");
     }
     const blockingIssue = a.issues.some(i => i.code !== "missing_percentage" && (!purchaseTitle || i.code !== "conflicting_percentage"));
     a.totals = totals(financialRows([a]), blockingIssue || a.branches.some(b => b.totals.compensation === null));
   }
-  report.totals = totals(financialRows(report.activities), report.issues.length > 0 || report.activities.some(a => a.totals.compensation === null));
+  report.totals = totals(financialRows(report.activities), report.issues.length > 0 || report.activities.some(a => !a.salesOnly && a.totals.compensation === null));
   return finish();
 }
 
-function valueBatch(candidates: Candidate[], { purchaseTitle, available, readiness, purchaseEvidence }: BatchContext) {
+function valueBatch(candidates: Candidate[], { purchaseTitle, available, readiness, receiptPrices }: BatchContext) {
   const itemKeys = new Set<string>(), branchKeys = new Set<string>();
+  const showSales = candidates.some(c => c.salesOnly);
+  const showCompensation = candidates.some(c => !c.salesOnly);
   let from = candidates[0].from, to = candidates[0].to;
   for (const c of candidates) {
     itemKeys.add(c.itemKey);
@@ -496,66 +536,103 @@ function valueBatch(candidates: Candidate[], { purchaseTitle, available, readine
       ),
       movements as (
         select r.magazin_key, r.date, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${ZERO}), '') as characteristic,
-          l.kolichestvo as quantity, ${purchaseTitle ? Prisma.sql`null::numeric` : Prisma.sql`l.tsena`} as price, 'sale'::text as kind
+          l.kolichestvo as quantity, ${showCompensation ? Prisma.sql`l.tsena` : Prisma.sql`null::numeric`} as price,
+          ${showSales ? Prisma.sql`l.summa as amount,` : Prisma.empty} 'sale'::text as kind
         from ${table(names.sales)} l join reports r on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
         where l.nomenklatura_key = any(${itemKeyList}::text[])
         union all
         select r.magazin_key, r.date, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${ZERO}), ''),
-          -abs(l.kolichestvo), ${purchaseTitle ? Prisma.sql`null::numeric` : Prisma.sql`(to_jsonb(l)->>'tsena')::numeric`}, 'return'::text
+          -abs(l.kolichestvo), ${showCompensation ? Prisma.sql`(to_jsonb(l)->>'tsena')::numeric` : Prisma.sql`null::numeric`},
+          ${showSales ? Prisma.sql`-abs(l.summa),` : Prisma.empty} 'return'::text
         from ${table(names.returns)} l join reports r on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
         where l.nomenklatura_key = any(${itemKeyList}::text[])
       )`;
-  const pricedCte = purchaseTitle
-      ? purchasePriceCte({ table, stores: names.stores, available, zero: ZERO, itemKeys, from, to,
-        coverageSources: readiness.coverageSources, evidence: purchaseEvidence! })
+  const badRetailPrice = Prisma.sql`m.price is null or m.price < 0 or m.price::text in ('NaN','Infinity','-Infinity')`;
+  const retailPrice = Prisma.sql`case when not (m.unverified_return or ${badRetailPrice}) then m.price end`;
+  const fallbackNeeded = Prisma.sql`p.known_price is null`;
+  const pricedCte = !showCompensation ? Prisma.empty : purchaseTitle
+      ? purchasePriceCte({ table, available, zero: ZERO, itemKeys, branchKeys, from, to,
+        coverageSources: readiness.coverageSources, receiptPrices: receiptPrices ?? new Map() })
       : Prisma.sql`
         priced as (
-          select *, case when not unverified_return and price >= 0 and price::text not in ('NaN','Infinity','-Infinity')
-            then price else null end as known_price,
-            (price is null or price < 0 or price::text in ('NaN','Infinity','-Infinity')) as missing_price,
-            null::text as purchase_price_issue
-          from matched
+          select m.*, ${retailPrice} as known_price, ${badRetailPrice} as missing_price from matched m
         )`;
-  const verifyReturn = Prisma.sql`,
-        m.kind = 'return' and not exists (
-          select 1 from jsonb_to_recordset(${JSON.stringify(readiness.returnPriceIntervals)}::jsonb) as i("from" text, "to" text)
-          where m.date >= i."from"::timestamp and m.date < i."to"::timestamp
-        ) as unverified_return`;
+  const unverifiedReturn = Prisma.sql`m.kind = 'return' and not exists (
+    select 1 from jsonb_to_recordset(${JSON.stringify(readiness.returnPriceIntervals)}::jsonb) as i("from" text, "to" text)
+    where m.date >= i."from"::timestamp and m.date < i."to"::timestamp)`;
   // Preserve flags and unknown quantities before netting. Price each physical
   // timestamp group before attributing it to any number of matching activities.
   const matched = purchaseTitle ? Prisma.sql`
         select m.magazin_key, m.date, m.nomenklatura_key, m.characteristic, sum(quantity) as quantity,
           bool_or(quantity is null) as missing_quantity, ${hasSales} as has_sales, ${hasReturns} as has_returns
-        from movements m where ${nonzero} and exists (select 1 from candidates c where ${inScope})
+        from movements m where ${nonzero} and exists (select 1 from candidates c where c."salesOnly" is not true and ${inScope})
         group by m.magazin_key, m.date, m.nomenklatura_key, m.characteristic
       ` : Prisma.sql`
-        select c.id, m.* ${verifyReturn}
-        from candidates c join movements m on ${inScope} where ${nonzero}
+        select c.id, m.*, ${unverifiedReturn} as unverified_return
+        from candidates c join movements m on ${inScope} where c."salesOnly" is not true and ${nonzero}
       `;
-  const attributed = purchaseTitle ? Prisma.sql`priced m join candidates c on ${inScope}` : Prisma.sql`priced`;
-  return prisma.$queryRaw<CalculatedSource[]>`
-      with candidates as materialized (
-        select * from jsonb_to_recordset(${JSON.stringify(candidates, ["id", "branchKey", "itemKey", "characteristicKey", "from", "to"])}::jsonb)
-          as c(id int, "branchKey" text, "itemKey" text, "characteristicKey" text, "from" timestamp, "to" timestamp)
-      ), branch_windows as (
-        select distinct "branchKey", "from", "to" from candidates where "branchKey" is not null
-      ), ${salesCte}, matched as materialized (${matched}), ${pricedCte}
+  const attributed = purchaseTitle ? Prisma.sql`priced p join candidates c on
+    p.magazin_key = c."branchKey" and p.nomenklatura_key = c."itemKey" and p.characteristic = coalesce(c."characteristicKey", '')
+    and p.date >= c."from" and p.date < c."to"
+    where c."salesOnly" is not true and p.known_price is not null` : Prisma.sql`priced`;
+  const salesFields = showSales ? Prisma.sql`, null::text as sold, null::text as returned, null::text as net_amount` : Prisma.empty;
+  const noFallback = purchaseTitle ? Prisma.sql`, null::boolean as retail_fallback, null::text as fallback_rate,
+    null::boolean as fallback_conflict, null::text as fallback_from, null::text as fallback_to` : Prisma.empty;
+  const compensationRows = Prisma.sql`
       select id, known_price::text as price, sum(quantity)::text as quantity,
         ${purchaseTitle ? Prisma.sql`bool_or(missing_quantity)` : Prisma.sql`bool_or(quantity is null)`} as missing_quantity,
         ${purchaseTitle ? Prisma.sql`bool_or(has_sales)` : hasSales} as has_sales,
         ${purchaseTitle ? Prisma.sql`bool_or(has_returns)` : hasReturns} as has_returns,
-        bool_or(unverified_return) as unverified_return, bool_or(missing_price) as missing_price,
-        purchase_price_issue
-      from ${attributed} group by id, known_price, purchase_price_issue
+        bool_or(unverified_return) as unverified_return, bool_or(missing_price) as missing_price
+        ${salesFields} ${noFallback}
+      from ${attributed} group by id, known_price`;
+  const fallbackRows = Prisma.sql`
+      select id, (${retailPrice})::text as price, sum(quantity)::text as quantity,
+        bool_or(quantity is null) as missing_quantity, ${hasSales} as has_sales, ${hasReturns} as has_returns,
+        bool_or(unverified_return) as unverified_return, bool_or(${badRetailPrice}) as missing_price
+        ${salesFields}, true as retail_fallback, fallback_rate, fallback_conflict, fallback_from::date::text, fallback_to::date::text
+      from (
+        select c.id, m.*, ${unverifiedReturn} as unverified_return, rule."discountPct" as fallback_rate,
+          coalesce(rule.conflict, false) as fallback_conflict, greatest(c."from", rule."from") as fallback_from,
+          least(c."to", rule."to") as fallback_to
+        from priced p
+        join movements m using (magazin_key, nomenklatura_key, characteristic, date)
+        join candidates c on ${inScope} and c."salesOnly" is not true
+        left join lateral jsonb_to_recordset(c."fallbackRates") as rule("from" timestamp, "to" timestamp, "discountPct" text, conflict boolean)
+          on m.date >= rule."from" and m.date < rule."to"
+        where ${fallbackNeeded} and ${nonzero}
+      ) m
+      group by id, ${retailPrice}, fallback_rate, fallback_conflict, fallback_from, fallback_to`;
+  const salesRows = Prisma.sql`
+      select c.id, null::text as price, sum(m.quantity)::text as quantity,
+        bool_or(m.quantity is null or m.quantity::text in ('NaN','Infinity','-Infinity')) as missing_quantity,
+        ${hasSales} as has_sales, ${hasReturns} as has_returns,
+        false as unverified_return, false as missing_price,
+        coalesce(sum(m.quantity) filter (where m.quantity > 0), 0)::text as sold,
+        (-coalesce(sum(m.quantity) filter (where m.quantity < 0), 0))::text as returned,
+        case when bool_and(m.amount is not null and m.amount::text not in ('NaN','Infinity','-Infinity'))
+          then sum(m.amount)::text end as net_amount
+        ${noFallback}
+      from candidates c join movements m on ${inScope}
+      where c."salesOnly" is true and ${nonzero} group by c.id`;
+  return prisma.$queryRaw<CalculatedSource[]>`
+      with candidates as materialized (
+        select * from jsonb_to_recordset(${JSON.stringify(candidates, ["id", "branchKey", "itemKey", "characteristicKey", "from", "to", "salesOnly", "fallbackRates", "discountPct", "conflict"])}::jsonb)
+          as c(id int, "branchKey" text, "itemKey" text, "characteristicKey" text, "from" timestamp, "to" timestamp,
+            "salesOnly" boolean, "fallbackRates" jsonb)
+      ), branch_windows as (
+        select distinct "branchKey", "from", "to" from candidates where "branchKey" is not null
+      ), ${salesCte}
+      ${showCompensation ? Prisma.sql`, matched as materialized (${matched}), ${pricedCte} ${compensationRows}` : Prisma.empty}
+      ${showCompensation && purchaseTitle ? Prisma.sql`union all ${fallbackRows}` : Prisma.empty}
+      ${showSales ? Prisma.sql`${showCompensation ? Prisma.sql`union all` : Prisma.empty} ${salesRows}` : Prisma.empty}
   `;
 }
 
 async function appendBatch(candidates: Candidate[], context: BatchContext) {
   const { daysByBranch, purchaseTitle, available } = context;
   const calculated = await valueBatch(candidates, context);
-  // Group arrival order can change with the query plan. Break ties for rows
-  // with the same candidate and price without building an index for empty windows.
-  calculated.sort((a, b) => a.id - b.id || (a.purchase_price_issue ?? "").localeCompare(b.purchase_price_issue ?? ""));
+  calculated.sort((a, b) => a.id - b.id);
   const movedItems = new Set<string | null>();
   for (const source of calculated) movedItems.add(candidates[source.id].itemKey);
   const itemByKey = available.has(names.items) ? indexRows(await loadByKeys(names.items, Prisma.sql`ref_key, description, naimenovanie_polnoe,
@@ -573,25 +650,38 @@ async function appendBatch(candidates: Candidate[], context: BatchContext) {
       const item = itemByKey?.get(c.itemKey);
       const issues: CompensationIssue[] = [];
       const barcode = text(item?.shtrihkod) ?? text(item?.barcode);
-      const rate = decimal(c.discountPct);
-      if (purchaseTitle) {
+      const quantity = source.missing_quantity ? null : decimal(source.quantity);
+      if (quantity === null) issues.push(issue("missing_quantity", "Количество движения не определено."));
+      if (c.salesOnly) {
+        const netAmount = decimal(source.net_amount);
+        if (netAmount === null) issues.push(issue("missing_sales_amount", "Для части движений нет суммы продажи или возврата; сумма нетто не определена."));
+        branch.rows.push({
+          itemKey: c.itemKey, characteristicKey: c.characteristicKey,
+          name: text(item?.naimenovanie_polnoe) ?? text(item?.description) ?? c.itemKey, barcode,
+          price: null, discountPct: null, unitCompensation: null, compensation: null, quantity: quantity?.toNumber() ?? null,
+          sales: { sold: quantity === null ? null : decimal(source.sold)?.toNumber() ?? null,
+            returned: quantity === null ? null : decimal(source.returned)?.toNumber() ?? null, netAmount: netAmount === null ? null : money(netAmount) },
+          from: c.from, to: c.to, issues
+        });
+        continue;
+      }
+      const rate = decimal(source.retail_fallback ? source.fallback_rate : c.discountPct);
+      if (purchaseTitle && !source.retail_fallback) {
         const code = c.conflict ? "conflicting_percentage" : rate === null ? "missing_percentage" : null;
         if (code) issues.push(issue(code, titlePercentageMessages[code]));
-      } else if (c.conflict) issues.push(issue("conflicting_percentage", "Для товара действуют пересекающиеся правила с разными процентами компенсации."));
+      } else if (source.retail_fallback ? source.fallback_conflict : c.conflict) issues.push(issue("conflicting_percentage", "Для товара действуют пересекающиеся правила с разными процентами компенсации."));
       else if (rate === null) issues.push(issue("missing_percentage", "Нет корректного процентного префикса названия правила."));
       const price = decimal(source.price);
       if (source.missing_price) issues.push(issue("missing_price", "Нет корректной цены до скидки в строке продажи/возврата 1С."));
       if (source.unverified_return) issues.push(issue("return_price_unverified", "Цена возврата за этот день ещё не подтверждена сверкой источника и назначения."));
-      if (source.purchase_price_issue) issues.push(issue(source.purchase_price_issue, purchasePriceMessages[source.purchase_price_issue]));
-      const quantity = source.missing_quantity ? null : decimal(source.quantity);
-      if (quantity === null) issues.push(issue("missing_quantity", "Количество движения не определено."));
       const unit = price !== null && rate !== null ? price.mul(rate).div(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) : null;
       const compensation = unit !== null && quantity !== null ? money(quantity.mul(unit)) : null;
       branch.rows.push({ itemKey: c.itemKey, characteristicKey: c.characteristicKey,
         name: text(item?.naimenovanie_polnoe) ?? text(item?.description) ?? c.itemKey, barcode,
         price: price?.toNumber() ?? null, discountPct: rate?.toNumber() ?? null,
         unitCompensation: unit?.toNumber() ?? null, quantity: quantity?.toNumber() ?? null, compensation,
-        from: c.from, to: c.to, issues });
+        retailFallback: source.retail_fallback ? true : undefined,
+        from: source.fallback_from ?? c.from, to: source.fallback_to ?? c.to, issues });
     }
   }
 }

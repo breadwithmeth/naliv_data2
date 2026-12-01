@@ -13,10 +13,10 @@ export type CompensationBasis = {
 
 export const compensationBases: Record<CompensationCalculationMode, CompensationBasis> = {
   "purchase-title": {
-    title: "Закупочная цена и процент из названия акции",
-    priceLabel: "Закупочная цена",
+    title: "Цена поступления и процент из названия акции",
+    priceLabel: "Цена поступления",
     percentageLabel: "Процент из названия акции",
-    priceSource: "Закупочная цена на момент движения по виду закупа магазина из установок цен 1С («Маркетинг → Виды цен»).",
+    priceSource: "Поле «Цена» последнего проведённого поступления в этот магазин до движения. Тот же товар, та же характеристика, без пересчёта упаковки.",
     percentageSource: "Однозначный процент из названия акции."
   },
   "retail-rule": {
@@ -27,6 +27,10 @@ export const compensationBases: Record<CompensationCalculationMode, Compensation
     percentageSource: "Префикс названия правила скидки 1С."
   }
 };
+
+export const salesOnlyLabel = "Продажи без процента";
+export const retailFallbackLabel = "Розничная замена";
+export const retailFallbackNotice = "Если нет подтверждённой цены поступления, используются розничная цена до скидки и процент из правила 1С.";
 
 // Absence of movement flags alone is not proof: unknown quantities can leave rows.
 export function isInactiveCompensationBranch(branch: CompensationBranch): boolean {
@@ -68,6 +72,10 @@ export function projectCompensationReport(
   const diagnostics: CompensationExcludedDiagnostic[] = [...(report.excludedIncompleteDiagnostics ?? [])];
   const activities: CompensationActivity[] = [];
   for (const activity of report.activities) {
+    if (activity.salesOnly) {
+      activities.push(activity);
+      continue;
+    }
     const rowsBefore = excludedIncompleteRows;
     const blocksBefore = excludedIncompleteBlocks;
     const context = {

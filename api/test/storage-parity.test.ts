@@ -306,7 +306,7 @@ test("readiness discovers populated one-day HTTP fixtures within the immutable h
 test("compensation workbook oracle comes from same-parameter JSON including barcodes, returns and unknown prices", async () => {
   const totals = { compensation: null, knownCompensation: -3, incompleteRows: 1 };
   const report = {
-    from: "2026-06-01", to: "2026-06-02", activityKey: "activity", calculationMode: "retail-rule", includeIncomplete: true, totals, issues: [],
+    from: "2026-06-01", to: "2026-06-02", activityKey: null, calculationMode: "retail-rule", includeIncomplete: true, totals, issues: [],
     coverage: { status: "verified", requestedFrom: "2026-06-01", requestedToExclusive: "2026-06-02", from: "2026-06-01", toExclusive: "2026-06-02" },
     activities: [{
       key: "activity", name: "Реальная акция", number: "001", startsOn: "2026-06-01", endsOn: "2026-06-02",
@@ -316,10 +316,21 @@ test("compensation workbook oracle comes from same-parameter JSON including barc
         discountPct: 10, unitCompensation: null, quantity: -2, compensation: null,
         from: "2026-06-01", to: "2026-06-02", issues: []
       }] }]
+    }, {
+      key: "gift", name: "Акция 3+1", number: "002", startsOn: "2026-06-01", endsOn: "2026-06-02",
+      from: "2026-06-01", to: "2026-06-02", salesOnly: true, issues: [],
+      totals: { compensation: 0, knownCompensation: 0, incompleteRows: 0 },
+      branches: [{ key: "store", name: "Филиал", hasSales: true, hasReturns: true, issues: [],
+        totals: { compensation: 0, knownCompensation: 0, incompleteRows: 0 }, rows: [{
+          itemKey: "gift-sku", characteristicKey: null, name: "Подарок", barcode: "00456",
+          price: null, discountPct: null, unitCompensation: null, compensation: null, quantity: 0,
+          from: "2026-06-01", to: "2026-06-02", sales: { sold: 2, returned: 2, netAmount: 0 }, issues: []
+        }]
+      }]
     }]
   };
   const paths: string[] = [];
-  const filters = "from=2026-06-01&to=2026-06-02&activityKey=activity&calculationMode=retail-rule&includeIncomplete=true";
+  const filters = "from=2026-06-01&to=2026-06-02&calculationMode=retail-rule&includeIncomplete=true";
   const oracle = await readinessWorkbookOracle({ path: `/api/marketing/compensations.xlsx?${filters}`, kind: "xlsx" }, async (path) => { paths.push(path); return report; });
   assert.deepEqual(paths, [`/api/marketing/compensations?${filters}`]);
   assert.ok(oracle);
@@ -328,6 +339,12 @@ test("compensation workbook oracle comes from same-parameter JSON including barc
   assert.ok(item);
   assert.deepEqual(compareReadinessFields("/api/marketing/compensations.xlsx", oracle.value, report), []);
   assert.deepEqual(item.cells.filter(cell => typeof cell.value === "number").map(cell => cell.value), [0.1, -2]);
+  const gift = sheets.find(sheet => sheet.name === "Продажи без процента")!.rows
+    .find(row => row.cells.some(entry => entry.column === 1 && entry.value === "00456"))!;
+  const netSales = gift.cells.find(entry => entry.column === 6)!;
+  assert.equal(netSales.value, 0);
+  netSales.value = "Нет данных";
+  assert.deepEqual(compareReadinessFields("/api/marketing/compensations.xlsx", oracle.value, report), ["$.compensation.sales[0]"]);
   const absent = await readinessWorkbookOracle({ path: "/api/marketing/compensations.xlsx?from=2026-06-01&to=2026-06-02", kind: "xlsx" }, async () => null);
   assert.equal(absent, null);
 });
@@ -366,9 +383,12 @@ test("readiness labels absent activity rows, return and price fixtures incomplet
   assert.equal(missing.length, 3);
   const populated = [{
     path: "/api/marketing/compensations?activityKey=real", kind: "json" as const, value: {
-      activities: [{ branches: [{ rows: [{ barcode: "00123", quantity: -2, price: 150 }] }] }]
+      calculationMode: "purchase-title",
+      activities: [{ branches: [{ rows: [{ barcode: "00123", quantity: -2, price: 150, compensation: -30, retailFallback: true as boolean }] }] }]
     }
   }];
+  assert.deepEqual(readinessBusinessFixtures(populated).map(item => item.path), ["price-fixture"]);
+  populated[0].value.activities[0].branches[0].rows[0].retailFallback = false;
   assert.deepEqual(readinessBusinessFixtures(populated), []);
 });
 

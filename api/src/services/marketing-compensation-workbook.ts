@@ -10,7 +10,8 @@ import type {
 } from "./marketing-compensation-types.js";
 import {
   type CompensationBasis, branchHasCalculatedRows, calculatedSubtotal, compensationBases,
-  isInactiveCompensationActivity, isInactiveCompensationBranch, projectCompensationReport
+  isInactiveCompensationActivity, isInactiveCompensationBranch, projectCompensationReport,
+  retailFallbackLabel, retailFallbackNotice, salesOnlyLabel
 } from "./marketing-compensation-presentation.js";
 
 const unavailable = "Нет данных";
@@ -28,7 +29,7 @@ const border: Partial<ExcelJS.Borders> = {
 };
 type BranchBlock = { activity: CompensationActivity; branch: CompensationBranch };
 const blockHasCalculatedRows = ({ branch }: BranchBlock) => branchHasCalculatedRows(branch);
-const subtotalStatus = (subtotal: number | null) => subtotal === null ? "Нет данных для суммы" : "Рассчитанная часть";
+const subtotalStatus = (subtotal: number | null) => subtotal === null ? "Нет рассчитанных строк" : "Рассчитанная часть";
 type StreamingSheet = ExcelJS.Worksheet & { commit(): void };
 type StreamingWorkbook = ExcelJS.stream.xlsx.WorkbookWriter & { zip: EventEmitter & { abort(): void } };
 
@@ -76,7 +77,7 @@ function sheet(workbook: StreamingWorkbook, name: string, widths: number[], form
   return result;
 }
 function styleRow(row: ExcelJS.Row, kind: "body" | "heading" | "total" = "body"): void {
-  for (let column = 1; column <= 7; column++) {
+  for (let column = 1, end = Math.max(7, row.cellCount); column <= end; column++) {
     const cell = row.getCell(column);
     cell.font = { name: "Calibri", size: 11, bold: kind !== "body" };
     cell.alignment = { vertical: "middle", wrapText: true };
@@ -90,7 +91,7 @@ function styleRow(row: ExcelJS.Row, kind: "body" | "heading" | "total" = "body")
 }
 function mergedRow(worksheet: ExcelJS.Worksheet, text: string, title = false, height = title ? 30 : 36): void {
   const row = worksheet.addRow([text]);
-  worksheet.mergeCells(row.number, 1, row.number, 7);
+  worksheet.mergeCells(row.number, 1, row.number, worksheet.columns.length);
   row.getCell(1).font = { name: title ? "Arial" : "Calibri", size: title ? 13 : 11, bold: title };
   row.getCell(1).alignment = { vertical: "middle", wrapText: true };
   row.height = height;
@@ -98,7 +99,7 @@ function mergedRow(worksheet: ExcelJS.Worksheet, text: string, title = false, he
 }
 function topRows(worksheet: ExcelJS.Worksheet, title: string, note: string, labels: string[]): void {
   mergedRow(worksheet, title, true);
-  mergedRow(worksheet, note, false, 72);
+  mergedRow(worksheet, note, false, 84);
   const heading = worksheet.addRow(labels);
   styleRow(heading, "heading");
   heading.commit();
@@ -114,15 +115,16 @@ function reportNote(report: MarketingCompensationReport, basis: CompensationBasi
   const missingRows = Math.max(report.totals.incompleteRows, report.excludedIncompleteRows ?? 0);
   const omissions = `${missingRows ? ` Строк без расчёта: ${missingRows}.` : ""}${report.excludedIncompleteBlocks ? ` Скрыто блоков: ${report.excludedIncompleteBlocks}.` : ""}`;
   const priceCaveat = report.calculationMode === "purchase-title"
-    ? " Привязка вида закупа — по текущей карточке магазина; возврат — на дату и в магазине движения." : "";
-  return `${dates}\nРежим: ${basis.title}.${priceCaveat} Рассчитанная часть не заменяет полный итог.${omissions}`;
+    ? " Возврат — на дату и в магазине движения; цена поступления не привязана к проданной партии." : "";
+  const replacement = report.calculationMode === "purchase-title" ? `\n${retailFallbackNotice}` : "";
+  return `${dates}\nРежим: ${basis.title}.${priceCaveat} Рассчитанная часть не заменяет полный итог.${omissions}${replacement}`;
 }
 function totalRows(worksheet: ExcelJS.Worksheet, label: string, totals: CompensationTotals, hasCalculatedRows: boolean, filtered = false): void {
   const partial = incomplete(totals) || filtered;
   const subtotal = partial ? calculatedSubtotal(totals.knownCompensation, hasCalculatedRows) : null;
   const row = worksheet.addRow([
     partial ? `${label} · ${subtotalStatus(subtotal).toLocaleLowerCase("ru-RU")}` : label,
-    null, null, null, null, null, partial ? subtotal : totals.compensation
+    null, null, null, null, null, partial ? subtotal ?? 0 : totals.compensation
   ]);
   worksheet.mergeCells(row.number, 1, row.number, 5);
   styleRow(row, "total");
@@ -144,18 +146,20 @@ function branchTotals(blocks: BranchBlock[]): CompensationTotals {
     knownCompensation: knownCompensation.toNumber(), incompleteRows
   };
 }
-function itemRow(worksheet: ExcelJS.Worksheet, item: CompensationRow, basis: CompensationBasis): void {
+function itemRow(worksheet: ExcelJS.Worksheet, item: CompensationRow, basis: CompensationBasis, mixed: boolean): void {
+  const actualBasis = item.retailFallback ? compensationBases["retail-rule"] : basis;
   // Assign source strings directly: leading '=' is text, never an Excel formula.
   const row = worksheet.addRow([
     item.barcode, item.name === item.itemKey ? "Товар не определён" : item.name, item.price ?? unavailable,
     item.discountPct === null ? unavailable : item.discountPct / 100,
     item.unitCompensation ?? unavailable, item.quantity ?? unavailable, item.compensation ?? unavailable
   ]);
+  if (mixed) row.getCell(8).value = item.retailFallback ? retailFallbackLabel : basis.priceLabel;
   styleRow(row);
   row.getCell(1).numFmt = "@";
   row.getCell(2).note = `Товар: ${item.itemKey}\nХарактеристика: ${item.characteristicKey ?? unavailable}\nПериод строки: ${period(item.from, item.to)}${item.issues.length ? `\n${item.issues.map(issue => `${issue.code}: ${issue.message}`).join("\n")}` : ""}`;
-  row.getCell(3).note = `${basis.priceSource}\nПериод строки: ${period(item.from, item.to)}`;
-  row.getCell(4).note = basis.percentageSource;
+  row.getCell(3).note = `${actualBasis.priceSource}\nПериод строки: ${period(item.from, item.to)}`;
+  row.getCell(4).note = actualBasis.percentageSource;
   row.commit();
 }
 
@@ -189,6 +193,7 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
   const withoutCoverage = report.coverage.status === "unavailable";
   const noMovements = report.coverage.status === "partial" ? "За расчётный период продаж и возвратов не было" : "За выбранный период продаж и возвратов не было";
   const rowContext = { code: "row_context", message: `${basis.priceSource} ${basis.percentageSource}` };
+  const replacementContext = { code: "row_context", message: `${retailFallbackLabel}: ${retailFallbackNotice}` };
   const hasExclusions = (report.excludedIncompleteRows ?? 0) > 0 || (report.excludedIncompleteBlocks ?? 0) > 0;
   const checkpoint = async () => { await setImmediate(); signal.throwIfAborted(); };
   workbook.creator = "Налив — аналитика";
@@ -196,6 +201,7 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
   const mainBlocks: BranchBlock[] = [];
   const correctionBlocks: BranchBlock[] = [];
   const reviewBlocks: BranchBlock[] = [];
+  const salesBlocks: BranchBlock[] = [];
   const excluded = new Set<CompensationBranch>();
   const unresolvedActivities = new Set<CompensationActivity>();
   for (const activity of report.activities) {
@@ -211,11 +217,14 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
       }
       const block = { activity, branch };
       includedBlocks.push(block);
-      if (branch.hasSales) mainBlocks.push(block);
+      if (activity.salesOnly) salesBlocks.push(block);
+      else if (branch.hasSales) mainBlocks.push(block);
       else if (branch.hasReturns) correctionBlocks.push(block);
       else reviewBlocks.push(block);
     }
   }
+  const mixed = report.calculationMode === "purchase-title" && includedBlocks.some(({ branch }) => branch.rows.some(row => row.retailFallback));
+  const onlySales = !hasExclusions && !report.issues.length && report.activities.length > 0 && report.activities.every(activity => activity.salesOnly);
   const needsReview = ({ activity, branch }: BranchBlock) => unresolvedActivities.has(activity)
     || incomplete(branch.totals) || (!branch.hasSales && !branch.hasReturns);
   const summary = sheet(workbook, mainName, [34, 46, 29, 28, 24, 27, 46], [
@@ -230,7 +239,7 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
       totals.knownCompensation === 0 && blocks.some(blockHasCalculatedRows)) : null;
     const row = summary.addRow([
       label, null, null, unknown ? subtotalStatus(subtotal) : review ? "См. диагностику" : "Рассчитано",
-      unknown ? null : totals.compensation, subtotal,
+      unknown ? null : totals.compensation, unknown ? subtotal ?? 0 : null,
       totals.incompleteRows ? `Строк без расчёта: ${totals.incompleteRows}` : review ? diagnosticsName : null
     ]);
     styleRow(row, "total");
@@ -239,6 +248,17 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
   for (const storeBlocks of storeGroups(includedBlocks)) {
     for (const block of storeBlocks) {
       const { activity, branch } = block;
+      if (activity.salesOnly) {
+        const review = activity.issues.length || branch.issues.length || branch.rows.some(item => item.issues.length);
+        const row = summary.addRow([
+          branch.name, activityLabel(activity), period(activity.from, activity.to), salesOnlyLabel, null, null,
+          review ? `${salesOnlyLabel} · ${diagnosticsName}` : salesOnlyLabel
+        ]);
+        styleRow(row);
+        row.commit();
+        if (++written % 256 === 0) await checkpoint();
+        continue;
+      }
       const unknown = incomplete(branch.totals) || (!includeIncomplete && (branch.excludedIncompleteRows ?? 0) > 0);
       const review = needsReview(block) || unknown;
       const subtotal = unknown ? calculatedSubtotal(branch.totals.knownCompensation,
@@ -253,26 +273,28 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
       ];
       const row = summary.addRow([
         branch.name, activityLabel(activity), period(activity.from, activity.to), status,
-        unknown ? null : branch.totals.compensation, subtotal,
+        unknown ? null : branch.totals.compensation, unknown ? subtotal ?? 0 : null,
         notes.join(" · ")
       ]);
       styleRow(row);
       row.commit();
       if (++written % 256 === 0) await checkpoint();
     }
-    summaryTotal(`Итого по магазину: ${storeBlocks[0].branch.name} · показанные акции`,
-      branchTotals(storeBlocks), storeBlocks, storeBlocks.some(needsReview));
+    const financialBlocks = salesBlocks.length ? storeBlocks.filter(block => !block.activity.salesOnly) : storeBlocks;
+    if (financialBlocks.length) summaryTotal(`Итого по магазину: ${storeBlocks[0].branch.name} · показанные акции`,
+      branchTotals(financialBlocks), financialBlocks, financialBlocks.some(needsReview));
   }
   const reportNeedsReview = incomplete(report.totals) || report.issues.length > 0
     || (includedBlocks.length === 0 && report.totals.compensation !== 0);
   if (withoutCoverage) {
     mergedRow(summary, "Расчёт недоступен: нет подтверждённых закрытых дней.");
-  } else if (includeIncomplete && report.activities.some(activity => !activity.branches.length && unresolvedActivities.has(activity))) {
+  } else if ([...unresolvedActivities].some(activity => !activity.branches.length && (activity.salesOnly || includeIncomplete))) {
     mergedRow(summary, "Примечания к расчёту");
     for (const activity of unresolvedActivities) {
-      if (activity.branches.length) continue;
+      if (activity.branches.length || (!activity.salesOnly && !includeIncomplete)) continue;
       const row = summary.addRow([
-        null, activityLabel(activity), period(activity.from, activity.to), "См. диагностику", null, null, diagnosticsName
+        null, activityLabel(activity), period(activity.from, activity.to),
+        activity.salesOnly ? salesOnlyLabel : "См. диагностику", null, null, diagnosticsName
       ]);
       styleRow(row);
       row.commit();
@@ -282,17 +304,19 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
   } else if (includedBlocks.length === 0 && !reportNeedsReview) {
     mergedRow(summary, noMovements);
   }
-  if (!withoutCoverage) summaryTotal("ОБЩИЙ ИТОГ", report.totals, includedBlocks,
-    reportNeedsReview || unresolvedActivities.size > 0 || reviewBlocks.length > 0, hasExclusions);
+  if (onlySales) mergedRow(summary, "В отчёте только продажи без процента. Эти суммы не входят в компенсацию.");
+  else summaryTotal("ОБЩИЙ ИТОГ", report.totals, includedBlocks,
+    reportNeedsReview || [...unresolvedActivities].some(activity => !activity.salesOnly) || reviewBlocks.length > 0, hasExclusions);
   await finishSheet(workbook, summary, signal);
 
   const createDetailSheet = (name: string, sheetNote = "") => {
-    const detail = sheet(workbook, name, [28.7109375, 66.140625, 24, 18, 24, 22, 25], [
+    const detail = sheet(workbook, name, [28.7109375, 66.140625, 24, 18, 24, 22, 25, ...(mixed ? [25] : [])], [
       "@", "@", moneyFormat, percentFormat, moneyFormat, quantityFormat, moneyFormat
     ]);
     topRows(detail, `Маркетинговые компенсации · ${name.toLocaleLowerCase("ru")}`, sheetNote ? `${note} ${sheetNote}` : note, [
-      "Штрихкод", "Наименование", `${basis.priceLabel}, ₸`, `${basis.percentageLabel}, %`,
-      "Компенсация на единицу, ₸", "Нетто количество", "Компенсация, ₸"
+      "Штрихкод", "Наименование", mixed ? "Цена за единицу, ₸" : `${basis.priceLabel}, ₸`,
+      mixed ? "Процент компенсации, %" : `${basis.percentageLabel}, %`,
+      "Компенсация на единицу, ₸", "Нетто количество", "Компенсация, ₸", ...(mixed ? ["Основание"] : [])
     ]);
     return detail;
   };
@@ -307,7 +331,7 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
         mergedRow(detail, activityLabel(activity), true);
         mergedRow(detail, `Период акции: ${activityPeriod(activity)}; расчёт ${period(activity.from, activity.to)} (включительно).`);
         for (const item of branch.rows) {
-          itemRow(detail, item, basis);
+          itemRow(detail, item, basis, mixed);
           if (++written % 256 === 0) await checkpoint();
         }
         totalRows(detail, "Итого по акции в магазине", branch.totals, branch.totals.knownCompensation === 0 && branchHasCalculatedRows(branch),
@@ -331,7 +355,7 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
     : reportNeedsReview || unresolvedActivities.size
       ? "Примечания к расчёту — на листе «Диагностика»."
       : correctionBlocks.length ? "Возвраты показаны на листе «Корректировки»."
-        : noMovements);
+        : salesBlocks.length ? `Продажи и возвраты показаны на листе «${salesOnlyLabel}».` : noMovements);
   await finishSheet(workbook, main, signal, mainBlocks.some(block => block.branch.rows.length > 0)
     || reviewBlocks.some(block => block.branch.rows.length > 0));
   if (correctionBlocks.length) {
@@ -339,6 +363,37 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
     await writeStoreBlocks(corrections, correctionBlocks);
     totalBlocks(corrections, "ИТОГО корректировок по возвратам", correctionBlocks);
     await finishSheet(workbook, corrections, signal, correctionBlocks.some(block => block.branch.rows.length > 0));
+  }
+  if (salesBlocks.length) {
+    const sales = sheet(workbook, salesOnlyLabel, [26, 52, 18, 18, 18, 26, 27], [
+      "@", "@", quantityFormat, quantityFormat, quantityFormat, moneyFormat, "@"
+    ]);
+    topRows(sales, salesOnlyLabel,
+      `Период отчёта: ${period(report.from, report.to)} (включительно).\nФактические движения товаров в рамках акции, не подтверждение выдачи подарка. Суммы не включены в компенсацию.`, [
+        "Штрихкод", "Наименование", "Продано", "Возвраты", "Кол-во нетто", "Сумма продаж нетто, ₸", "Период строки"
+      ]);
+    let hasNotes = false;
+    for (const storeBlocks of storeGroups(salesBlocks)) {
+      mergedRow(sales, storeBlocks[0].branch.name, true);
+      for (const { activity, branch } of storeBlocks) {
+        mergedRow(sales, activityLabel(activity), true);
+        mergedRow(sales, `Период акции: ${activityPeriod(activity)}; расчёт ${period(activity.from, activity.to)} (включительно).`);
+        if (!branch.rows.length) mergedRow(sales, "Товарных строк для этого магазина нет.");
+        for (const item of branch.rows) {
+          const row = sales.addRow([
+            item.barcode, item.name === item.itemKey ? "Товар не определён" : item.name,
+            item.sales?.sold ?? unavailable, item.sales?.returned ?? unavailable, item.quantity ?? unavailable,
+            item.sales?.netAmount ?? unavailable, period(item.from, item.to)
+          ]);
+          styleRow(row);
+          row.getCell(2).note = `Товар: ${item.itemKey}\nХарактеристика: ${item.characteristicKey ?? unavailable}`;
+          hasNotes = true;
+          row.commit();
+          if (++written % 256 === 0) await checkpoint();
+        }
+      }
+    }
+    await finishSheet(workbook, sales, signal, hasNotes);
   }
 
   const diagnostics = sheet(workbook, diagnosticsName, [18, 52, 45, 60, 64, 32, 85], []);
@@ -373,13 +428,15 @@ async function writeSheets(workbook: StreamingWorkbook, report: MarketingCompens
         code: excluded.has(branch) ? "no_movements" : "unresolved_movements",
         message: excluded.has(branch)
           ? "Блок исключён из сводки и детализации: за выбранный период продаж и возвратов не было."
-          : "Блок включён в сводку и детализацию в раздел «Требует проверки»: отсутствие движений не подтверждено или не разрешены ограничения активности."
+          : activity.salesOnly
+            ? `Блок включён в сводку и лист «${salesOnlyLabel}»: отсутствие движений не подтверждено или не разрешены ограничения активности.`
+            : "Блок включён в сводку и детализацию в раздел «Требует проверки»: отсутствие движений не подтверждено или не разрешены ограничения активности."
       }], "Филиал", label, branchIdentity, null, dates);
       else if (!branch.issues.length) addIssues([{
         code: "branch_context", message: `Продажи: ${branch.hasSales ? "есть" : "не отмечены"}; возвраты: ${branch.hasReturns ? "есть" : "не отмечены"}.`
       }], "Филиал", label, branchIdentity, null, dates);
       for (const item of branch.rows) {
-        addIssues(item.issues.length ? item.issues : [rowContext], "Строка", label, branchIdentity,
+        addIssues(item.issues.length || activity.salesOnly ? item.issues : [item.retailFallback ? replacementContext : rowContext], "Строка", label, branchIdentity,
         `${item.name} [${item.itemKey}]; характеристика: ${item.characteristicKey ?? unavailable}${item.barcode ? `; штрихкод: ${item.barcode}` : ""}`,
         `Расчёт ${period(item.from, item.to)}; исходный интервал [${item.from}, ${item.to})`);
         if (++written % 256 === 0) await checkpoint();

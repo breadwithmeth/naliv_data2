@@ -10,6 +10,7 @@ import dotenv from "dotenv";
 import { z } from "zod";
 import ExcelJS from "exceljs";
 import { writeMarketingCompensationWorkbook } from "../services/marketing-compensation-workbook.js";
+import { salesOnlyLabel } from "../services/marketing-compensation-presentation.js";
 import { writeTurnoverWorkbook } from "../services/turnover-workbook.js";
 import type { MarketingCompensationReport } from "../services/marketing-compensation-types.js";
 import type { TurnoverReport } from "../services/turnover-types.js";
@@ -407,23 +408,36 @@ export function compareReadinessFields(path: string, workbook: Json, input: Json
     .map((row) => columns.map((column) => cell(row, column)));
   if (path.startsWith("/api/marketing/compensations.xlsx")) {
     const groups = new Map<string | null, Json[][]>();
+    const sales: Json[][] = [];
     for (const activity of array(report.activities).map(object)) for (const branch of array(activity.branches).map(object)) {
       const rows = groups.get(key(branch.key)) ?? [];
-      for (const row of array(branch.rows).map(object)) rows.push([
-        row.barcode ?? null, row.name === row.itemKey ? "Товар не определён" : row.name, row.price ?? null,
-        typeof row.discountPct === "number" ? row.discountPct / 100 : null,
-        row.unitCompensation ?? null, row.quantity ?? null, row.compensation ?? null
-      ]);
-      groups.set(key(branch.key), rows);
+      for (const row of array(branch.rows).map(object)) {
+        const label = row.name === row.itemKey ? "Товар не определён" : row.name;
+        if (activity.salesOnly === true) {
+          const movement = object(row.sales ?? null);
+          sales.push([row.barcode ?? null, label, movement.sold ?? null, movement.returned ?? null, row.quantity ?? null, movement.netAmount ?? null]);
+        } else rows.push([
+          row.barcode ?? null, label, row.price ?? null,
+          typeof row.discountPct === "number" ? row.discountPct / 100 : null,
+          row.unitCompensation ?? null, row.quantity ?? null, row.compensation ?? null
+        ]);
+      }
+      if (activity.salesOnly !== true) groups.set(key(branch.key), rows);
     }
-    const actual = sheets.filter((sheet) => sheet.name === "Детализация" || sheet.name === "Корректировки")
-      .flatMap((sheet) => array(sheet.rows).map(object))
-      .filter((row) => [3, 4, 6].every((column) => typeof cell(row, column) === "number" || cell(row, column) === "Нет данных"))
-      .map((row) => [1, 2, 3, 4, 5, 6, 7].map((column) => {
-        const value = cell(row, column);
-        return column >= 3 && value === "Нет данных" ? null : value;
-      }));
-    return compareSemanticValues([...groups.values()].flat(), actual, "$.compensation.items");
+    const itemRows = (names: string[], columns: number[], numericColumns: number[]) =>
+      sheets.filter((sheet) => names.includes(String(sheet.name)))
+        .flatMap((sheet) => array(sheet.rows).map(object))
+        .filter((row) => numericColumns.every((column) => typeof cell(row, column) === "number" || cell(row, column) === "Нет данных"))
+        .map((row) => columns.map((column) => {
+          const value = cell(row, column);
+          return column >= 3 && value === "Нет данных" ? null : value;
+        }));
+    const actual = itemRows(["Детализация", "Корректировки"], [1, 2, 3, 4, 5, 6, 7], [3, 4, 6]);
+    const actualSales = itemRows([salesOnlyLabel], [1, 2, 3, 4, 5, 6], [3, 4, 5, 6]);
+    return [
+      ...compareSemanticValues([...groups.values()].flat(), actual, "$.compensation.items"),
+      ...compareSemanticValues(sales.map(canonicalJson).sort(), actualSales.map(canonicalJson).sort(), "$.compensation.sales")
+    ];
   }
   if (path.startsWith("/api/reports/turnover.xlsx")) {
     const fields: Record<string, string> = {
@@ -476,14 +490,22 @@ export function compareReadinessFields(path: string, workbook: Json, input: Json
 
 /** Real observed fixtures only: no synthetic return or zero-price substitute. */
 export function readinessBusinessFixtures(samples: Array<RequestCase & { value: Json }>): SkippedCase[] {
-  const compensationRows = samples.filter((sample) => sample.kind === "json" && sample.path.startsWith("/api/marketing/compensations?"))
-    .flatMap((sample) => array(object(sample.value).activities).map(object))
-    .flatMap((activity) => array(activity.branches).map(object))
-    .flatMap((branch) => array(branch.rows).map(object));
+  const reports = samples.filter((sample) => sample.kind === "json" && sample.path.startsWith("/api/marketing/compensations?"))
+    .map(({ value }) => {
+      const report = object(value);
+      const rows = array(report.activities).map(object).filter((activity) => activity.salesOnly !== true)
+        .flatMap((activity) => array(activity.branches).map(object))
+        .flatMap((branch) => array(branch.rows).map(object));
+      return { purchase: report.calculationMode === "purchase-title", rows };
+    });
+  const compensationRows = reports.flatMap(({ rows }) => rows);
   const skipped: SkippedCase[] = [];
   if (!compensationRows.length) skipped.push({ path: "activity-row-fixture", reason: "No populated compensation activity rows were observed" });
   if (!compensationRows.some((row) => typeof row.quantity === "number" && row.quantity < 0)) skipped.push({ path: "return-fixture", reason: "No negative compensation quantity/return fixture was observed; return semantics remain unexercised" });
-  if (!compensationRows.some((row) => typeof row.price === "number" && row.price > 0)) skipped.push({ path: "price-fixture", reason: "No known positive compensation price fixture was observed; price semantics remain unexercised" });
+  if (!reports.some(({ purchase, rows }) => purchase && rows.some((row) =>
+    row.retailFallback !== true && typeof row.price === "number" && row.price > 0
+      && typeof row.compensation === "number")))
+    skipped.push({ path: "price-fixture", reason: "No calculated row with a confirmed positive purchase price was observed; a retail replacement does not exercise receipt pricing" });
   return skipped;
 }
 
