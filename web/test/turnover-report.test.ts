@@ -65,7 +65,7 @@ const closeButton = (dialog: Locator) => dialog.getByRole("button", { name: "З�
 const expandAll = (dialog: Locator) => dialog.getByRole("button", { name: "Раскрыть всё", exact: true });
 const collapseAll = (dialog: Locator) => dialog.getByRole("button", { name: "Свернуть всё", exact: true });
 const products = (dialog: Locator) => dialog.locator("tbody .turnover-preview-product");
-const groups = (dialog: Locator) => dialog.locator("tr[data-turnover-boundary=group] button");
+const groups = (dialog: Locator) => dialog.locator("tr[data-turnover-boundary=group] .turnover-group-toggle");
 const viewport = (dialog: Locator) => dialog.getByRole("region", { name: "Таблица оборачиваемости" });
 const sticky = (dialog: Locator) => dialog.locator(".turnover-preview-sticky");
 const pinnedGroup = (dialog: Locator) => sticky(dialog).locator(".turnover-group-toggle");
@@ -139,9 +139,7 @@ const quantityCells = (row: Locator) => cellText(row.locator("td:not([colspan])"
 
 function names(dialog: Locator): Promise<string[]> {
   return products(dialog).evaluateAll(headers => headers.map(header => {
-    const name = header.cloneNode(true) as HTMLElement;
-    name.querySelector(".turnover-preview-unit")?.remove();
-    return (name.textContent ?? "").trim();
+    return (header.firstChild?.textContent ?? "").trim();
   }));
 }
 
@@ -150,6 +148,104 @@ function setRows(data: TurnoverPreview, rows: TurnoverPreviewRow[]) {
   data.summary.rowCount = data.summary.totalRowCount = rows.length;
   data.summary.skuCount = new Set(rows.map(item => item.sku).filter(Boolean)).size;
 }
+
+test("preview filters show matching rows but keep the full category's daily subtotal", async t => {
+  const data = report();
+  data.params.includeIncomplete = true;
+  const item = (index: number, unit: string, unitKey: string, quantities: number[], unvalued = false): TurnoverPreviewRow => {
+    const base = row(index);
+    return { ...base, unit, closingQty: quantities.at(-1)!, averageQty: index === 0 ? 100 : index === 1 ? 200 : 12,
+      daily: base.daily.map((day, i) => ({ ...day, unit, unitKey, quantity: quantities[i],
+        stockCost: unvalued && i === 1 ? null : quantities[i] * 10 })) };
+  };
+  const first = item(0, "кг", "kg", [100, 0, 0]);
+  const ice = { ...item(1, "кг", "kg", [0, 0, 200]), name: "Бар Лед весовой", article: "1253", idleStock: true as const };
+  setRows(data, [first, ice, item(2, "л", "liter", [12, 12, 12], true)]);
+  const { dialog, previews, workbooks } = await view(t, data);
+  const filters = dialog.getByRole("button", { name: /^Фильтры/ });
+  assert.equal(await filters.count(), 1);
+  assert.equal(await dialog.getByRole("searchbox").count(), 0);
+  await filters.click();
+  await dialog.getByLabel("Единица измерения").selectOption({ label: "кг" });
+  assert.deepEqual(await names(dialog), ["Товар 0", "Бар Лед весовой"]);
+  await dialog.getByLabel("Средний запас от").fill("150");
+  assert.deepEqual(await names(dialog), ["Бар Лед весовой"]);
+  await dialog.getByRole("checkbox", { name: "Без движения", exact: true }).check();
+  assert.deepEqual(await names(dialog), ["Бар Лед весовой"]);
+  await dialog.getByRole("searchbox", { name: "Товар или артикул" }).fill("1253");
+  assert.deepEqual(await names(dialog), ["Бар Лед весовой"]);
+  const total = (unit: string) => dialog.getByRole("rowheader", { name: `ИТОГО по категории, ${unit}`, exact: true }).locator("..");
+  assert.equal((await quantityCells(total("кг")))[1], "150", "average of 100, 0, 200, not 100 + 200 or the visible 200");
+  assert.equal((await quantityCells(total("л")))[1], "12", "quantity units stay separate and filter only changes the view");
+  assert.equal((await moneyCells(total("₸")))[0], "—", "unknown cost for a hidden product makes the category cost unknown");
+  assert.equal((await quantityCells(quantityTotals(overallTotals(dialog))))[1], "10");
+  await dialog.getByRole("searchbox", { name: "Товар или артикул" }).fill("нет такого артикула");
+  await dialog.getByText("Нет товаров по фильтрам просмотра.", { exact: true }).waitFor();
+  assert.equal(await products(dialog).count(), 0);
+  assert.equal((await quantityCells(quantityTotals(overallTotals(dialog))))[1], "10");
+  await dialog.getByRole("button", { name: "Сбросить фильтры" }).click();
+  await expandAll(dialog).click();
+  assert.deepEqual(await names(dialog), ["Товар 0", "Бар Лед весовой", "Товар 2"]);
+  assert.equal(previews.count, 1);
+  assert.equal(workbooks.count, 0);
+});
+
+test("category end and start jumps stay in the report on mobile with day columns open", async t => {
+  const app = await browser.session(t, { width: 375 });
+  const { page } = app;
+  await app.goto();
+  await setDates(page);
+  const data = report();
+  data.params.profile = "summary";
+  await page.getByLabel("Разбить по магазинам").check();
+  setRows(data, Array.from({ length: 1_700 }, (_, index) => row(index)));
+  await ready(app, data);
+  const dialog = await open(page);
+  const down = dialog.getByRole("button", { name: /К концу категории/ }).first();
+  assert.equal(await down.count(), 1);
+  await dialog.getByRole("button", { name: "Показать дни (3)" }).click();
+  const scroll = viewport(dialog);
+  await scroll.evaluate(el => { el.scrollLeft = 400; });
+  const [topBefore, leftBefore] = await scrollPosition(dialog);
+  assert.ok(leftBefore > 0);
+  await down.press("Enter");
+  const up = dialog.getByRole("button", { name: /К началу категории/ });
+  await up.waitFor();
+  await page.waitForFunction(() => {
+    const button = document.querySelector(".turnover-category-return button");
+    const scroll = document.querySelector(".turnover-preview-scroll");
+    const head = document.querySelector(".turnover-preview-table thead");
+    const store = document.querySelector(".turnover-preview-sticky .turnover-preview-store");
+    if (!button || !scroll || !head || !store || document.activeElement !== button) return false;
+    const rect = button.getBoundingClientRect(), clip = scroll.getBoundingClientRect();
+    return rect.top >= store.getBoundingClientRect().bottom - 2 && rect.bottom <= clip.bottom
+      && rect.left >= clip.left && rect.right <= clip.right;
+  }, undefined, { timeout: 2_000 });
+  const [topAfter, leftAfter] = await scrollPosition(dialog);
+  assert.ok(topAfter > topBefore + 1000);
+  assert.equal(leftAfter, leftBefore);
+  await up.press("Enter");
+  await frame(page);
+  assert.equal(await down.evaluate(el => el === document.activeElement), true);
+  assert.ok((await scrollPosition(dialog))[0] <= topBefore + 2);
+  assert.equal((await scrollPosition(dialog))[1], leftBefore);
+});
+
+test("a category jump from the top lands below the store heading that becomes sticky", async t => {
+  const data = report();
+  data.params.profile = "summary";
+  setRows(data, Array.from({ length: 70 }, (_, index) => index < 35 ? row(index)
+    : { ...row(index), rootGroupKey: "next", rootGroupName: "Следующая категория" }));
+  const { dialog } = await view(t, data);
+  await expandAll(dialog).click();
+  assert.equal(await sticky(dialog).locator(".turnover-preview-store").count(), 0);
+  await dialog.getByRole("button", { name: "К концу категории", exact: true }).first().press("Enter");
+  const store = sticky(dialog).locator(".turnover-preview-store");
+  await store.waitFor({ timeout: 2_000 });
+  const button = dialog.getByRole("button", { name: "К началу категории", exact: true }).first();
+  const [header, target] = await Promise.all([store.boundingBox(), button.boundingBox()]);
+  assert.ok(header && target && target.y >= header.y + header.height - 1, "the newly pinned store must not cover the return button");
+});
 
 test("builder keeps advanced filters closed, applies inclusive dates and does not calculate on input", async t => {
   const app = await session(t);
@@ -647,7 +743,7 @@ test("148 paired rows stay in server order, independently disclose keyed groups,
   assert.notEqual(data.rows[0].rootGroupKey, data.rows[30].rootGroupKey);
   assert.equal(data.rows[0].rootGroupKey, data.rows[74].rootGroupKey);
   assert.equal(await financialTotal(dialog).count(), 3);
-  const totalRows = dialog.locator("tr.turnover-quantity-total, tr.turnover-money-total");
+  const totalRows = storeTotals(dialog).or(overallTotals(dialog)).locator("tr.turnover-quantity-total, tr.turnover-money-total");
   const collapsedTotals = await Promise.all((await totalRows.all()).map(cells));
   await groups(dialog).nth(0).click();
   assert.deepEqual(await names(dialog), data.rows.slice(0, 30).map(item => item.name));
@@ -714,7 +810,8 @@ test("same-named stores retain independent subtotals and accessible cell headers
   assert.deepEqual(await sectionSequence(), ["store", "group", "12", "₸ 100", "store", "group", "13", "₸ 101"]);
   await groups(dialog).nth(1).click();
   assert.deepEqual(await names(dialog), ["Товар 1"]);
-  assert.deepEqual(await sectionSequence(), ["store", "group", "12", "₸ 100", "store", "group", "Товар 1", "13", "₸ 101"]);
+  assert.deepEqual(await sectionSequence(), ["store", "group", "12", "₸ 100",
+    "store", "group", "Товар 1", "category-total", "25", "₸ 250", "13", "₸ 101"]);
   const item = data.rows[1];
   const product = productRow(dialog, 0);
   for (const [metric, label] of [
@@ -864,7 +961,7 @@ test("source and pinned categories respond across both scroll axes and return ke
   const [, horizontal] = await scrollPosition(dialog);
   assert.ok(horizontal > 0);
   const right = await scroll.evaluate(element =>
-    element.getBoundingClientRect().left + element.clientLeft + element.clientWidth - 16);
+    element.getBoundingClientRect().left + element.clientLeft + element.clientWidth - 56);
 
   async function blankRightEdge(button: Locator) {
     const box = await button.boundingBox();
@@ -873,7 +970,7 @@ test("source and pinned categories respond across both scroll axes and return ke
     assert.ok(await button.evaluate((expected, { x, y }) => {
       const hit = document.elementFromPoint(x, y);
       return hit !== null && hit.closest("button") === expected && !hit.closest(".turnover-section-label, .turnover-group-count, svg");
-    }, point), "the visible row's blank right edge hits its actual button");
+    }, point), "the blank area next to the jump button still toggles the group");
     return point;
   }
 

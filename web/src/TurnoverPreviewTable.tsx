@@ -1,6 +1,6 @@
 import { Fragment, memo, useId, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
-import { ChevronRight } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, ChevronRight } from "lucide-react";
 import type { TurnoverPreview, TurnoverPreviewRow } from "./api";
 import { formatNumber } from "./format";
 import {
@@ -11,6 +11,7 @@ import {
   turnoverUnitDisplayName, turnoverUnitLabels
 } from "../../api/src/services/turnover-presentation";
 import type { TurnoverStandardColumn } from "../../api/src/services/turnover-presentation";
+import { categoryPreviewTotals, previewUnitKey } from "./turnover-preview-metrics";
 import { useTurnoverPreviewViewport } from "./useTurnoverPreviewViewport";
 
 const COEFFICIENT_LABELS = { red: "Плохо", orange: "Средне", green: "Хорошо" } as const;
@@ -20,10 +21,8 @@ const IDLE_STOCK_NOTE = "Есть остаток на конец периода;
 const VIRTUAL_CELL_LIMIT = 20_000;
 const PRODUCT_BLOCK_SIZE = 32;
 const EMPTY_EXPANSION: ReadonlySet<string> = new Set();
-type StandardMetrics = Pick<TurnoverPreviewRow,
-  "daily" | "averageQty" | "averageCost" | "periodSales" | "idleStock" | "stockCostFromEntry" |
-  "turnoverQty" | "turnoverQtyDays" | "turnoverCost" | "turnoverCostDays"
->;
+type StandardMetrics = Parameters<typeof turnoverStandardValue>[0] & Pick<TurnoverPreviewRow, "idleStock" | "stockCostFromEntry">;
+type DisplayTotal = StandardMetrics & { unit: string | null; daily: readonly { unitKey?: string; date: string; quantity: number | null; stockCost: number | null }[] };
 const COST_COLUMNS = [
   { kind: "average", label: "Средний запас, ₸", title: "Средняя стоимость товарного запаса за период" },
   { kind: "sales", label: "Себестоимость продаж, ₸", title: "Проданное количество по учётным ценам, не розничная выручка" },
@@ -31,14 +30,21 @@ const COST_COLUMNS = [
 ] as const;
 const FIXED_COLUMNS = turnoverStandardColumns([]).length + COST_COLUMNS.length;
 type GridColumn = { column: TurnoverStandardColumn; basis: "money" | "quantity"; label: string; key: string; id: string; title?: string };
-type CategoryRange = { key: string; label: string; start: number; end: number; countLabel: string };
+type CategoryRange = { key: string; label: string; start: number; end: number; storeStart: number | undefined; countLabel: string };
 type StoreSection = { key: string | null; label: string; categories: CategoryRange[] };
 
-type TableView = { report: TurnoverPreview; expanded: ReadonlySet<string>; showDays: boolean };
+type PreviewFilters = { search: string; unit: string; minimum: string; idle: boolean };
+const EMPTY_FILTERS: PreviewFilters = { search: "", unit: "", minimum: "", idle: false };
+type TableView = { report: TurnoverPreview; expanded: ReadonlySet<string> | null; showDays: boolean; filters: PreviewFilters };
+
+function countFilters({ search, unit, minimum, idle }: PreviewFilters) {
+  return Number(Boolean(search.trim())) + Number(Boolean(unit)) + Number(Boolean(minimum)) + Number(idle);
+}
 
 function categoryIndex(rows: readonly TurnoverPreviewRow[], splitStores: boolean) {
   const stores: StoreSection[] = [];
   const byStart = new Map<number, CategoryRange>();
+  const byKey = new Map<string, CategoryRange>();
   let store: StoreSection | undefined;
   for (let start = 0; start < rows.length;) {
     const first = rows[start];
@@ -56,12 +62,14 @@ function categoryIndex(rows: readonly TurnoverPreviewRow[], splitStores: boolean
     } while (end < rows.length && (!splitStores || rows[end].storeKey === storeKey) && rows[end].rootGroupKey === groupKey);
     const countLabel = formatNumber(end - start) + (idleCount ? ` · без движения: ${formatNumber(idleCount)}` : "");
     const category = { key: JSON.stringify([storeKey, groupKey]), start, end, countLabel,
+      storeStart: splitStores ? store.categories[0]?.start ?? start : undefined,
       label: groupKey === null ? "Без группы" : first.rootGroupName || "Группа без названия" };
     store.categories.push(category);
     byStart.set(start, category);
+    byKey.set(category.key, category);
     start = end;
   }
-  return { stores, byStart, categoryCount: byStart.size };
+  return { stores, byStart, byKey };
 }
 
 function previewDate(value: string): string {
@@ -136,9 +144,10 @@ const ProductRows = memo(function ProductRows({ rows, start, end, columns, perio
   return <>{products}</>;
 });
 
-const TotalRows = memo(function TotalRows({ id, label, total, byUnit, columns, periodDays, unitLabels, storeId }: {
-  id: string; label: string; total: TurnoverPreview["totals"]["overall"]; byUnit: TurnoverPreview["totals"]["byUnit"];
-  columns: readonly GridColumn[]; periodDays: number; unitLabels: ReadonlyMap<string, string>; storeId?: string;
+const TotalRows = memo(function TotalRows({ id, label, total, byUnit, columns, periodDays, unitLabels, parentHeaders, storeSubtotal }: {
+  id: string; label: string; total: DisplayTotal; byUnit: readonly (DisplayTotal & { unitKey: string })[];
+  columns: readonly GridColumn[]; periodDays: number; unitLabels: ReadonlyMap<string, string>;
+  parentHeaders?: string; storeSubtotal?: boolean;
 }) {
   // A homogeneous scope sends its sole quantity total in total, not in byUnit.
   const singleUnit = byUnit.length ? null : total.unit;
@@ -146,10 +155,10 @@ const TotalRows = memo(function TotalRows({ id, label, total, byUnit, columns, p
 
   function renderRow(basis: GridColumn["basis"], key: string, unit: string, metrics: StandardMetrics, index: number) {
     const rowId = `${id}-${index}`;
-    const rowHeaders = storeId ? `${storeId} ${rowId}` : rowId;
+    const rowHeaders = parentHeaders ? `${parentHeaders} ${rowId}` : rowId;
     return <tr key={key} className={`turnover-overall-total turnover-${basis}-total`}
-      data-turnover-boundary={storeId && index === 0 ? "subtotal" : undefined}>
-      <th id={rowId} headers={storeId} scope="row">{label}, {unit}</th>
+      data-turnover-boundary={storeSubtotal && index === 0 ? "subtotal" : undefined}>
+      <th id={rowId} headers={parentHeaders} scope="row">{label}, {unit}</th>
       <StandardMetricCells metrics={metrics} columns={columns} periodDays={periodDays} rowHeaders={rowHeaders} only={basis} />
     </tr>;
   }
@@ -162,6 +171,13 @@ const TotalRows = memo(function TotalRows({ id, label, total, byUnit, columns, p
     {renderRow("money", "money", "₸", total, byUnit.length || Number(singleUnit !== null))}
   </>;
 });
+
+function CategoryTotals({ rows, start, end, days, ...props }: {
+  rows: readonly TurnoverPreviewRow[]; start: number; end: number; days: readonly string[];
+} & Pick<Parameters<typeof TotalRows>[0], "id" | "columns" | "unitLabels" | "parentHeaders">) {
+  const totals = useMemo(() => categoryPreviewTotals(rows, start, end, days), [rows, start, end, days]);
+  return <TotalRows {...props} {...totals} label="ИТОГО по категории" periodDays={days.length} />;
+}
 
 function previewNotices(report: TurnoverPreview) {
   const includeIncomplete = Boolean(report.params.includeIncomplete);
@@ -192,10 +208,13 @@ function previewNotices(report: TurnoverPreview) {
 
 export function TurnoverPreviewTable({ report: source, open = true }: { report: TurnoverPreview; open?: boolean }) {
   const report = useMemo(() => completeTurnoverReport(source), [source]);
-  const [view, setView] = useState<TableView>({ report, expanded: EMPTY_EXPANSION, showDays: false });
-  if (view.report !== report) setView({ report, expanded: EMPTY_EXPANSION, showDays: false });
-  const { expanded, showDays } = view;
+  const [view, setView] = useState<TableView>({ report, expanded: EMPTY_EXPANSION, showDays: false, filters: EMPTY_FILTERS });
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  if (view.report !== report) setView({ report, expanded: EMPTY_EXPANSION, showDays: false, filters: EMPTY_FILTERS });
+  const { showDays, filters } = view;
+  const filterCount = countFilters(filters);
   const tableId = useId();
+  const filterId = `${tableId}-filters`;
   const days = useMemo(() => turnoverStandardDates(report.params.from, report.params.to), [report.params.from, report.params.to]);
   const columns = useMemo<GridColumn[]>(() => [
     ...turnoverStandardColumns(showDays ? days : []).map((column, i) => ({
@@ -210,9 +229,30 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   ], [showDays, days, tableId]);
   const columnCount = columns.length + 1;
   const splitStores = report.params.profile !== "sample";
-  const index = useMemo(() => categoryIndex(report.rows, splitStores), [report.rows, splitStores]);
+  const original = useMemo(() => categoryIndex(report.rows, splitStores), [report.rows, splitStores]);
+  const rows = useMemo(() => {
+    if (!filterCount) return report.rows;
+    const search = filters.search.trim().toLocaleLowerCase("ru");
+    const minimum = filters.minimum ? Number(filters.minimum) : null;
+    return report.rows.filter(row => (!filters.idle || row.idleStock)
+      && (!filters.unit || previewUnitKey(row) === filters.unit)
+      && (minimum === null || (row.averageQty !== null && row.averageQty >= minimum))
+      && (!search || row.name.toLocaleLowerCase("ru").includes(search) || row.article?.toLocaleLowerCase("ru").includes(search)
+        || row.sku?.toLocaleLowerCase("ru").includes(search)));
+  }, [filterCount, filters, report.rows]);
+  const index = useMemo(() => rows === report.rows ? original : categoryIndex(rows, splitStores), [rows, report.rows, original, splitStores]);
+  const expanded = useMemo(() => view.expanded ?? new Set(index.byKey.keys()), [view.expanded, index]);
   const storeTotals = useMemo(() => new Map(report.totals.byStore.map(total => [total.storeKey, total])), [report.totals.byStore]);
   const unitLabels = useMemo(() => turnoverUnitLabels(report.totals.byUnit), [report.totals.byUnit]);
+  const filterUnits = useMemo(() => {
+    if (!filtersOpen) return [];
+    const units = new Map<string, string>();
+    for (const row of report.rows) {
+      const key = previewUnitKey(row);
+      if (key !== null && !units.has(key)) units.set(key, row.unit);
+    }
+    return [...turnoverUnitLabels([...units].map(([unitKey, unit]) => ({ unitKey, unit })))].sort((a, b) => a[1].localeCompare(b[1], "ru"));
+  }, [filtersOpen, report.rows]);
   const { notices, warnings, empty } = useMemo(() => previewNotices(report), [report]);
   const openedRows = useMemo(() => {
     let count = 0;
@@ -222,8 +262,8 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
     return count;
   }, [index, expanded]);
   const virtualized = openedRows * columnCount > VIRTUAL_CELL_LIMIT;
-  const { viewport, table, context, visibleBlocks, blockHeights, jumpToStore, anchorCategory, releaseAnchor, scrollToStart } = useTurnoverPreviewViewport({
-    open, report, expanded, showDays, virtualized
+  const { viewport, table, context, visibleBlocks, blockHeights, jumpToStore, jumpToCategory, anchorCategory, releaseAnchor, scrollToStart } = useTurnoverPreviewViewport({
+    open, rows, expanded, showDays, virtualized
   });
 
   const pinned = context.groupStart === undefined ? undefined : index.byStart.get(context.groupStart);
@@ -231,7 +271,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   function categoryToggle(category: CategoryRange, sticky = false) {
     const isExpanded = expanded.has(category.key);
     const sourceId = `${tableId}-toggle${category.start}`;
-    return <button type="button" className="turnover-group-toggle" id={sticky ? undefined : sourceId}
+    return <div className="turnover-category-heading"><button type="button" className="turnover-group-toggle" id={sticky ? undefined : sourceId}
       aria-expanded={isExpanded} onClick={event => {
         const trigger = event.currentTarget;
         const source = sticky ? document.getElementById(sourceId) : trigger;
@@ -245,7 +285,17 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
         <span className="turnover-section-label">{category.label}</span>
         <span className="turnover-group-count">{category.countLabel}</span>
       </span>
-    </button>;
+    </button>
+    <button type="button" className="turnover-category-jump" id={sticky ? undefined : `${tableId}-down${category.start}`}
+      data-store-heading={category.storeStart === undefined ? undefined : `${tableId}-s${category.storeStart}`}
+      aria-label="К концу категории" title="К концу категории" onClick={() => {
+        if (!isExpanded) setView({ ...view, expanded: new Set(expanded).add(category.key) });
+        jumpToCategory(`${tableId}-up${category.start}`);
+      }}><ArrowDownToLine size={16} aria-hidden="true" /></button></div>;
+  }
+
+  function setFilters(next: PreviewFilters) {
+    setView({ ...view, filters: next, expanded: countFilters(next) ? null : EMPTY_EXPANSION });
   }
 
   function expandAll() {
@@ -261,7 +311,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   }
 
   function renderProducts({ start, end }: CategoryRange, sectionHeaders: string) {
-    const props = { rows: report.rows, columns, periodDays: days.length, tableId, sectionHeaders };
+    const props = { rows, columns, periodDays: days.length, tableId, sectionHeaders };
     if (!virtualized) return <tbody><ProductRows {...props} start={start} end={end} /></tbody>;
     const blocks = [];
     for (let blockStart = start; blockStart < end; blockStart += PRODUCT_BLOCK_SIZE) {
@@ -279,7 +329,9 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
 
   return <section className="turnover-preview-results" aria-label="Результаты отчёта">
     <header className="turnover-preview-toolbar">
-      <p className="turnover-note">{splitStores ? "По магазинам" : "Вся сеть"} · строк: {formatNumber(report.rows.length)}
+      <p className="turnover-note">{splitStores ? "По магазинам" : "Вся сеть"}
+        {filterCount ? ` · Показано ${formatNumber(rows.length)} из ${formatNumber(report.rows.length)} · итоги по исходному отчёту`
+          : ` · строк: ${formatNumber(report.rows.length)}`}
         {report.totals.byUnit.length > 0 && " · Суммы в ₸ — по всем единицам"}</p>
       {splitStores && index.stores.length > 1 && <select className="turnover-store-jump" aria-label="Перейти к магазину"
         aria-controls={tableId} defaultValue="" onChange={event => jumpToStore(event.target.value)}
@@ -291,14 +343,38 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
         })}
       </select>}
       <div className="turnover-preview-controls">
-        <button type="button" className="turnover-button" disabled={expanded.size === index.categoryCount} onClick={expandAll}>Раскрыть всё</button>
+        <button type="button" className="turnover-button" disabled={expanded.size === index.byKey.size} onClick={expandAll}>Раскрыть всё</button>
         <button type="button" className="turnover-button" disabled={expanded.size === 0} onClick={collapseAll}>Свернуть всё</button>
         {report.rows.length ? <button type="button" className="turnover-button" aria-expanded={showDays} aria-controls={tableId}
           onClick={() => setView({ ...view, showDays: !showDays })}>
           {showDays ? "Скрыть дни" : `Показать дни (${formatNumber(days.length)})`}
         </button> : null}
+        {report.rows.length ? <button type="button" className="turnover-button" aria-expanded={filtersOpen}
+          aria-controls={filterId} onClick={() => setFiltersOpen(!filtersOpen)}>
+          Фильтры{filterCount ? ` · ${filterCount}` : ""}
+        </button> : null}
       </div>
     </header>
+    {filtersOpen ? <div className="turnover-preview-filters" id={filterId}>
+      <label className="turnover-field"><span>Товар или артикул</span>
+        <input type="search" value={filters.search} onChange={event => setFilters({ ...filters, search: event.target.value })} />
+      </label>
+      <label className="turnover-field"><span>Единица измерения</span>
+        <select value={filters.unit} onChange={event => setFilters({ ...filters, unit: event.target.value })}>
+          <option value="">Все единицы</option>
+          {filterUnits.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </label>
+      <label className="turnover-field"><span>Средний запас от</span>
+        <input type="number" min="0" step="any" value={filters.minimum}
+          onChange={event => setFilters({ ...filters, minimum: event.target.value })} />
+      </label>
+      <label className="turnover-check"><input type="checkbox" checked={filters.idle}
+        onChange={event => setFilters({ ...filters, idle: event.target.checked })} /><span>Без движения</span></label>
+      {filterCount ? <button type="button" className="turnover-button turnover-subtle" onClick={() => setFilters(EMPTY_FILTERS)}>
+        Сбросить фильтры
+      </button> : null}
+    </div> : null}
     {notices.length || warnings.length ? <div className="turnover-preview-notices">
       {notices.length ? <p className="turnover-note" role="status">{notices.join(" ")}</p> : null}
       {warnings.length ? <details className="turnover-preview-warnings">
@@ -334,18 +410,36 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
             {categories.map((category) => {
               const isExpanded = expanded.has(category.key);
               const groupId = `${tableId}-g${category.start}`;
+              const sectionHeaders = splitStores ? `${storeId} ${groupId}` : groupId;
+              const allRows = original.byKey.get(category.key)!;
               return <Fragment key={category.key}>
                 <tbody><tr className="turnover-preview-group" data-turnover-boundary="group" data-group-start={category.start}><th id={groupId} abbr={category.label} scope="rowgroup" colSpan={columnCount}>
                   {categoryToggle(category)}
                 </th></tr></tbody>
-                {isExpanded ? renderProducts(category, splitStores ? `${storeId} ${groupId}` : groupId) : null}
+                {isExpanded ? <>
+                  {renderProducts(category, sectionHeaders)}
+                  <tbody>
+                    <tr className="turnover-category-return" data-turnover-boundary="category-total"><td colSpan={columnCount}>
+                      <div className="turnover-category-heading"><button type="button" className="turnover-category-jump"
+                        id={`${tableId}-up${category.start}`} data-store-heading={splitStores ? storeId : undefined}
+                        aria-label="К началу категории" title="К началу категории"
+                        onClick={() => jumpToCategory(`${tableId}-down${category.start}`)}>
+                        <ArrowUpToLine size={16} aria-hidden="true" />
+                      </button></div>
+                    </td></tr>
+                    <CategoryTotals id={`${groupId}-total`} rows={report.rows} start={allRows.start} end={allRows.end} days={days}
+                      columns={columns} unitLabels={unitLabels} parentHeaders={sectionHeaders} />
+                  </tbody>
+                </> : null}
               </Fragment>;
             })}
             {subtotal ? <tbody><TotalRows id={`${storeId}-total`} label="ИТОГО по магазину" total={subtotal.total} byUnit={subtotal.byUnit}
-              columns={columns} periodDays={days.length} unitLabels={unitLabels} storeId={storeId} /></tbody> : null}
+              columns={columns} periodDays={days.length} unitLabels={unitLabels} parentHeaders={storeId} storeSubtotal /></tbody> : null}
           </Fragment>;
         })}
-        {!report.rows.length ? <tbody><tr><td colSpan={columnCount} className="turnover-preview-empty"><span>{empty}</span></td></tr></tbody> : null}
+        {!rows.length ? <tbody><tr><td colSpan={columnCount} className="turnover-preview-empty">
+          <span>{filterCount ? "Нет товаров по фильтрам просмотра." : empty}</span>
+        </td></tr></tbody> : null}
         {report.rows.length ? <tfoot aria-label="Итог по всему отбору" data-turnover-boundary="overall">
           <TotalRows id={`${tableId}-total`} label="ИТОГО по всему отбору" total={report.totals.overall} byUnit={report.totals.byUnit}
             columns={columns} periodDays={days.length} unitLabels={unitLabels} />

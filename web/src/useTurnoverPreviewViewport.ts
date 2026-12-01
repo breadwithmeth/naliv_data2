@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { TurnoverPreview } from "./api";
+import type { TurnoverPreviewRow } from "./api";
 
 type ContextBoundary = { kind: string; top: number; height: number; label: string; groupStart?: number };
 type StickyContext = { store?: string; groupStart?: number };
 type BlockMeasurements = {
-  report: TurnoverPreview; showDays: boolean; width: number; heights: ReadonlyMap<number, number>;
+  rows: readonly TurnoverPreviewRow[]; showDays: boolean; width: number; heights: ReadonlyMap<number, number>;
 };
 
 function contextAt(boundaries: readonly ContextBoundary[], edge: number, kind: "store" | "group") {
@@ -21,8 +21,8 @@ function contextAt(boundaries: readonly ContextBoundary[], edge: number, kind: "
   return current?.kind === kind && (boundaries[start]?.top ?? Infinity) >= edge + current.height ? current : undefined;
 }
 
-export function useTurnoverPreviewViewport({ open, report, expanded, showDays, virtualized }: {
-  open: boolean; report: TurnoverPreview; expanded: ReadonlySet<string>; showDays: boolean; virtualized: boolean;
+export function useTurnoverPreviewViewport({ open, rows, expanded, showDays, virtualized }: {
+  open: boolean; rows: readonly TurnoverPreviewRow[]; expanded: ReadonlySet<string>; showDays: boolean; virtualized: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const table = useRef<HTMLTableElement>(null);
@@ -33,6 +33,7 @@ export function useTurnoverPreviewViewport({ open, report, expanded, showDays, v
   // Keep the activated heading at the same visual offset while virtual blocks settle.
   // Manual scrolling owns the viewport again from the next wheel, touch or key gesture.
   const anchor = useRef<{ heading: HTMLElement; belowHead: number } | null>(null);
+  const pendingJump = useRef<string | null>(null);
   const alignedScrollTop = useRef(0);
   function alignAnchor() {
     const scroll = viewport.current, target = anchor.current;
@@ -49,6 +50,20 @@ export function useTurnoverPreviewViewport({ open, report, expanded, showDays, v
     if (heading) anchor.current = { heading, belowHead: 0 };
     alignAnchor();
   }
+  function jumpToCategory(id: string) {
+    const button = document.getElementById(id);
+    if (!button) {
+      pendingJump.current = id; // A jump from a collapsed category expands it first.
+      return;
+    }
+    pendingJump.current = null;
+    // Reserve space for the destination's store even if it isn't pinned yet.
+    const storeId = button.dataset.storeHeading;
+    const belowHead = storeId ? document.getElementById(storeId)?.getBoundingClientRect().height ?? 0 : 0;
+    anchor.current = { heading: button.closest("tr") ?? button, belowHead };
+    button.focus({ preventScroll: true });
+    alignAnchor();
+  }
   function anchorCategory(source: HTMLButtonElement, trigger: HTMLButtonElement) {
     const scroll = viewport.current;
     if (!scroll) return;
@@ -60,7 +75,7 @@ export function useTurnoverPreviewViewport({ open, report, expanded, showDays, v
     anchor.current = { heading: source, belowHead };
     if (source !== trigger) source.focus({ preventScroll: true });
   }
-  function releaseAnchor() { anchor.current = null; }
+  function releaseAnchor() { anchor.current = pendingJump.current = null; }
   function scrollToStart() {
     releaseAnchor();
     if (viewport.current) viewport.current.scrollTop = 0;
@@ -70,12 +85,12 @@ export function useTurnoverPreviewViewport({ open, report, expanded, showDays, v
     viewport.current?.scrollTo(0, 0);
     releaseAnchor();
     setVisibleBlocks((previous) => previous.size ? new Set() : previous);
-  }, [report]);
+  }, [rows]);
 
   useLayoutEffect(() => {
     releaseAnchor();
     setMeasurements(undefined);
-  }, [report, showDays]);
+  }, [rows, showDays]);
 
   useLayoutEffect(() => {
     const scroll = viewport.current;
@@ -183,11 +198,11 @@ export function useTurnoverPreviewViewport({ open, report, expanded, showDays, v
           if (height > 0) changed.push([start, height]);
         }
         setMeasurements((previous) => {
-          const currentLayout = previous?.report === report && previous.showDays === showDays && previous.width === width;
+          const currentLayout = previous?.rows === rows && previous.showDays === showDays && previous.width === width;
           if (currentLayout && !changed.some(([start, height]) => previous.heights.get(start) !== height)) return previous;
           const heights = new Map(currentLayout ? previous.heights : undefined);
           for (const [start, height] of changed) heights.set(start, height);
-          return { report, showDays, width, heights };
+          return { rows, showDays, width, heights };
         });
       }
       needsMeasure = true;
@@ -199,6 +214,7 @@ export function useTurnoverPreviewViewport({ open, report, expanded, showDays, v
     for (const marker of markers) resize.observe(marker);
     for (const block of blocks.keys()) resize.observe(block);
     scroll.addEventListener("scroll", onScroll, { passive: true });
+    if (pendingJump.current) jumpToCategory(pendingJump.current);
     if (anchor.current) update(); // Compensate for removed/inserted rows before the first paint.
     else schedule(); // The parent may call showModal() after this layout effect.
     return () => {
@@ -208,10 +224,10 @@ export function useTurnoverPreviewViewport({ open, report, expanded, showDays, v
       scroll.removeEventListener("scroll", onScroll);
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [open, report, expanded, showDays, virtualized]);
+  }, [open, rows, expanded, showDays, virtualized]);
 
   return {
-    viewport, table, context, visibleBlocks, jumpToStore, anchorCategory, releaseAnchor, scrollToStart,
-    blockHeights: measurements?.report === report && measurements.showDays === showDays ? measurements.heights : undefined
+    viewport, table, context, visibleBlocks, jumpToStore, jumpToCategory, anchorCategory, releaseAnchor, scrollToStart,
+    blockHeights: measurements?.rows === rows && measurements.showDays === showDays ? measurements.heights : undefined
   };
 }

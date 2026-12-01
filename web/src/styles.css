@@ -3068,6 +3068,27 @@ select:focus {
   min-width: 0;
 }
 
+.turnover-preview-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px 12px;
+  padding: 8px 0;
+  border-block: 1px solid #dce4ef;
+}
+
+.turnover-preview-filters .turnover-field {
+  flex: 1 1 9rem;
+}
+
+.turnover-preview-filters .turnover-field:first-child {
+  flex-basis: 13rem;
+}
+
+.turnover-preview-filters .turnover-check {
+  align-self: center;
+}
+
 @media (max-width: 640px) {
   .turnover-preview-toolbar {
     display: grid;
@@ -3228,6 +3249,48 @@ select:focus {
   padding: 0;
 }
 
+.turnover-category-heading {
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  width: 100cqi;
+}
+
+.turnover-category-jump {
+  display: grid;
+  flex: 0 0 40px;
+  place-items: center;
+  min-height: var(--turnover-group-height);
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.turnover-category-jump:hover {
+  background: #e8eef7;
+  color: #194185;
+}
+
+.turnover-category-jump:focus-visible {
+  outline: 2px solid var(--turnover-action);
+  outline-offset: -2px;
+}
+
+.turnover-preview-table .turnover-category-return > td {
+  padding: 0;
+  background: var(--turnover-background);
+  color: #344054;
+}
+
+.turnover-preview-sticky .turnover-category-jump {
+  pointer-events: auto;
+}
+
 .turnover-section-label {
   position: sticky;
   left: 0;
@@ -3244,7 +3307,8 @@ select:focus {
 
 .turnover-group-toggle {
   display: block;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -3255,13 +3319,11 @@ select:focus {
 }
 
 .turnover-toggle-content {
-  position: sticky;
-  left: 0;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  width: max-content;
-  max-width: 100cqi;
+  max-width: 100%;
   min-height: var(--turnover-group-height);
   padding: 4px 8px;
 }

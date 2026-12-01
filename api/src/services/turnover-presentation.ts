@@ -1,5 +1,5 @@
 import { chronologicalStock } from "./turnover-domain.js";
-import type { TurnoverMode, TurnoverRow, TurnoverTotal, TurnoverUnitTotal } from "./turnover-types.js";
+import type { TurnoverDailyRow, TurnoverMode, TurnoverRow, TurnoverSales, TurnoverTotal, TurnoverUnitTotal } from "./turnover-types.js";
 
 export type TurnoverCatalogNode = { key: string; name: string; parent: string | null; folder: boolean };
 type RootGroup = { key: string; name: string };
@@ -92,8 +92,11 @@ export function turnoverStandardColumns(days: readonly string[]): TurnoverStanda
   return columns;
 }
 
-type StandardMetrics = Pick<TurnoverRow, "daily" | "averageQty" | "averageCost" | "periodSales" |
-  "turnoverQty" | "turnoverCost" | "turnoverQtyDays" | "turnoverCostDays">;
+type StandardMetrics = Pick<TurnoverRow, "averageQty" | "averageCost" |
+  "turnoverQty" | "turnoverCost" | "turnoverQtyDays" | "turnoverCostDays"> & {
+  daily: readonly Pick<TurnoverDailyRow, "date" | "quantity" | "stockCost">[];
+  periodSales: Pick<TurnoverSales, "quantity" | "cost">;
+};
 
 /** Display the existing sample calculation, never aggregate displayed products. */
 export function turnoverStandardValue(
