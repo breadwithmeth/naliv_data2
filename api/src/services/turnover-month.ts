@@ -1,39 +1,21 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
-import path from "node:path";
+import type { EventEmitter } from "node:events";
+import { Writable } from "node:stream";
 import { z } from "zod";
 import ExcelJS from "exceljs";
 import { ReportUnavailableError } from "../lib/http.js";
 import type { TurnoverRequest } from "./turnover-types.js";
-import type { TurnoverMonthItem, TurnoverMonthReport } from "./turnover-month-types.js";
+import type { MonthAmount, MonthMetrics, MonthRow, TurnoverMonthItem, TurnoverMonthReport } from "./turnover-month-types.js";
+import { calculateTurnoverMonth, MONTH_FROM as from, MONTH_TO as to, type MonthCalculation, type MonthRead, type MonthEvidenceSink, type MonthEvidenceBatch } from "./turnover-month-domain.js";
 
-const from = "2026-11-01", to = "2026-12-01";
-const decimal = z.string().max(120).regex(/^-?\d+(?:\.\d+)?(?:E[+-]?\d+)?$/i).refine(value => Number.isFinite(Number(value)));
-const nullableDecimal = decimal.nullable();
-const amount = z.object({ value: nullableDecimal, known: nullableDecimal, missing: z.number().int().nonnegative(), estimated: z.number().int().nonnegative() })
-  .refine(value => value.missing ? value.value === null : value.value !== null && value.known === value.value);
-const quantity = z.object({ opening: amount, closing: amount, average: amount, saleQty: amount, returnQty: amount, purchaseQty: amount });
-const metrics = z.object({ opening: amount, closing: amount, average: amount, grossRevenue: amount, refundRevenue: amount,
-  netRevenue: amount, netCost: amount, purchases: amount, coefficient: nullableDecimal, turnoverDays: nullableDecimal, quantity: quantity.nullable() });
-const row = z.object({ key: z.string().min(1).max(256), label: z.string().min(1), unit: z.string().nullable().optional(), group: z.string().nullable().optional(), metrics });
-const day = z.object({ date: z.string(), stockDate: z.string(), closing: amount, quantity: amount.nullable(), grossRevenue: amount,
-  refundRevenue: amount, netRevenue: amount, netCost: amount, purchases: amount });
-const coverage = z.object({ retailDays: z.literal(30), chequeDays: z.literal(30), receiptDays: z.literal(30), balanceDates: z.literal(31),
-  outOfMonthShifts: z.number().int().nonnegative(), outOfMonthCheques: z.number().int().nonnegative() });
-const period = { from: z.literal(from), to: z.literal(to), generation: z.string().min(1) };
-const summarySchema: z.ZodType<TurnoverMonthReport> = z.object({ ...period, kind: z.literal("month-close"), openingDate: z.literal(from), closingDate: z.literal(to),
-  currency: z.literal("KZT"), status: z.enum(["complete", "partial"]), metrics, coverage, method: z.string().min(1), warnings: z.array(z.string()),
-  stores: z.array(row).min(1), units: z.array(row), skus: z.array(row), daily: z.array(day).length(30) });
-const itemSchema: z.ZodType<TurnoverMonthItem> = z.object({ ...period, kind: z.literal("month-item"), sku: z.string().min(1), name: z.string(),
-  group: z.string().nullable(), article: z.string().nullable(), unit: z.string().nullable(), metrics, stores: z.array(row), daily: z.array(day).length(30),
-  evidence: z.array(z.object({ kind: z.enum(["stock", "sale"]), at: z.string(), rawStore: z.string(), store: z.string(), variant: z.string().nullable(),
-    quantity: nullableDecimal, amount: nullableDecimal, price: nullableDecimal, source: z.string().nullable(), priceAt: z.string().nullable(), document: z.string().nullable(), line: z.number().int().nullable(),
-    priceKind: z.string().nullable().optional(), priceScope: z.enum(["store", "city", "network"]).nullable().optional() })) });
-const hash = z.string().regex(/^[a-f0-9]{64}$/);
-const file = z.object({ name: z.string(), sha256: hash });
-const manifestSchema = z.object({ ...period, version: z.literal(1), currency: z.literal("KZT"), coverage,
-  summary: file.extend({ name: z.literal("report.json") }), workbook: file.extend({ name: z.literal("turnover.xlsx") }),
-  items: z.record(file.extend({ name: z.string().regex(/^items\/[a-f0-9]{64}\.json$/) })) });
+// A policy change invalidates a displayed preview even when raw DB rows are unchanged.
+const policy = createHash("sha256").update(JSON.stringify({
+  version: 2, source: "postgres-raw-verified-effective-scopes", from, to, cutoff: "2026-12-03",
+  currency: "user-confirmed-KZT", procurementKinds: "source-purchase-assignment-only",
+  valuation: ["accounting-register", "accounting-local-document", "accounting-generic-document", "monthly-store-city-network", "historical-original-key"],
+  packaging: "explicit-base-only", variants: "exact", stock: "31-certified-midnight-snapshots",
+  average: "positive-network-closing-first-last-half-weight", precision: 28, returns: "signed", units: "identity-no-conversion"
+})).digest("hex");
 export const turnoverMonthItemQuery = z.object({ from: z.literal(from), to: z.literal(to), generation: z.string().min(1).max(1000),
   sku: z.union([z.string().uuid(), z.literal("__unknown__")]) }).strict();
 
@@ -44,78 +26,139 @@ function eligible(query: TurnoverRequest, customNorms: boolean) {
     && (query.mode ?? "quantity") === "quantity" && (query.groupBy ?? "sku") === "sku" && query.sort === "name"
     && query.profile === "sample" && (query.risk ?? "all") === "all" && (query.horizon ?? 14) === 14;
 }
-
-/** Immutable private files are accepted only for the exact full-month selection. */
-export function createTurnoverMonthReader(options: { directory?: string; manifestSha256?: string; generation: () => Promise<string | null> }) {
-  const unavailable = () => new ReportUnavailableError("Подготовленный ноябрьский отчёт недоступен: проверьте период, поколение и контрольные суммы.");
-  const deliveryGeneration = (generation: string) => `${generation}@${options.manifestSha256}`;
-  const inside = (root: string, file: string) => { const relative = path.relative(root, file); return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative); };
-  async function bytes(root: string, name: string, expected: string) {
-    const address = await realpath(path.join(root, name));
-    const attributes = await stat(address);
-    if (!inside(root, address) || !attributes.isFile() || attributes.size > 32*1024*1024) throw unavailable();
-    const data = await readFile(address);
-    if (createHash("sha256").update(data).digest("hex") !== expected) throw unavailable();
-    return data;
+function status(value: MonthAmount) {
+  return (value.value === null ? value.known === null ? "Полная сумма недоступна" : `Неполная сумма; известно ${value.known}` : "Полная сумма")
+    + (value.estimated ? "; содержит расчётную оценку" : "; по учётным ценам");
+}
+const moneyColumns = ["opening", "closing", "average", "grossRevenue", "refundRevenue", "netRevenue", "netCost", "purchases"] as const;
+const quantityColumns = ["opening", "closing", "average", "saleQty", "returnQty", "purchaseQty"] as const;
+const moneyHeaders = ["Показатель", "Начало 01.11, ₸", "Конец 01.12, ₸", "Средний запас, ₸", "Валовая выручка, ₸", "Возвраты и отриц. корректировки, ₸", "Выручка нетто, ₸", "Себестоимость нетто, ₸", "Поступления, ₸", "Дни оборота", "Статус начала", "Статус конца", "Статус среднего", "Статус себестоимости"];
+const quantityHeaders = ["Единица", "Начало 01.11", "Конец 01.12", "Средний запас", "Продажи", "Возвраты", "Поступления"];
+function metricRow(label: string, metrics: MonthMetrics) {
+  return [label, ...moneyColumns.map(k => metrics[k].value === null ? null : Number(metrics[k].value)), metrics.turnoverDays === null ? null : Number(metrics.turnoverDays),
+    ...(["opening", "closing", "average", "netCost"] as const).map(k => status(metrics[k]))];
+}
+function quantityRow(row: MonthRow) {
+  return [row.label, ...quantityColumns.map(k => {
+    const value = row.metrics.quantity?.[k].value;
+    return value == null ? null : Number(value);
+  })];
+}
+type StreamingSheet = ExcelJS.Worksheet & { commit(): void };
+type StreamingWorkbook = ExcelJS.stream.xlsx.WorkbookWriter & { zip: EventEmitter & { abort(): void } };
+type Cell = string | number | null;
+function createMonthWorkbook() {
+  const chunks: Buffer[] = [];
+  let bytes = 0, failure: Error | null = null;
+  const output = new Writable({ write(chunk: Buffer, _encoding, done) { chunks.push(chunk); bytes += chunk.length; done(); } });
+  const book = new ExcelJS.stream.xlsx.WorkbookWriter({ stream: output, useStyles: true, useSharedStrings: false }) as StreamingWorkbook;
+  book.zip.on("error", (error: Error) => { failure = error; });
+  const parts = new Map<string, number>();
+  async function finishSheet(sheet: StreamingSheet) {
+    if (failure) throw failure;
+    const entryName = `xl/worksheets/sheet${sheet.id}.xml`;
+    let onEntry!: (entry: { name: string }) => void, onError!: (error: Error) => void;
+    // ES2022 has no Promise.withResolvers; use the existing workbook archive gate.
+    const processed = new Promise<void>((resolve, reject) => {
+      onEntry = entry => { if (entry.name.replace(/^\/+/, "") === entryName) resolve(); };
+      onError = reject;
+      book.zip.on("entry", onEntry); book.zip.on("error", onError);
+    });
+    try { sheet.commit(); await processed; }
+    finally { book.zip.off("entry", onEntry); book.zip.off("error", onError); }
   }
-  async function open() {
-    if (!options.directory || !hash.safeParse(options.manifestSha256).success) throw unavailable();
-    const root = await realpath(options.directory);
-    if (inside(await realpath(process.cwd()), root)) throw unavailable();
-    const data = await bytes(root, "manifest.json", options.manifestSha256!);
-    const manifest = manifestSchema.parse(JSON.parse(data.toString("utf8")));
-    if (await options.generation() !== manifest.generation) throw unavailable();
-    return { root, manifest };
-  }
-  function checkDates(days: TurnoverMonthReport["daily"]) {
-    for (let i=0; i<30; i++) {
-      const date = `2026-11-${String(i+1).padStart(2,"0")}`, closing = i === 29 ? to : `2026-11-${String(i+2).padStart(2,"0")}`;
-      if (days[i]?.date !== date || days[i]?.stockDate !== closing) throw unavailable();
+  async function rows<T>(name: string, headers: string[], values: Iterable<T>, cells: (row: T) => Cell[]) {
+    function open() {
+      const part = (parts.get(name) ?? 0) + 1;
+      parts.set(name, part);
+      const sheet = book.addWorksheet(part === 1 ? name : `${name} ${part}`, { views: [{ state: "frozen", ySplit: 1 }] }) as StreamingSheet;
+      const header = sheet.addRow(headers); header.font = { bold: true }; header.commit();
+      return sheet;
     }
+    let sheet = open(), count = 0;
+    for (const value of values) {
+      if (count === 5000) { await finishSheet(sheet); sheet = open(); count = 0; }
+      sheet.addRow(cells(value)).commit(); count++;
+    }
+    await finishSheet(sheet);
+  }
+  const missingHeaders = ["SKU", "Товар", "Единица", "Вид", "Время", "Исходный магазин", "Характеристика", "Количество"];
+  const monthlyHeaders = ["SKU", "Товар", "Исходный магазин", "Магазин", "Характеристика", "Ед.", "Закупочная цена, ₸", "Фактическая дата цены", "Закупочный прайс", "Уровень подбора", "Документ", "Строка"];
+  function buffered<T>(name: string, headers: string[], cells: (row: T) => Cell[]) {
+    let pending: T[] = [];
+    async function flush() {
+      if (pending.length) { await rows(name, headers, pending, cells); pending = []; }
+    }
+    return {
+      async append(values: Iterable<T>) {
+        for (const value of values) { pending.push(value); if (pending.length === 5000) await flush(); }
+      },
+      async finish() { await flush(); if (!parts.has(name)) await rows(name, headers, [], cells); }
+    };
+  }
+  const missing = buffered<MonthEvidenceBatch["missing"][number]>("Цена недоступна", missingHeaders,
+    r => [r.sku, r.name, r.unit, r.kind, r.at, r.rawStore, r.variant, r.quantity === null ? null : Number(r.quantity)]);
+  const monthly = buffered<MonthEvidenceBatch["monthly"][number]>("Расчётные цены", monthlyHeaders,
+    r => [r.sku, r.name, r.rawStore, r.storeLabel, r.variant, r.unit, r.price === null ? null : Number(r.price), r.priceAt, r.priceKind ?? null, r.priceScope ?? null, r.document, r.line]);
+  const evidence: MonthEvidenceSink = async batch => {
+    await missing.append(batch.missing);
+    await monthly.append(batch.monthly);
+  };
+  return {
+    evidence,
+    abort() { book.zip.abort(); output.destroy(); },
+    async finish(report: TurnoverMonthReport): Promise<Buffer> {
+      await missing.finish();
+      await monthly.finish();
+      await rows("Сеть", moneyHeaders, [report.metrics], m => metricRow("Сеть", m));
+      await rows("Магазины", moneyHeaders, report.stores, r => metricRow(r.label, r.metrics));
+      await rows("Единицы", quantityHeaders, report.units, quantityRow);
+      await rows("SKU", ["SKU", "Товар", "Группа", "Единица", ...moneyHeaders.slice(1), ...quantityHeaders.slice(1)], report.skus,
+        r => [r.key, r.label, r.group ?? null, r.unit ?? null, ...metricRow("", r.metrics).slice(1), ...quantityRow(r).slice(1)]);
+      await rows("Дни", ["Дата движения", "Снимок остатка", "Остаток, ₸", "Выручка брутто, ₸", "Возвраты, ₸", "Выручка нетто, ₸", "Себестоимость нетто, ₸", "Поступления, ₸", "Статус остатка", "Статус себестоимости"], report.daily,
+        d => [d.date, d.stockDate, ...(["closing", "grossRevenue", "refundRevenue", "netRevenue", "netCost", "purchases"] as const).map(k => d[k].value === null ? null : Number(d[k].value)), status(d.closing), status(d.netCost)]);
+      const method: Cell[][] = [["Период", "01.11.2026–30.11.2026 включительно"], ["Снимок начала", from], ["Снимок конца", to], ["Поколение", report.generation],
+        ["Статус", report.status === "complete" ? "Полный" : "Неполная стоимость"], ["Формула", report.method], ...report.warnings.map(w => ["Примечание", w])];
+      await rows("Методика", ["Поле", "Значение"], method, r => r);
+      await book.commit();
+      if (failure) throw failure;
+      return Buffer.concat(chunks, bytes);
+    }
+  };
+}
+
+/** Exact unfiltered November requests use only a consistent, read-only raw PostgreSQL snapshot. */
+export function createTurnoverMonthReader(options: { read: MonthRead }) {
+  const read = options.read;
+  async function calculate(selected?: string, expectedGeneration?: string, excel = false) {
+    return read(async source => {
+      const generation = `${source.generation}@${policy}`;
+      if (expectedGeneration && generation !== expectedGeneration) throw new ReportUnavailableError("Изменилось поколение данных или методика ноября. Загрузите отчёт заново.");
+      if (!excel) return calculateTurnoverMonth(source, generation, selected);
+      const writer = createMonthWorkbook();
+      try {
+        const result = await calculateTurnoverMonth(source, generation, selected, writer.evidence);
+        return await writer.finish(result.report);
+      } catch (error) { writer.abort(); throw error; }
+    });
   }
   return {
     async summary(query: TurnoverRequest, customNorms = false): Promise<TurnoverMonthReport | null> {
-      if (!eligible(query, customNorms) || (!options.directory && !options.manifestSha256)) return null;
-      try {
-        const { root, manifest } = await open();
-        const report = summarySchema.parse(JSON.parse((await bytes(root, manifest.summary.name, manifest.summary.sha256)).toString("utf8")));
-        if (report.generation !== manifest.generation || JSON.stringify(report.coverage) !== JSON.stringify(manifest.coverage)) throw unavailable();
-        checkDates(report.daily);
-        const complete = [report.metrics, ...report.stores.map(r=>r.metrics), ...report.units.map(r=>r.metrics), ...report.skus.map(r=>r.metrics)]
-          .every(m => [m.opening,m.closing,m.average,m.netCost,m.netRevenue,m.purchases].every(a => a.value !== null));
-        if (report.status === "complete" && !complete) throw unavailable();
-        return { ...report, generation: deliveryGeneration(manifest.generation) };
-      } catch { throw unavailable(); }
+      if (!eligible(query, customNorms)) return null;
+      return (await calculate() as MonthCalculation).report;
     },
     async workbook(query: TurnoverRequest, customNorms = false, expectedGeneration?: string): Promise<Buffer | null> {
-      if (!eligible(query, customNorms) || (!options.directory && !options.manifestSha256)) {
-        if (expectedGeneration) throw unavailable();
+      if (!eligible(query, customNorms)) {
+        if (expectedGeneration) throw new ReportUnavailableError("Показанный ноябрьский отчёт не соответствует выбранному периоду или отборам.");
         return null;
       }
-      try {
-        const { root, manifest } = await open();
-        if (expectedGeneration && expectedGeneration !== deliveryGeneration(manifest.generation)) throw unavailable();
-        const payload = await bytes(root, manifest.workbook.name, manifest.workbook.sha256);
-        const book = new ExcelJS.Workbook();
-        // ExcelJS 4.4's Buffer declaration differs from Node's; its loader accepts Node buffers without copying.
-        await book.xlsx.load(payload as unknown as Parameters<typeof book.xlsx.load>[0]);
-        const method = book.getWorksheet("Методика");
-        if (method?.getCell("B3").text !== from || method.getCell("B4").text !== to || method.getCell("B5").text !== manifest.generation) throw unavailable();
-        return payload;
-      } catch { throw unavailable(); }
+      return await calculate(undefined, expectedGeneration, true) as Buffer;
     },
     async item(query: z.input<typeof turnoverMonthItemQuery>): Promise<TurnoverMonthItem> {
-      try {
-        const request = turnoverMonthItemQuery.parse(query);
-        const { root, manifest } = await open();
-        if (request.generation !== deliveryGeneration(manifest.generation)) throw unavailable();
-        const entry = manifest.items[request.sku];
-        if (!entry) throw unavailable();
-        const result = itemSchema.parse(JSON.parse((await bytes(root, entry.name, entry.sha256)).toString("utf8")));
-        if (result.sku !== request.sku || result.generation !== manifest.generation) throw unavailable();
-        checkDates(result.daily);
-        return { ...result, generation: deliveryGeneration(manifest.generation) };
-      } catch { throw unavailable(); }
+      const request = turnoverMonthItemQuery.parse(query);
+      const result = await calculate(request.sku, request.generation) as MonthCalculation;
+      if (!result.item) throw new ReportUnavailableError("Товар не входит в ноябрьский отчёт текущего поколения.");
+      return result.item;
     }
   };
 }

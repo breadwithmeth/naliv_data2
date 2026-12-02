@@ -2,17 +2,10 @@ import type { Writable } from "node:stream";
 import { writeReportJson } from "../lib/report-json.js";
 import { getTurnoverPreview, getTurnoverReport, getTurnoverRow, turnoverQuerySchema } from "./turnover.js";
 import { writeTurnoverWorkbook } from "./turnover-workbook.js";
-import { readReloadReadiness } from "./reload-readiness.js";
 import { createTurnoverMonthReader, turnoverMonthItemQuery } from "./turnover-month.js";
+import { readPostgresMonth } from "./turnover-month-source.js";
 
-const month = createTurnoverMonthReader({
-  directory: process.env.TURNOVER_MONTH_DIRECTORY,
-  manifestSha256: process.env.TURNOVER_MONTH_MANIFEST_SHA256,
-  generation: async () => {
-    const readiness = await readReloadReadiness();
-    return readiness.status === "ready" ? readiness.binding : null;
-  }
-});
+const month = createTurnoverMonthReader({ read: readPostgresMonth });
 
 export async function deliverTurnover(
   kind: "turnover-preview" | "turnover-row" | "turnover-xlsx" | "turnover-month-item",
