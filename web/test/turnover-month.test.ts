@@ -16,6 +16,8 @@ const report: TurnoverMonthReport = { kind: "month-close", from: "2026-11-01", t
   daily: Array.from({ length: 30 }, (_, i) => ({ date: `2026-11-${String(i+1).padStart(2,"0")}`, stockDate: i === 29 ? "2026-12-01" : `2026-11-${String(i+2).padStart(2,"0")}`, closing: partial, quantity: null, grossRevenue: known("0"), refundRevenue: known("0"), netRevenue: known("0"), netCost: missing, purchases: known("0") })) };
 const detail: TurnoverMonthItem = { kind: "month-item", from: report.from, to: report.to, generation: report.generation, sku, name: "Товар с неизвестной единицей", group: null, article: null, unit: null, metrics,
   stores: report.stores, daily: report.daily, evidence: [{ kind: "stock", at: "2026-12-01 00:00:00", rawStore: "legal-key-a", store: "address:a", variant: "variant-a", quantity: "5", price: null, amount: null, source: null, priceAt: null, document: null, line: null }] };
+detail.evidence.push({ kind: "sale", at: "2026-11-01 12:00:00", rawStore: "legal-key-a", store: "address:a", variant: "", quantity: "-2", price: "10", amount: "-20", source: "purchase-month", priceAt: "2026-12-02 12:00:00", document: "purchase-document", line: 7, priceKind: "Городской закупочный прайс", priceScope: "city" });
+detail.daily = report.daily.map(day => ({ ...day, quantity: known("5") }));
 
 test("full November keeps partial estimates visible, separates unknown units and drills down without recalculation", async t => {
   const browser = await startTurnoverBrowser();
@@ -37,7 +39,7 @@ test("full November keeps partial estimates visible, separates unknown units and
   await request.fulfill({ json: report });
   await page.getByRole("button", { name: "Открыть отчёт", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByText("Полный период · неполная стоимость", { exact: false }).waitFor();
+  await dialog.getByText("Полный период · есть неподтверждённые данные", { exact: false }).waitFor();
   const summary = dialog.locator('.turnover-month-summary');
   assert.equal(await summary.locator('tr').first().locator('td > span').textContent(), "—");
   assert.match(await summary.locator('tr').nth(1).textContent() ?? "", /25,5.*Неполная сумма.*расчётную оценку/);
@@ -55,6 +57,9 @@ test("full November keeps partial estimates visible, separates unknown units and
   await dialog.locator('.turnover-month-detail summary').click();
   await dialog.getByText('Нет подтверждённой цены', { exact: true }).waitFor();
   assert.match(await dialog.locator('.turnover-month-detail').textContent() ?? '', /legal-key-a.*variant-a.*5/s);
+  assert.match(await dialog.locator('.turnover-month-detail').textContent() ?? '', /Расчётная: месячная закупочная цена.*Городской закупочный прайс.*Точка своего города.*purchase-document.*2026-12-02 12:00:00/s);
+  assert.equal(await dialog.getByRole("columnheader", { name: "Остаток, единица не указана", exact: true }).count(), 1);
+  assert.equal(await dialog.locator(".turnover-month-detail table").nth(2).locator("tbody tr").first().locator("td").nth(1).textContent(), "5");
   await dialog.getByRole('button', { name: 'Закрыть детализацию SKU', exact: true }).click();
   await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
   await page.getByRole('button', { name: 'Скачать Excel', exact: true }).click();
@@ -67,4 +72,20 @@ test("full November keeps partial estimates visible, separates unknown units and
   await page.getByRole('button', { name: 'Открыть отчёт', exact: true }).click();
   assert.equal(session.previews.count, 1);
   assert.equal(await dialog.getByRole('searchbox', { name: 'Поиск SKU / товара' }).inputValue(), 'неизвестной');
+});
+
+test("complete opening-only estimates remain visibly estimated", async t => {
+  const browser = await startTurnoverBrowser();
+  t.after(() => browser.close());
+  const session = await browser.session(t);
+  await session.goto();
+  const page = session.page;
+  await page.locator('.turnover-form input[type="date"]').nth(0).fill(report.from);
+  await page.locator('.turnover-form input[type="date"]').nth(1).fill("2026-11-30");
+  await page.getByRole("button", { name: "Загрузить отчёт", exact: true }).click();
+  const request = await session.previews.at(0);
+  await request.fulfill({ json: { ...report, status: "complete", metrics: { ...metrics,
+    opening: { ...known("5"), estimated: 1 }, closing: known("5"), average: known("5"), netCost: known("5") } } });
+  await page.getByRole("button", { name: "Открыть отчёт", exact: true }).click();
+  assert.match(await page.locator(".turnover-month-status").textContent() ?? "", /Полный · содержит расчётную оценку/);
 });

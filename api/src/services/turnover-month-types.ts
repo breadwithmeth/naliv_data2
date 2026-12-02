@@ -15,6 +15,7 @@ export type MonthEvidence = {
   kind: "stock" | "sale"; at: string; rawStore: string; store: string; variant: string | null;
   quantity: string | null; amount: string | null; price: string | null; source: string | null;
   priceAt: string | null; document: string | null; line: number | null;
+  priceKind?: string | null; priceScope?: "store" | "city" | "network" | null;
 };
 export type TurnoverMonthItem = {
   kind: "month-item"; from: string; to: string; generation: string; sku: string; name: string;

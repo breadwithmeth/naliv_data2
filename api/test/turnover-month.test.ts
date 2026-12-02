@@ -42,7 +42,7 @@ async function fixture(t: TestContext) {
 test("unfiltered November reads verified private bytes; filtered and other periods are never replaced", async t => {
   const f = await fixture(t), reader = await f.make();
   assert.equal((await reader.summary(query))?.metrics.netRevenue.value, "100.25");
-  const workbook = await reader.workbook(query, false, generation);
+  const workbook = await reader.workbook(query, false, (await reader.summary(query))!.generation);
   assert.ok(workbook);
   const decoded = new ExcelJS.Workbook(); await decoded.xlsx.load(workbook);
   assert.equal(decoded.getWorksheet("Сеть")?.getCell("B1").value, 100.25);
@@ -92,15 +92,29 @@ test("SKU detail preserves unavailable prices and cannot switch item or generati
   await mkdir(path.join(f.dir, "items"));
   const detail = { kind: "month-item", from, to, generation, sku, name: "Product", group: null, article: null, unit: null,
     metrics, stores: report.stores, daily: report.daily, evidence: [{ kind: "stock", at: "2026-12-01 00:00:00", rawStore: "legal-store-a",
-      store: "physical-store", variant: "variant-a", quantity: "5", amount: null, price: null, source: null, priceAt: null, document: null, line: null }] };
+      store: "physical-store", variant: "variant-a", quantity: "5", amount: null, price: null, source: null, priceAt: null, document: null, line: null },
+      { kind: "sale", at: "2026-11-01 12:00:00", rawStore: "legal-store-a", store: "physical-store", variant: "", quantity: "-2", amount: "-20", price: "10", source: "purchase-month", priceAt: "2026-12-02 12:00:00", document: "purchase-document", line: 7, priceKind: "City purchase", priceScope: "city" }] };
   const raw = JSON.stringify(detail);
   await writeFile(path.join(f.dir, name), raw);
   f.manifest.items[sku] = { name, sha256: sha(raw) };
   const reader = await f.make();
-  const result = await reader.item({ from, to, generation, sku });
+  const preview = (await reader.summary(query))!;
+  const result = await reader.item({ from, to, generation: preview.generation, sku });
   assert.equal(result.evidence[0]?.price, null);
   assert.equal(result.evidence[0]?.quantity, "5");
   assert.equal(result.evidence[0]?.variant, "variant-a");
+  assert.equal(result.evidence[1]?.priceKind, "City purchase");
+  assert.equal(result.evidence[1]?.priceScope, "city");
+  assert.equal(result.evidence[1]?.priceAt, "2026-12-02 12:00:00");
+  assert.equal(result.evidence[1]?.amount, "-20");
+  assert.equal(result.generation, preview.generation);
+  const changed = JSON.stringify({ ...report, method: "Revalued with the same database generation" });
+  await writeFile(path.join(f.dir, "report.json"), changed);
+  f.manifest.summary.sha256 = sha(changed);
+  const replacement = await f.make();
+  assert.notEqual((await replacement.summary(query))!.generation, preview.generation);
+  await assert.rejects(replacement.item({ from, to, generation: preview.generation, sku }), /подготовлен/i);
+  await assert.rejects(replacement.workbook(query, false, preview.generation), /подготовлен/i);
   await assert.rejects(reader.item({ from, to, generation: "other", sku }), /подготовлен/i);
   await assert.rejects(reader.item({ from, to, generation, sku: "00000000-0000-0000-0000-000000000002" }), /подготовлен/i);
 });

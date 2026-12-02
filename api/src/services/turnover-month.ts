@@ -27,7 +27,8 @@ const summarySchema: z.ZodType<TurnoverMonthReport> = z.object({ ...period, kind
 const itemSchema: z.ZodType<TurnoverMonthItem> = z.object({ ...period, kind: z.literal("month-item"), sku: z.string().min(1), name: z.string(),
   group: z.string().nullable(), article: z.string().nullable(), unit: z.string().nullable(), metrics, stores: z.array(row), daily: z.array(day).length(30),
   evidence: z.array(z.object({ kind: z.enum(["stock", "sale"]), at: z.string(), rawStore: z.string(), store: z.string(), variant: z.string().nullable(),
-    quantity: nullableDecimal, amount: nullableDecimal, price: nullableDecimal, source: z.string().nullable(), priceAt: z.string().nullable(), document: z.string().nullable(), line: z.number().int().nullable() })) });
+    quantity: nullableDecimal, amount: nullableDecimal, price: nullableDecimal, source: z.string().nullable(), priceAt: z.string().nullable(), document: z.string().nullable(), line: z.number().int().nullable(),
+    priceKind: z.string().nullable().optional(), priceScope: z.enum(["store", "city", "network"]).nullable().optional() })) });
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const file = z.object({ name: z.string(), sha256: hash });
 const manifestSchema = z.object({ ...period, version: z.literal(1), currency: z.literal("KZT"), coverage,
@@ -47,6 +48,7 @@ function eligible(query: TurnoverRequest, customNorms: boolean) {
 /** Immutable private files are accepted only for the exact full-month selection. */
 export function createTurnoverMonthReader(options: { directory?: string; manifestSha256?: string; generation: () => Promise<string | null> }) {
   const unavailable = () => new ReportUnavailableError("Подготовленный ноябрьский отчёт недоступен: проверьте период, поколение и контрольные суммы.");
+  const deliveryGeneration = (generation: string) => `${generation}@${options.manifestSha256}`;
   const inside = (root: string, file: string) => { const relative = path.relative(root, file); return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative); };
   async function bytes(root: string, name: string, expected: string) {
     const address = await realpath(path.join(root, name));
@@ -82,7 +84,7 @@ export function createTurnoverMonthReader(options: { directory?: string; manifes
         const complete = [report.metrics, ...report.stores.map(r=>r.metrics), ...report.units.map(r=>r.metrics), ...report.skus.map(r=>r.metrics)]
           .every(m => [m.opening,m.closing,m.average,m.netCost,m.netRevenue,m.purchases].every(a => a.value !== null));
         if (report.status === "complete" && !complete) throw unavailable();
-        return report;
+        return { ...report, generation: deliveryGeneration(manifest.generation) };
       } catch { throw unavailable(); }
     },
     async workbook(query: TurnoverRequest, customNorms = false, expectedGeneration?: string): Promise<Buffer | null> {
@@ -92,7 +94,7 @@ export function createTurnoverMonthReader(options: { directory?: string; manifes
       }
       try {
         const { root, manifest } = await open();
-        if (expectedGeneration && expectedGeneration !== manifest.generation) throw unavailable();
+        if (expectedGeneration && expectedGeneration !== deliveryGeneration(manifest.generation)) throw unavailable();
         const payload = await bytes(root, manifest.workbook.name, manifest.workbook.sha256);
         const book = new ExcelJS.Workbook();
         // ExcelJS 4.4's Buffer declaration differs from Node's; its loader accepts Node buffers without copying.
@@ -106,13 +108,13 @@ export function createTurnoverMonthReader(options: { directory?: string; manifes
       try {
         const request = turnoverMonthItemQuery.parse(query);
         const { root, manifest } = await open();
-        if (request.generation !== manifest.generation) throw unavailable();
+        if (request.generation !== deliveryGeneration(manifest.generation)) throw unavailable();
         const entry = manifest.items[request.sku];
         if (!entry) throw unavailable();
         const result = itemSchema.parse(JSON.parse((await bytes(root, entry.name, entry.sha256)).toString("utf8")));
         if (result.sku !== request.sku || result.generation !== manifest.generation) throw unavailable();
         checkDates(result.daily);
-        return result;
+        return { ...result, generation: deliveryGeneration(manifest.generation) };
       } catch { throw unavailable(); }
     }
   };

@@ -35,15 +35,17 @@ function MoneyRows({ rows, onItem }: { rows: MonthRow[]; onItem?: (key: string) 
     <td>{row.metrics.turnoverDays === null ? "—" : number.format(Number(row.metrics.turnoverDays))}</td></tr>)}</tbody></table></div>;
 }
 
-function DailyRows({ days }: { days: MonthDay[] }) {
+function DailyRows({ days, unit }: { days: MonthDay[]; unit?: string | null }) {
   return <div className="turnover-month-table"><table><thead><tr><th scope="col">День</th><th scope="col">Снимок</th>
+    {unit !== undefined && <th scope="col">Остаток, {unit ?? "единица не указана"}</th>}
     <th scope="col">Остаток, ₸</th><th scope="col">Выручка до возвратов, ₸</th><th scope="col">Возвраты, ₸</th><th scope="col">Выручка нетто, ₸</th><th scope="col">Себестоимость нетто, ₸</th><th scope="col">Поступления, ₸</th>
   </tr></thead><tbody>{days.map(day => <tr key={day.date}><th scope="row">{day.date.slice(8)}.11</th><td>{day.stockDate}</td>
+    {unit !== undefined && <td>{day.quantity?.value == null ? "—" : quantity.format(Number(day.quantity.value))}</td>}
     {(["closing","grossRevenue","refundRevenue","netRevenue","netCost","purchases"] as const).map(key => <td key={key}><Money value={day[key]} /></td>)}</tr>)}</tbody></table></div>;
 }
 
-function UnitRows({ rows }: { rows: MonthRow[] }) {
-  return <div className="turnover-month-table"><table><thead><tr><th scope="col">Единица</th><th scope="col">Начало 01.11</th><th scope="col">Конец 01.12</th>
+function UnitRows({ rows, heading = "Единица" }: { rows: MonthRow[]; heading?: string }) {
+  return <div className="turnover-month-table"><table><thead><tr><th scope="col">{heading}</th><th scope="col">Начало 01.11</th><th scope="col">Конец 01.12</th>
     <th scope="col">Средний запас</th><th scope="col">Продажи</th><th scope="col">Возвраты</th><th scope="col">Поступления</th></tr></thead><tbody>
     {rows.map(row => <tr key={row.key}><th scope="row">{row.label}</th>{(["opening","closing","average","saleQty","returnQty","purchaseQty"] as const).map(key => {
       const value = row.metrics.quantity?.[key]; return <td key={key}>{value?.value === null || !value ? "—" : quantity.format(Number(value.value))}</td>;
@@ -65,19 +67,22 @@ function ItemDetail({ period, sku, onClose }: { period: TurnoverMonthReport; sku
     return () => control.abort();
   }, [period.from, period.to, period.generation, sku]);
   const report = state.report;
-  const sourceNames: Record<string, string> = { "accounting-register": "Регистр себестоимости", "accounting-document": "Установка себестоимости", recount: "Расчётная: пересчёт", "purchase-list": "Расчётная: закупочный прайс" };
+  const sourceNames: Record<string, string> = { "accounting-register": "Регистр себестоимости", "accounting-document": "Установка себестоимости", recount: "Расчётная: пересчёт", "purchase-list": "Расчётная: закупочный прайс", "purchase-month": "Расчётная: месячная закупочная цена" };
+  const scopeNames = { store: "Своя точка", city: "Точка своего города", network: "Другая точка сети" };
   return <section ref={detail} tabIndex={-1} className="turnover-month-detail" aria-label="Детализация SKU">
     <button type="button" className="turnover-button" onClick={onClose}>Закрыть детализацию SKU</button>
     {state.error ? <p role="alert">{state.error}</p> : !report ? <p role="status">Загружаем подтверждённые исходные строки…</p> : <>
       <h3>{report.name}</h3><p>{report.sku} · {report.unit ?? "Единица не указана"}</p>
-      <MoneyRows rows={report.stores} /><DailyRows days={report.daily} />
+      <MoneyRows rows={report.stores} />
+      <UnitRows rows={report.stores} heading={`Магазин · ${report.unit ?? "единица не указана"}`} />
+      <DailyRows days={report.daily} unit={report.unit} />
       <details><summary>Происхождение цен и недоступная стоимость · {number.format(report.evidence.length)} строк</summary>
-        <p>Цена применяется к исходному магазину, SKU и характеристике до объединения адресов. Дата оценки не позже движения; снимки используют цены строго до полуночи.</p>
+        <p>Цена применяется к исходному магазину, SKU и характеристике до объединения адресов. Исторические цены не позже движения; для снимка — строго до полуночи. Отдельно отмеченная месячная оценка использует последнюю закупочную цену на 02.12.2026 на весь ноябрь, включая декабрьские цены.</p>
         <div className="turnover-month-table"><table><thead><tr><th scope="col">Время / вид</th><th scope="col">Исходный магазин / характеристика</th><th scope="col">Количество</th><th scope="col">Цена, ₸</th><th scope="col">Источник / документ / строка</th><th scope="col">Дата цены</th></tr></thead>
           <tbody>{report.evidence.slice(page*100,page*100+100).map((row,index) => <tr key={index}><td>{row.at}<small>{row.kind === "stock" ? "Остаток" : "Движение"}</small></td>
             <td className="turnover-month-id">{row.rawStore}<small>{row.variant === "" ? "Без характеристики" : row.variant ?? "Характеристика не подтверждена"}</small></td>
             <td>{row.quantity === null ? "—" : quantity.format(Number(row.quantity))}</td><td>{row.price === null ? "Нет подтверждённой цены" : number.format(Number(row.price))}</td>
-            <td className="turnover-month-id">{row.source ? sourceNames[row.source] ?? row.source : "Стоимость недоступна"}<small>{row.document ?? "—"}{row.line === null ? "" : ` · строка ${row.line}`}</small></td><td>{row.priceAt ?? "—"}</td></tr>)}</tbody></table></div>
+            <td className="turnover-month-id">{row.source ? sourceNames[row.source] ?? row.source : "Стоимость недоступна"}{row.priceKind && <small>{row.priceKind}{row.priceScope ? ` · ${scopeNames[row.priceScope]}` : ""}</small>}<small>{row.document ?? "—"}{row.line === null ? "" : ` · строка ${row.line}`}</small></td><td>{row.priceAt ?? "—"}</td></tr>)}</tbody></table></div>
         <div className="turnover-month-controls"><button type="button" className="turnover-button" disabled={!page} onClick={() => setPage(p=>p-1)}>Предыдущие цены</button>
           <span>{page+1} / {Math.max(1,Math.ceil(report.evidence.length/100))}</span>
           <button type="button" className="turnover-button" disabled={(page+1)*100>=report.evidence.length} onClick={() => setPage(p=>p+1)}>Следующие цены</button></div>
@@ -94,7 +99,7 @@ export function TurnoverMonthView({ report }: { report: TurnoverMonthReport }) {
   const rows = useMemo(() => report.skus.filter(row => !search.trim() || `${row.key} ${row.label}`.toLocaleLowerCase("ru").includes(search.trim().toLocaleLowerCase("ru")))
     .sort((a,b)=>a.label.localeCompare(b.label,"ru") || a.key.localeCompare(b.key)), [report.skus,search]);
   return <div className="turnover-preview-scroll turnover-month" tabIndex={0} aria-label="Полный ноябрь: суммы, остатки и детализация">
-    <p className="turnover-month-status"><strong>1–30 ноября 2026 · 30 дней</strong> · {report.status === "complete" ? "Полный" : "Полный период · неполная стоимость"}</p>
+    <p className="turnover-month-status"><strong>1–30 ноября 2026 · 30 дней</strong> · {report.status === "complete" ? (labels.some(([key]) => report.metrics[key].estimated > 0) ? "Полный · содержит расчётную оценку" : "Полный") : "Полный период · есть неподтверждённые данные"}</p>
     <p>Остаток на начало: 01.11 00:00 · на конец: 01.12 00:00. Розница, чеки и поставки: 30/30 дней · остатки: 31/31 снимок.</p>
     <MetricTable metrics={report.metrics} />
     <details className="turnover-month-method"><summary>Методика и ограничения · видны для всей сети</summary><p>{report.method}</p><ul>{report.warnings.map(value=><li key={value}>{value}</li>)}</ul></details>
