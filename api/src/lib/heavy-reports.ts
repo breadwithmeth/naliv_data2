@@ -5,8 +5,10 @@ import { checkReportMemory } from './report-memory.js';
 import { ReportUnavailableError } from './http.js';
 
 export type HeavyReport = {
-  kind: 'turnover-preview' | 'turnover-row' | 'turnover-xlsx' | 'compensation-preview' | 'compensation-xlsx';
+  kind: 'turnover-preview' | 'turnover-row' | 'turnover-xlsx' | 'turnover-month-item' | 'compensation-preview' | 'compensation-xlsx';
   query: unknown;
+  customNorms?: boolean;
+  expectedGeneration?: string;
 };
 export type WorkerMessage = { headers: Record<string, string> } | { error: string; statusCode: number; code?: string };
 

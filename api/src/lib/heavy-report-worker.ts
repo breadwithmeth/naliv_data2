@@ -34,7 +34,7 @@ process.once('message', async (job: HeavyReport) => {
       await writeReportJson(report, body);
     } else {
       await assertReloadReady({kind: 'all'});
-      await deliverTurnover(job.kind, job.query, body, headers);
+      await deliverTurnover(job.kind, job.query, body, headers, { customNorms: job.customNorms, expectedGeneration: job.expectedGeneration });
     }
     if (!body.writableEnded) body.end();
     await finished(body);

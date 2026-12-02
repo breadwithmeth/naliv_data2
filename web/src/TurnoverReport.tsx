@@ -9,6 +9,8 @@ import type {
 } from "./api";
 import { formatNumber } from "./format";
 import { TurnoverPreviewTable } from "./TurnoverPreviewTable";
+import { TurnoverMonthView } from "./TurnoverMonthView";
+import type { TurnoverMonthReport } from "../../api/src/services/turnover-month-types";
 
 const DAY_MS = 86_400_000;
 type ReportFormat = "sample" | "stores";
@@ -31,7 +33,7 @@ type ReportState =
   | { status: "idle" }
   | { status: "loading"; requestKey: string; transfer: ReportTransfer }
   | { status: "error"; requestKey: string; message: string }
-  | { status: "ready"; requestKey: string; request: TurnoverRequest; report: TurnoverPreview };
+  | { status: "ready"; requestKey: string; request: TurnoverRequest; report: TurnoverPreview | TurnoverMonthReport };
 
 function dateNumber(value: string | undefined): number | null {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -164,7 +166,7 @@ function previewDate(value: string, exclusive = false): string {
 }
 
 function ReportDialog({ report, period, open, onClose, opener }: {
-  report: TurnoverPreview; period: string; open: boolean;
+  report: TurnoverPreview | TurnoverMonthReport; period: string; open: boolean;
   onClose: () => void; opener: RefObject<HTMLButtonElement | null>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -198,7 +200,7 @@ function ReportDialog({ report, period, open, onClose, opener }: {
       </div>
       <button ref={closeButton} type="button" className="turnover-button" onClick={onClose}>Закрыть</button>
     </header>
-    <TurnoverPreviewTable report={report} open={open} />
+    {"kind" in report ? <TurnoverMonthView report={report} /> : <TurnoverPreviewTable report={report} open={open} />}
   </dialog>;
 }
 
@@ -321,7 +323,7 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
     const transfer = new ReportTransfer();
     setExcel({ status: "loading", transfer });
     try {
-      const result = await api.turnoverWorkbook(ready.request, requestController.signal, transfer);
+      const result = await api.turnoverWorkbook(ready.request, requestController.signal, transfer, "kind" in ready.report ? ready.report.generation : undefined);
       if (!isCurrent()) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
@@ -353,7 +355,8 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
     setExcel({ status: "idle" });
   }
 
-  const period = ready ? `${previewDate(ready.report.params.from)} — ${previewDate(ready.report.params.to, true)}` : "";
+  const actual = ready ? "kind" in ready.report ? ready.report : ready.report.params : null;
+  const period = actual ? `${previewDate(actual.from)} — ${previewDate(actual.to, true)}` : "";
 
   return <section className="reports-section turnover-workspace" aria-labelledby={headingId}>
     <div className="turnover-heading">
@@ -441,7 +444,7 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
             <Download size={17} aria-hidden="true" />{downloading ? "Формируем Excel…" : "Скачать Excel"}
           </button>
           {downloading && <button type="button" className="turnover-button" onClick={cancelExcel}>Отменить</button>}
-          <p className="turnover-note" role="status">{period} · строк: {formatNumber(ready.report.rows.length)}</p>
+          <p className="turnover-note" role="status">{period} · строк: {formatNumber("kind" in ready.report ? ready.report.skus.length : ready.report.rows.length)}</p>
           {excel.status === "loading" && <ReportProgress transfer={excel.transfer} excel />}
         </> : current?.status === "loading" ? <>
           <ReportProgress transfer={current.transfer} />
