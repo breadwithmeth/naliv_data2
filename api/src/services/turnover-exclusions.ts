@@ -3,6 +3,8 @@ const plasticBottle = new RegExp(String.raw`^(?:пластиковая буты�
 const brandedCup = new RegExp(String.raw`^(?:стакан фирменный|фирменный стакан)(?: \(шейкер\)| одноразовый| со льдом(?: и крышкой)?)?${size}$`, "iu");
 const brandedMaterialCup = new RegExp(String.raw`^(?:(?:двухслойный )?бумажный стакан(?: крафт)?|стакан пластик)${size} фирменный$`, "iu");
 const brandedMaika = /^майка (?:фирменная|ч[её]рная налив)$/iu;
+const outletBrushes = /^[её]ршики для \S/iu;
+const deliveryService = /^услуга доставки$/iu;
 
 // A supply can follow catalogue modifiers (colour, dimensions, pack count),
 // but not another product such as «Сок с трубочкой» or «Шпроты (прозрачная крышка)».
@@ -34,5 +36,6 @@ function isSupply(title: string): boolean {
 export function isExcludedTurnoverItem(name: string | null | undefined): boolean {
   if (!name) return false;
   const title = name.trim().replace(/\s+/gu, " ");
-  return plasticBottle.test(title) || brandedCup.test(title) || brandedMaterialCup.test(title) || brandedMaika.test(title) || isSupply(title);
+  return plasticBottle.test(title) || brandedCup.test(title) || brandedMaterialCup.test(title) || brandedMaika.test(title)
+    || outletBrushes.test(title) || deliveryService.test(title) || isSupply(title);
 }

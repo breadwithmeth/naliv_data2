@@ -68,3 +68,14 @@ test("turnover does not exclude items without a recognizable catalog name", () =
   assert.equal(isExcludedTurnoverItem(null), false);
   assert.equal(isExcludedTurnoverItem(undefined), false);
 });
+
+test("outlet cleaning brushes and delivery services do not enter turnover", () => {
+  for (const name of [
+    "Ёршики для Маркса", "Ершики для Сатпаева 21",
+    "  ЁРШИКИ  ДЛЯ\u00a0Гоголя 57 ", "Услуга доставки", " УСЛУГА  ДОСТАВКИ "
+  ]) assert.equal(isExcludedTurnoverItem(name), true, name);
+  for (const name of [
+    "Ершик для колбы Black", 'Ершик для шахты "Толстый"', "Рыба ВЯЛ Берш потрошеный кг.",
+    "Набор с услугой доставки", "Ёршики"
+  ]) assert.equal(isExcludedTurnoverItem(name), false, name);
+});

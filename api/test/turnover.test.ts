@@ -432,13 +432,31 @@ test("default turnover population is filtered before daily, grouping and totals,
     assert.equal(raw.excludedIncompleteRows, 0);
     assert.equal(raw.totals.overall.periodSales.cost, null);
     assert.equal(raw.rows.find(row => row.sku === "zero-sales")!.turnoverQtyDays, null);
-    firstItemName = "Пластиковая бутылка 1л";
-    const withoutBottle = await getTurnoverReport({ ...request, includeIncomplete: true }, reloadReader);
-    assert.equal(withoutBottle.rows.some(row => row.sku === "complete"), false);
-    assert.equal(withoutBottle.options.skus.some(option => option.key === "complete"), false);
-    assert.equal(withoutBottle.totals.overall.closingQty, 30);
-    assert.equal(withoutBottle.totals.overall.periodSales.quantity, 3);
-    firstItemName = "complete";
+    await t.test("excluded outlet supplies and delivery cannot enter totals, options, exact SKU or Excel", async () => {
+      try {
+        for (const name of ["Пластиковая бутылка 1л", "Ёршики для Маркса", "Услуга доставки"]) {
+          firstItemName = name;
+          const selection = { ...request, includeIncomplete: true };
+          const withoutItem = await getTurnoverReport(selection, reloadReader);
+          assert.equal(withoutItem.rows.some(row => row.sku === "complete"), false, name);
+          assert.equal(withoutItem.options.skus.some(option => option.key === "complete"), false, name);
+          assert.equal(withoutItem.totals.overall.closingQty, 30, name);
+          assert.equal(withoutItem.totals.overall.periodSales.quantity, 3, name);
+          assert.equal((await getTurnoverReport({ ...selection, sku: "complete" }, reloadReader)).rows.length, 0, name);
+          const preview = await getTurnoverPreview(selection, reloadReader);
+          assert.equal(preview.rows.some(row => row.sku === "complete"), false, name);
+          assert.equal(preview.totals.overall.closingQty, 30, name);
+          const output = new PassThrough();
+          const [bytes] = await Promise.all([buffer(output), deliverTurnover("turnover-xlsx", selection, output, () => {})]);
+          const book = new ExcelJS.Workbook();
+          await book.xlsx.load(bytes);
+          const names = new Set<ExcelJS.CellValue>();
+          book.getWorksheet("Оборачиваемость")!.eachRow(row => row.eachCell(cell => { names.add(cell.value); }));
+          assert.equal(names.has(name), false, name);
+          assert.equal(names.has("missing-cost"), true, name);
+        }
+      } finally { firstItemName = "complete"; }
+    });
     await t.test("an excluded branch cannot reappear in a workbook or through an exact SKU request", async () => {
       blockFirstItemByParent = true;
       firstItemName = "Напиток из бара";
