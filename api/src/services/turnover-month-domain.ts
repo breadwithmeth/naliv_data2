@@ -1,8 +1,9 @@
 import { Prisma } from "@prisma/client";
 import { ReportUnavailableError } from "../lib/http.js";
-import type { MonthAmount, MonthMetrics, MonthDay, MonthCoverage, MonthEvidence, MonthRow, TurnoverMonthItem, TurnoverMonthReport } from "./turnover-month-types.js";
+import type { MonthAmount, MonthMetrics, MonthDay, MonthCoverage, MonthEvidence, MonthRow, MonthFilters, MonthStoreSkuRow, TurnoverMonthItem, TurnoverMonthReport } from "./turnover-month-types.js";
 
 export const MONTH_FROM = "2026-11-01", MONTH_TO = "2026-12-01", MONTH_CUTOFF = "2026-12-03 00:00:00";
+export const DEFAULT_MONTH_FILTERS: MonthFilters = { store: [], category: [], storeScope: "retail", excludeZero: false, includeIncomplete: false, splitByStore: false };
 // Isolated precision: never change the application's shared Decimal constructor.
 const D = Prisma.Decimal.clone({ precision: 28, rounding: Prisma.Decimal.ROUND_HALF_EVEN });
 type Decimal = Prisma.Decimal;
@@ -16,11 +17,11 @@ export type MonthRecount = MonthPrice & { quantities: [string | null, string | n
 export type MonthStock = { at: string; store: string; sku: string; variant: string | null; quantity: string | null };
 export type MonthSale = { at: string; store: string; sku: string; variant: string | null; saleQty: string | null; returnQty: string | null; gross: string | null; refund: string | null };
 export type MonthPurchase = { at: string; store: string; sku: string; quantity: string | null; amount: string | null };
-export type MonthFacts = { stock: MonthStock[]; sales: MonthSale[]; purchases: MonthPurchase[]; prices: MonthPrice[]; recounts: MonthRecount[] };
-export type MonthSource = { generation: string; cards: MonthCard[]; stores: MonthStore[];
+export type MonthFacts = { stock: MonthStock[]; sales: MonthSale[]; purchases: MonthPurchase[]; prices: MonthPrice[]; recounts: MonthRecount[]; activeSkus?: string[] };
+export type MonthSource = { generation: string; cards: MonthCard[]; stores: MonthStore[]; donorStores?: MonthStore[];
   kinds: { key: string; name: string; procurement: boolean; currency: string | null }[];
   snapshots: string[]; coverage: MonthCoverage; batches: (sku?: string) => AsyncIterable<MonthFacts> };
-export type MonthRead = <T>(consume: (source: MonthSource) => Promise<T>) => Promise<T>;
+export type MonthRead = <T>(consume: (source: MonthSource) => Promise<T>, filters?: MonthFilters) => Promise<T>;
 export const MONTH_DATES = Array.from({ length: 31 }, (_, i) => i === 30 ? MONTH_TO : `2026-11-${String(i + 1).padStart(2, "0")}`);
 const dayIndex = new Map(MONTH_DATES.map((date, index) => [date, index]));
 const acceptedCurrencies: Record<string, true> = { kzt: true, "398": true, "тенге": true, "казахстанскийтенге": true, "казахстанский тенге": true };
@@ -63,13 +64,18 @@ class Valuation {
   private estimates = new Map<string, Point[]>();
   private monthly = new Map<string, Point>();
   private assigned: Set<string>;
+  private donorKinds: Set<string>;
+  private donors: MonthStore[];
   private stores: Map<string, MonthStore>;
   private kinds: Map<string, MonthSource["kinds"][number]>;
   private cache = new Map<string, Point | null>();
   constructor(source: MonthSource, facts: MonthFacts) {
     this.stores = new Map(source.stores.map(r => [r.key, r]));
     this.kinds = new Map(source.kinds.map(r => [r.key, r]));
-    this.assigned = new Set(source.stores.map(r => r.priceKind).filter((k): k is string => !!k && this.kinds.get(k)?.procurement === true));
+    this.donors = source.donorStores ?? source.stores;
+    this.donorKinds = new Set(this.donors.map(r => r.priceKind).filter((k): k is string => !!k && this.kinds.get(k)?.procurement === true));
+    this.assigned = new Set(this.donorKinds);
+    for (const store of source.stores) if (store.priceKind && this.kinds.get(store.priceKind)?.procurement) this.assigned.add(store.priceKind);
     for (const row of facts.prices) {
       const at = stamp(row.at);
       if (row.priority !== null) {
@@ -108,8 +114,8 @@ class Valuation {
     const identity = key(store, sku, variant);
     if (this.cache.has(identity)) return this.cache.get(identity)!;
     const original = this.stores.get(store);
-    const cityKinds = new Set([...this.stores.values()].filter(r => original?.city && r.city === original.city).map(r => r.priceKind).filter((k): k is string => !!k && this.assigned.has(k)));
-    const tiers: ["store" | "city" | "network", Iterable<string>][] = [["store", original?.priceKind && this.assigned.has(original.priceKind) ? [original.priceKind] : []], ["city", cityKinds], ["network", this.assigned]];
+    const cityKinds = new Set(this.donors.filter(r => original?.city && r.city === original.city).map(r => r.priceKind).filter((k): k is string => !!k && this.donorKinds.has(k)));
+    const tiers: ["store" | "city" | "network", Iterable<string>][] = [["store", original?.priceKind && this.assigned.has(original.priceKind) ? [original.priceKind] : []], ["city", cityKinds], ["network", this.donorKinds]];
     let chosen: Point | null = null;
     for (const [scope, kinds] of tiers) {
       const candidates = [...kinds].map(k => this.monthly.get(key(k, sku, variant))).filter((p): p is Point => !!p);
@@ -182,7 +188,11 @@ export type MonthMonthlyEvidence = MonthMissingEvidence & { storeLabel: string }
 export type MonthEvidenceBatch = { missing: MonthMissingEvidence[]; monthly: MonthMonthlyEvidence[] };
 export type MonthEvidenceSink = (batch: MonthEvidenceBatch) => Promise<void>;
 export type MonthCalculation = { report: TurnoverMonthReport; item: TurnoverMonthItem | null };
-export async function calculateTurnoverMonth(source: MonthSource, generation: string, selected?: string, evidenceSink?: MonthEvidenceSink): Promise<MonthCalculation> {
+function hasCompleteAmounts(metrics: MonthMetrics) {
+  return [metrics.opening, metrics.closing, metrics.average, metrics.grossRevenue, metrics.refundRevenue, metrics.netRevenue, metrics.netCost, metrics.purchases].every(value => value.value !== null)
+    && metrics.quantity !== null && Object.values(metrics.quantity).every(value => value.value !== null);
+}
+export async function calculateTurnoverMonth(source: MonthSource, generation: string, selected?: string, evidenceSink?: MonthEvidenceSink, filters: MonthFilters = DEFAULT_MONTH_FILTERS): Promise<MonthCalculation> {
   if (source.snapshots.length !== 31 || MONTH_DATES.some((date, i) => source.snapshots[i] !== date)
     || source.coverage.retailDays !== 30 || source.coverage.chequeDays !== 30 || source.coverage.receiptDays !== 30 || source.coverage.balanceDates !== 31)
     throw new ReportUnavailableError("Неполное покрытие ноября: необходимы 31 проверенный снимок и все дни движений.");
@@ -190,16 +200,27 @@ export async function calculateTurnoverMonth(source: MonthSource, generation: st
   const labels = new Map(source.stores.map(s => [s.physical, s.label]));
   const network = new Totals(), byStore = new Map<string, Totals>(), byUnit = new Map<string, Totals>();
   const unitCards = new Map<string, MonthCard>(), skus: MonthRow[] = [];
-  let detail: TurnoverMonthItem | null = null, completeQuantities = true;
+  const storeSkus: MonthStoreSkuRow[] = [];
+  let detail: TurnoverMonthItem | null = null, completeQuantities = true, hiddenSkus = 0, population = 0;
   const get = (map: Map<string, Totals>, k: string) => { let value = map.get(k); if (!value) { value = new Totals(); map.set(k, value); } return value; };
   for await (const facts of source.batches(selected)) {
+    let active: Set<string> | undefined;
+    if (filters.excludeZero) {
+      active = new Set(facts.activeSkus);
+      const mark = (sku: string, values: (string | null)[]) => {
+        if (values.some(value => { const n = number(value); return n === null || !n.isZero(); })) active!.add(sku);
+      };
+      for (const row of facts.stock) mark(row.sku, [row.quantity]);
+      for (const row of facts.sales) mark(row.sku, [row.saleQty, row.returnQty, row.gross, row.refund]);
+      for (const row of facts.purchases) mark(row.sku, [row.quantity, row.amount]);
+    }
     const valuation = new Valuation(source, facts);
     const localSku = new Map<string, { totals: Totals; stores: Map<string, Totals>; evidence: MonthEvidence[] }>();
     const monthlySeen = new Set<string>();
     const missing: MonthMissingEvidence[] = [], monthly: MonthMonthlyEvidence[] = [];
     for (const [kind, rows] of [["stock", facts.stock], ["sale", facts.sales], ["purchase", facts.purchases]] as const) for (const fact of rows) {
       const store = stores.get(fact.store);
-      if (!store || selected && fact.sku !== selected) continue;
+      if (!store || selected && fact.sku !== selected || active && !active.has(fact.sku)) continue;
       const sku = fact.sku, card = cards.get(sku), unit = card?.unitKey && card.unit ? card.unitKey : null, token = unit ?? `unknown:${sku}`;
       let entry = localSku.get(sku); if (!entry) { entry = { totals: new Totals(), stores: new Map(), evidence: [] }; localSku.set(sku, entry); }
       if (card) unitCards.set(token, card);
@@ -241,22 +262,37 @@ export async function calculateTurnoverMonth(source: MonthSource, generation: st
     for (const [sku, entry] of localSku) {
       const card = cards.get(sku), metrics = entry.totals.render();
       const name = card?.name ?? (sku === "__unknown__" ? "Номенклатура не указана" : `Номенклатура ${sku}`);
-      skus.push({ key: sku, label: name, group: card?.group ?? null, unit: card?.unit ?? null, metrics });
-      completeQuantities &&= !!card?.name && !!card.unit && !!card.unitKey && metrics.quantity !== null && Object.values(metrics.quantity).every(v => v.value !== null);
+      population++;
+      const knownUnit = !!card?.name && !!card.unit && !!card.unitKey;
+      if (filters.includeIncomplete || knownUnit && hasCompleteAmounts(metrics))
+        skus.push({ key: sku, label: name, group: card?.group ?? null, unit: card?.unit ?? null, metrics });
+      else hiddenSkus++;
+      if (filters.splitByStore) for (const [store, totals] of entry.stores) {
+        const storeMetrics = totals.render();
+        if (filters.includeIncomplete || knownUnit && hasCompleteAmounts(storeMetrics)) storeSkus.push({
+          key: key(store, sku), sku, store, storeLabel: labels.get(store) ?? store,
+          label: name, group: card?.group ?? null, unit: card?.unit ?? null, metrics: storeMetrics
+        });
+      }
+      completeQuantities &&= knownUnit && metrics.quantity !== null && Object.values(metrics.quantity).every(v => v.value !== null);
       if (selected) detail = { kind: "month-item", from: MONTH_FROM, to: MONTH_TO, generation, sku, name, group: card?.group ?? null, article: card?.article ?? null, unit: card?.unit ?? null, metrics,
         stores: [...entry.stores].map(([key, t]) => ({ key, label: labels.get(key) ?? key, metrics: t.render() })), daily: entry.totals.days(), evidence: entry.evidence };
     }
     if (evidenceSink) await evidenceSink({ missing, monthly });
   }
   skus.sort((a, b) => a.label.localeCompare(b.label, "ru") || compare(a.key, b.key));
-  const metrics = network.render(), complete = skus.length > 0 && completeQuantities && [metrics.opening, metrics.closing, metrics.average, metrics.netCost, metrics.netRevenue, metrics.purchases].every(v => v.value !== null);
+  storeSkus.sort((a, b) => a.storeLabel.localeCompare(b.storeLabel, "ru") || a.label.localeCompare(b.label, "ru") || compare(a.key, b.key));
+  const metrics = network.render(), complete = completeQuantities && [metrics.opening, metrics.closing, metrics.average, metrics.netCost, metrics.netRevenue, metrics.purchases].every(v => v.value !== null);
   const warnings: string[] = [];
+  if (!population) warnings.push("По выбранным фильтрам данных нет.");
+  if (hiddenSkus) warnings.push(`Скрыто строк SKU без полного расчёта: ${hiddenSkus}. Включите «Включить строки без полного расчёта», чтобы их увидеть. Сводные суммы и пропуски учитывают весь выбранный отбор, а не только видимые строки.`);
   if (source.coverage.outOfMonthCheques) warnings.push(`${source.coverage.outOfMonthCheques} чеков ноября относятся к ${source.coverage.outOfMonthShifts} розничным отчётам вне ноября; повторно в продажи ноября не включаются.`);
   if (!completeQuantities) warnings.push("Есть неподтверждённые количества или единицы; неизвестная единица не превращается в штуки.");
   if ([metrics.opening, metrics.closing, metrics.average, metrics.netCost, metrics.netRevenue, metrics.purchases].some(v => v.value === null)) warnings.push("Пропущенная цена или количество — неизвестная полная сумма, не ноль; известная часть показана отдельно.");
   warnings.push("Денежные суммы с оценочными ценами помечены как расчётные; происхождение доступно по SKU.");
   const report: TurnoverMonthReport = { kind: "month-close", from: MONTH_FROM, to: MONTH_TO, openingDate: MONTH_FROM, closingDate: MONTH_TO, generation, currency: "KZT", status: complete ? "complete" : "partial", metrics, coverage: source.coverage,
-    method: "Средний запас: сумма дневных запасов сети на конец дня; только положительные значения, первый и последний дни имеют вес ½. Начало 01.11 — отдельно. Дни оборота = 30 × средний запас / себестоимость нетто при положительном знаменателе. Подтверждённая бухгалтерская себестоимость имеет приоритет. Последняя известная назначенная закупочная цена на 02.12.2026 применяется как месячная расчётная оценка на весь ноябрь: исходная точка → город → другая точка сети. Фактическая дата цены сохраняется. Пересчёт и закупочный прайс не являются бухгалтерской себестоимостью.",
+    filters, storeSkus,
+    method: "Средний запас: сумма дневных запасов в выбранном отборе на конец дня; только положительные значения, первый и последний дни имеют вес ½. Начало 01.11 — отдельно. Дни оборота = 30 × средний запас / себестоимость нетто при положительном знаменателе. Подтверждённая бухгалтерская себестоимость имеет приоритет. Последняя известная назначенная закупочная цена на 02.12.2026 применяется как месячная расчётная оценка на весь ноябрь: исходная точка → город → другая точка сети. Фильтр магазинов не ограничивает источники закупочных цен. Фактическая дата цены сохраняется. Пересчёт и закупочный прайс не являются бухгалтерской себестоимостью.",
     warnings, stores: [...byStore].map(([key, t]) => ({ key, label: labels.get(key) ?? key, unit: null, metrics: t.render() })).sort((a, b) => a.label.localeCompare(b.label, "ru")),
     units: [...byUnit].map(([key, t]) => ({ key, label: unitCards.get(key)?.unit ?? `Единица не указана: ${unitCards.get(key)?.name ?? key.slice(8)}`, unit: unitCards.get(key)?.unit ?? null, metrics: t.render() })).sort((a, b) => compare(a.key, b.key)), skus, daily: network.days() };
   return { report, item: detail };

@@ -21,7 +21,7 @@ function fixture(facts: Partial<MonthFacts> = {}, cards = [card()]) {
     coverage: { retailDays: 30, chequeDays: 30, receiptDays: 30, balanceDates: 31, outOfMonthShifts: 0, outOfMonthCheques: 0 },
     async *batches(selected) {
       yield { stock: batch.stock.filter(r => !selected || r.sku === selected), sales: batch.sales.filter(r => !selected || r.sku === selected),
-        purchases: batch.purchases.filter(r => !selected || r.sku === selected), prices: batch.prices.filter(r => !selected || r.sku === selected), recounts: batch.recounts.filter(r => !selected || r.sku === selected) };
+        purchases: batch.purchases.filter(r => !selected || r.sku === selected), prices: batch.prices.filter(r => !selected || r.sku === selected), recounts: batch.recounts.filter(r => !selected || r.sku === selected), activeSkus: batch.activeSkus };
     }
   };
   const reader = createTurnoverMonthReader({ read: async consume => consume(source) });
@@ -73,7 +73,7 @@ test("missing quantities, missing prices and missing revenue remain separate unk
 
 test("unit identity prevents mixing different and unknown units without losing money or purchases", async () => {
   const f = fixture({ stock: [stock("1"), stock("2", "2026-11-01 00:00:00", other)], purchases: [{ at: "2026-11-02 00:00:00", store: "a", sku: other, quantity: "1.5", amount: "42.25" }], prices: [price(), price({ sku: other })] }, [card(), card(other, null)]);
-  const report = (await f.reader.summary(query))!;
+  const report = (await f.reader.summary({ ...query, includeIncomplete: true }))!;
   assert.equal(report.metrics.quantity, null);
   assert.equal(report.metrics.opening.value, "30");
   assert.equal(report.metrics.purchases.value, "42.25");
@@ -155,9 +155,10 @@ test("recount estimates require explicit base-unit price and both reconciled qua
   assert.equal((await f.reader.summary(query))!.metrics.opening.value, null);
 });
 
-test("non-month filters retain ordinary report paths without reading the month source", async () => {
+test("non-month periods and comparison/analytical modes retain their ordinary calculation", async () => {
   const reader = createTurnoverMonthReader({ read: async () => { throw Error("must not read"); } });
-  for (const changed of [{ to: "2026-11-30" }, { store: ["a"] }, { profile: "summary" as const }, { search: "Товар" }, { mode: "money" as const }]) {
+  for (const changed of [{ to: "2026-11-30" }, { comparisonFrom: "2026-10-01", comparisonTo: "2026-11-01" }, { risk: "deficit" as const }, { auditGroup: "audit" }, { groupBy: "day" as const },
+    { profile: "full" as const }, { horizon: 7 as const }, { horizon: 30 as const }, { mode: "money" as const }, { mode: "both" as const }]) {
     assert.equal(await reader.summary({ ...query, ...changed }), null);
     assert.equal(await reader.workbook({ ...query, ...changed }), null);
   }
@@ -264,4 +265,137 @@ test("a known packaged recount does not mask an earlier historical base-unit pri
   const f = fixture({ stock: [stock("2")], prices: [monthly("p", { at: "2026-10-01 00:00:00", price: "4" }), monthly("p", { price: "0" })],
     recounts: [{ ...price({ source: "recount", priority: null, at: "2026-10-31 00:00:00", price: "40" }), package: "box", quantities: ["2", "3"], amounts: ["80", "120"] }] });
   assert.equal((await f.reader.summary(query))!.metrics.opening.value, "8");
+});
+
+test("store breakdown uses full valuation before merging legal entities and exports the same rows", async () => {
+  const f = fixture({ stock: [stock("2"), stock("3", from, sku, "d"), stock("4", from, sku, "b")],
+    prices: [price(), price({ store: "d", price: "30" }), price({ store: "b", price: "7" })] });
+  f.source.stores.push({ ...f.source.stores[0]!, key: "d" });
+  const request = { ...query, profile: "summary" as const };
+  const report = (await f.reader.summary(request))!;
+  assert.equal(report.kind, "month-close");
+  assert.equal(report.metrics.opening.value, "138");
+  assert.deepEqual(new Map(report.storeSkus.map(row => [row.store, [row.metrics.opening.value, row.metrics.quantity!.opening.value]])),
+    new Map([["point", ["110", "5"]], ["near", ["28", "4"]]]));
+  const detail = await f.reader.item({ from, to, sku, generation: report.generation, filters: JSON.stringify(report.filters) });
+  assert.equal(detail.metrics.opening.value, "138");
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load((await f.reader.workbook(request, false, report.generation))! as unknown as Parameters<typeof book.xlsx.load>[0]);
+  const sheet = book.getWorksheet("SKU по магазинам")!;
+  assert.equal(sheet.getCell("B2").value, sku);
+  const amounts = new Map<string, unknown>();
+  sheet.eachRow((row, i) => { if (i > 1) amounts.set(row.getCell(1).text, row.getCell(6).value); });
+  assert.deepEqual(amounts, new Map([["г.Город ул. Первая", 110], ["г.Город ул. Вторая", 28]]));
+});
+
+test("selection generations canonicalize sets and bind detail and Excel to every filter", async () => {
+  const f = fixture({ stock: [stock("2")], prices: [price()] });
+  const filtered = { ...query, store: ["b", "a", "a"], category: ["folder"], warehouse: "warehouse", brand: "brand", search: " ТОВАР ", includeIncomplete: true, excludeZero: true, storeScope: "all" as const, profile: "summary" as const };
+  const report = (await f.reader.summary(filtered))!;
+  const equivalent = (await f.reader.summary({ ...filtered, store: ["a", "b"], search: "товар" }))!;
+  assert.equal(report.generation, equivalent.generation);
+  const detail = await f.reader.item({ from, to, sku, generation: report.generation, filters: report.filters });
+  assert.equal(detail.metrics.opening.value, "20");
+  for (const change of [{ store: ["a"] }, { category: [] }, { warehouse: undefined }, { brand: undefined }, { search: "" },
+    { includeIncomplete: false }, { excludeZero: false }, { storeScope: "retail" as const }, { profile: "sample" as const }, { sku: other }]) {
+    await assert.rejects(f.reader.workbook({ ...filtered, ...change }, false, report.generation), /поколение/);
+  }
+  await assert.rejects(f.reader.item({ from, to, sku, generation: report.generation }), /поколение/);
+  await assert.rejects(f.reader.item({ from, to, sku, generation: report.generation, filters: "{" }));
+});
+
+test("selected stores can use unselected retail donors without leaking donor facts or non-retail peer kinds", async () => {
+  const f = fixture({ stock: [stock("2"), stock("900", from, sku, "b")], prices: [monthly("q", { price: "12" }), monthly("office", { price: "90" })] });
+  f.source.donorStores = [...f.source.stores];
+  f.source.stores = [f.source.stores[0]!, { key: "office", physical: "office", name: "Офис", label: "Офис", city: "г.Город", priceKind: "office" }];
+  f.source.kinds.push({ key: "office", name: "office", procurement: true, currency: "KZT" });
+  const report = (await f.reader.summary({ ...query, store: ["point"] }))!;
+  assert.equal(report.metrics.opening.value, "24");
+  const detail = await f.reader.item({ from, to, sku, generation: report.generation, filters: report.filters });
+  assert.equal(detail.evidence[0]!.priceScope, "city");
+  assert.equal(detail.evidence[0]!.priceKind, "q");
+  assert.deepEqual(report.stores.map(r => r.key), ["point"]);
+});
+
+test("zero exclusion requires known zero components and does not hide returns, purchases or unknowns", async () => {
+  const extra = "33333333-3333-3333-3333-333333333333";
+  const f = fixture({ stock: [stock("0"), stock(null, from, other), stock("0", from, extra)],
+    activeSkus: [extra] }, [card(), card(other), card(extra)]);
+  const report = (await f.reader.summary({ ...query, excludeZero: true, includeIncomplete: true }))!;
+  assert.deepEqual(new Set(report.skus.map(r => r.key)), new Set([other, extra]));
+  assert.equal(report.status, "partial");
+  for (const facts of [{ sales: [sale("1", "1", { gross: "2", refund: "2" })] },
+    { purchases: [{ at: from, store: "a", sku, quantity: "1", amount: "2" }] }]) {
+    const r = (await fixture({ stock: [stock("0")], ...facts }).reader.summary({ ...query, excludeZero: true }))!;
+    assert.deepEqual(r.skus.map(row => row.key), [sku]);
+  }
+  const empty = (await fixture({ stock: [stock("0.000")] }).reader.summary({ ...query, excludeZero: true }))!;
+  assert.equal(empty.status, "complete");
+  assert.equal(empty.metrics.opening.value, "0");
+  assert.deepEqual(empty.skus, []);
+  assert.ok(empty.warnings.some(w => w.includes("данных нет")));
+});
+
+test("hiding incomplete SKU rows never hides their money gaps from totals or the workbook", async () => {
+  const f = fixture({ stock: [stock("2"), stock("3", from, other)], prices: [price()] }, [card(), card(other)]);
+  const hidden = (await f.reader.summary({ ...query, profile: "summary" }))!;
+  const shown = (await f.reader.summary({ ...query, profile: "summary", includeIncomplete: true }))!;
+  assert.deepEqual(hidden.skus.map(r => r.key), [sku]);
+  assert.deepEqual(hidden.storeSkus.map(r => r.sku), [sku]);
+  assert.deepEqual(new Set(shown.skus.map(r => r.key)), new Set([sku, other]));
+  assert.deepEqual(hidden.metrics, shown.metrics);
+  assert.equal(hidden.status, "partial");
+  assert.equal(hidden.metrics.opening.known, "20");
+  assert.equal(hidden.metrics.opening.missing, 1);
+  assert.ok(hidden.warnings.some(w => w.includes("Скрыто строк SKU")));
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load((await f.reader.workbook({ ...query, profile: "summary" }, false, hidden.generation))! as unknown as Parameters<typeof book.xlsx.load>[0]);
+  assert.equal(book.getWorksheet("Сеть")!.getCell("B2").value, null);
+  assert.equal(book.getWorksheet("Цена недоступна")!.getCell("A2").value, other);
+});
+
+test("Excel preserves large decimals and identifies known movement subtotals without inventing full totals", async () => {
+  const f = fixture({ stock: [stock("9007199254740993.125")], prices: [price({ price: "1" })],
+    sales: [sale("1", "0", { gross: "9007199254740993.10" })],
+    purchases: [{ at: "2026-11-02 00:00:00", store: "a", sku, quantity: "1", amount: "12.34" },
+      { at: "2026-11-02 00:00:00", store: "a", sku, quantity: "1", amount: null }] });
+  const request = { ...query, profile: "summary" as const, includeIncomplete: true };
+  const report = (await f.reader.summary(request))!;
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load((await f.reader.workbook(request, false, report.generation))! as unknown as Parameters<typeof book.xlsx.load>[0]);
+  const sheet = book.getWorksheet("SKU по магазинам")!;
+  const cell = (header: string) => {
+    let column = 0;
+    sheet.getRow(1).eachCell((cell, index) => { if (cell.text === header) column = index; });
+    assert.ok(column, header);
+    return sheet.getRow(2).getCell(column).value;
+  };
+  assert.equal(cell("Начало 01.11, ₸"), "9007199254740993.125");
+  assert.equal(cell("Начало 01.11"), "9007199254740993.125");
+  assert.equal(cell("Валовая выручка, ₸"), "9007199254740993.1");
+  assert.equal(cell("Поступления, ₸"), null);
+  assert.match(String(cell("Статус поступлений")), /известно 12\.34; пропусков данных: 1/);
+  assert.match(book.getWorksheet("Дни")!.getCell("N3").text, /известно 12\.34; пропусков данных: 1/);
+});
+
+test("HTTP-normalized default horizon keeps both website profiles in the complete monthly reader", async () => {
+  process.env.DATABASE_URL ??= "postgresql://test:test@127.0.0.1:1/test";
+  process.env.APP_ADMIN_EMAIL ??= "admin@test.local";
+  process.env.APP_ADMIN_PASSWORD ??= "admin-test-password";
+  process.env.APP_MARKETING_EMAIL ??= "marketing@test.local";
+  process.env.APP_MARKETING_PASSWORD ??= "marketing-test-password";
+  process.env.JWT_SECRET ??= "test-jwt-secret-with-at-least-24-characters";
+  // The parser imports the config singleton; isolated credentials must exist before it loads.
+  const { turnoverQuerySchema } = await import("../src/services/turnover.js");
+  const f = fixture({ stock: [stock("2")], prices: [price()] });
+  for (const profile of ["sample", "summary"] as const) {
+    const parsed = turnoverQuerySchema.parse({ ...query, profile });
+    const report = (await f.reader.summary(parsed))!;
+    assert.equal(report.kind, "month-close");
+    assert.equal(report.metrics.opening.value, "20");
+    assert.equal(report.storeSkus.length, profile === "summary" ? 1 : 0);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load((await f.reader.workbook(parsed, false, report.generation))! as unknown as Parameters<typeof book.xlsx.load>[0]);
+    assert.equal(book.getWorksheet("Сеть")!.getCell("B2").value, 20);
+  }
 });

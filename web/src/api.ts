@@ -1340,8 +1340,9 @@ export const api = {
       cache: "no-store"
     }, transfer);
   },
-  turnoverMonthItem(period: Pick<TurnoverMonthReport, "from" | "to" | "generation">, sku: string, signal?: AbortSignal): Promise<TurnoverMonthItem> {
-    return request<TurnoverMonthItem>(`/api/reports/turnover/month/item?${new URLSearchParams({ ...period, sku })}`, { signal, cache: "no-store" });
+  turnoverMonthItem({ from, to, generation, filters }: Pick<TurnoverMonthReport, "from" | "to" | "generation" | "filters">, sku: string, signal?: AbortSignal): Promise<TurnoverMonthItem> {
+    const params = new URLSearchParams({ from, to, generation, sku, filters: JSON.stringify(filters) });
+    return request<TurnoverMonthItem>(`/api/reports/turnover/month/item?${params}`, { signal, cache: "no-store" });
   },
   async turnoverRow(filters: TurnoverRequest, signal?: AbortSignal): Promise<TurnoverRowDetail> {
     if (!filters.auditGroup?.trim()) throw new Error("Для подробностей строки нужен её точный ключ.");

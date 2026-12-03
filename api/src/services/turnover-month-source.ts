@@ -2,14 +2,14 @@ import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
 import { prisma } from "../prisma.js";
 import { ReportUnavailableError } from "../lib/http.js";
-import { buildTurnoverCatalogScope, cleanKey, EMPTY_GUID, UNKNOWN } from "./turnover-catalog.js";
+import { cleanKey, EMPTY_GUID, UNKNOWN } from "./turnover-catalog.js";
 import { buildTurnoverRootGroups, turnoverUnitLabels, type TurnoverCatalogNode } from "./turnover-presentation.js";
-import { buildPhysicalStoreIndex } from "./turnover-stores.js";
+import { selectMonthSources, type MonthSourceCard, type MonthSourceSelection, type MonthSourceStore } from "./turnover-month-source-selection.js";
 import { evaluateCoverage, readReloadReadiness, type ReloadReadinessState } from "./reload-readiness.js";
 import { MONTH_FROM, MONTH_TO, MONTH_CUTOFF, type MonthFacts, type MonthRead, type MonthSource } from "./turnover-month-domain.js";
 import { certifyMonthJobs, certifyMonthPhysicalSources, type MonthSourceJob, type PhysicalMonthSources } from "./turnover-month-proof.js";
 
-type Client = Pick<Prisma.TransactionClient, "$queryRaw" | "$queryRawUnsafe">;
+type Client = Pick<Prisma.TransactionClient, "$queryRaw">;
 function table(name: string) { return Prisma.raw(`"${config.PGSCHEMA.replaceAll('"', '""')}"."${name}"`); }
 const normalized = (expression: Prisma.Sql) => Prisma.sql`coalesce(nullif(nullif(${expression}, ''), ${EMPTY_GUID}), ${UNKNOWN})`;
 const variant = (expression: Prisma.Sql) => Prisma.sql`case when ${expression} = ${EMPTY_GUID} then '' else ${expression} end`;
@@ -30,11 +30,10 @@ export function requireMonthReadiness(readiness: ReloadReadinessState) {
     throw new ReportUnavailableError("Ноябрь недоступен: загрузка розницы, чеков, поступлений и снимков остатков не полностью проверена.");
   }
 }
-type Card = TurnoverCatalogNode & { article: string | null; group: string | null; unitKey: string | null };
 type Context = PhysicalMonthSources & {
-  cards: Card[]; groups: TurnoverCatalogNode[]; units: { key: string; name: string | null }[];
-  stores: { key: string; name: string; priceKind: string | null }[]; active: string[];
-  kinds: { key: string; name: string }[];
+  cards: MonthSourceCard[]; groups: TurnoverCatalogNode[]; units: { key: string; name: string | null }[];
+  stores: MonthSourceStore[]; active: string[];
+  kinds: { key: string; name: string | null }[];
   outOfMonthShifts: number; outOfMonthCheques: number;
 };
 async function packet<T>(db: Client, sql: Prisma.Sql): Promise<T> {
@@ -48,7 +47,7 @@ async function context(db: Client): Promise<Context> {
       select distinct on (ref_key) ref_key, description, vid_tsen_zakupa_key from ${table("catalog_magaziny")}
       where deletion_mark is not true and ref_key is not null order by ref_key, description desc nulls last
     ), cards as materialized (
-      select distinct on (ref_key) ref_key, description, parent_key, is_folder, artikul, tovarnaya_gruppa_key, edinitsa_izmereniya_key
+      select distinct on (ref_key) ref_key, description, parent_key, is_folder, artikul, code, marka_key, tovarnaya_gruppa_key, edinitsa_izmereniya_key
       from ${table("catalog_nomenklatura")} where ref_key is not null
       order by ref_key, description desc nulls last, code desc nulls last, parent_key desc nulls last
     ), cheque_links as materialized (
@@ -67,7 +66,7 @@ async function context(db: Client): Promise<Context> {
     )
     select jsonb_build_object(
       'cards', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key), 'parent', parent_key,
-        'folder', coalesce(is_folder, false), 'article', artikul, 'group', tovarnaya_gruppa_key, 'unitKey', edinitsa_izmereniya_key)) from cards), '[]'::jsonb),
+        'folder', coalesce(is_folder, false), 'article', artikul, 'code', code, 'brand', marka_key, 'group', tovarnaya_gruppa_key, 'unitKey', edinitsa_izmereniya_key)) from cards), '[]'::jsonb),
       'groups', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', coalesce(description, ref_key), 'parent', parent_key, 'folder', true))
         from (select distinct on (ref_key) ref_key, description, parent_key from ${table("catalog_tovarnye_gruppy")} where ref_key is not null order by ref_key, description desc nulls last) g), '[]'::jsonb),
       'units', coalesce((select jsonb_agg(jsonb_build_object('key', ref_key, 'name', name)) from (
@@ -97,11 +96,16 @@ async function context(db: Client): Promise<Context> {
       'unresolvedShifts', (select count(distinct coalesce(nullif(shift, ''), ${UNKNOWN})) from cheque_links where resolved is null or posted is not true or deletion_mark is true or date is null)
     ) as data`);
 }
-function ctes(sourceStores: string[], batch?: string[]) {
+function skuCondition(keys?: string[]) {
+  if (!keys) return () => Prisma.empty;
+  const includesUnknown = keys.includes(UNKNOWN);
+  const ordinary = includesUnknown ? keys.filter(k => k !== UNKNOWN) : keys;
+  return (expression: Prisma.Sql) => Prisma.sql`and (${expression} = any(${ordinary}::text[])
+    ${includesUnknown ? Prisma.sql`or ${expression} is null or ${expression} in ('', ${EMPTY_GUID}, ${UNKNOWN})` : Prisma.empty})`;
+}
+function ctes(sourceStores: string[], warehouse: string | undefined, sku: (expression: Prisma.Sql) => Prisma.Sql) {
   const store = Prisma.sql`coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), w.store)`;
-  const ordinary = batch?.filter(k => k !== UNKNOWN);
-  const sku = (expression: Prisma.Sql) => batch ? Prisma.sql`and (${expression} = any(${ordinary}::text[])
-    ${batch.includes(UNKNOWN) ? Prisma.sql`or ${expression} is null or ${expression} in ('', ${EMPTY_GUID}, ${UNKNOWN})` : Prisma.empty})` : Prisma.empty;
+  const warehouseCondition = (expression: Prisma.Sql) => warehouse ? Prisma.sql`and ${expression} = ${warehouse}` : Prisma.empty;
   return Prisma.sql`warehouse_map as materialized (
       select ref_key, max(nullif(nullif(magazin_key, ''), ${EMPTY_GUID})) as store from ${table("catalog_sklady")} group by ref_key
     ), retail as not materialized (
@@ -111,26 +115,30 @@ function ctes(sourceStores: string[], batch?: string[]) {
       select b.balance_period as at, w.store, ${normalized(Prisma.sql`b.nomenklatura_key`)} as sku, ${variant(Prisma.sql`b.harakteristika_key`)} as variant, b.kolichestvo_balance as quantity
       from ${table("accumulation_register_tovary_na_skladah_balance")} b join warehouse_map w on w.ref_key = b.sklad_key
       where b.balance_period >= ${MONTH_FROM}::timestamp and b.balance_period <= ${MONTH_TO}::timestamp
-        and b.balance_period = date_trunc('day', b.balance_period) and w.store = any(${sourceStores}::text[]) ${sku(Prisma.sql`b.nomenklatura_key`)}
+        and b.balance_period = date_trunc('day', b.balance_period) and w.store = any(${sourceStores}::text[])
+        ${warehouseCondition(Prisma.sql`b.sklad_key`)} ${sku(Prisma.sql`b.nomenklatura_key`)}
     ), sales as not materialized (
       select d.date as at, ${store} as store, ${normalized(Prisma.sql`l.nomenklatura_key`)} as sku, ${variant(Prisma.sql`l.harakteristika_key`)} as variant, l.kolichestvo::numeric as quantity, l.summa::numeric as amount
       from retail d join ${table("document_otchet_o_roznichnyh_prodazhah_tovary")} l on ${parent("l")} = d.ref_key
-      left join warehouse_map w on w.ref_key = l.sklad_key where ${store} = any(${sourceStores}::text[]) ${sku(Prisma.sql`l.nomenklatura_key`)}
+      left join warehouse_map w on w.ref_key = l.sklad_key where ${store} = any(${sourceStores}::text[])
+        ${warehouseCondition(Prisma.sql`l.sklad_key`)} ${sku(Prisma.sql`l.nomenklatura_key`)}
       union all
       select d.date, ${store}, ${normalized(Prisma.sql`l.nomenklatura_key`)}, ${variant(Prisma.sql`l.harakteristika_key`)}, -abs(l.kolichestvo)::numeric, -abs(l.summa)::numeric
       from retail d join ${table("document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary")} l on ${parent("l")} = d.ref_key
-      left join warehouse_map w on w.ref_key = l.sklad_key where ${store} = any(${sourceStores}::text[]) ${sku(Prisma.sql`l.nomenklatura_key`)}
+      left join warehouse_map w on w.ref_key = l.sklad_key where ${store} = any(${sourceStores}::text[])
+        ${warehouseCondition(Prisma.sql`l.sklad_key`)} ${sku(Prisma.sql`l.nomenklatura_key`)}
     ), purchases as not materialized (
       select d.date as at, ${store} as store, ${normalized(Prisma.sql`l.nomenklatura_key`)} as sku, l.kolichestvo::numeric as quantity, l.summa::numeric as amount
       from ${table("document_postuplenie_tovarov")} d join ${table("document_postuplenie_tovarov_tovary")} l on ${parent("l")} = d.ref_key
       left join warehouse_map w on w.ref_key = d.sklad_key
       where d.posted is true and d.deletion_mark is not true and d.date >= ${MONTH_FROM}::timestamp and d.date < ${MONTH_TO}::timestamp
-        and ${store} = any(${sourceStores}::text[]) and (l.kolichestvo <> 0 or l.summa <> 0 or l.kolichestvo is null or l.summa is null) ${sku(Prisma.sql`l.nomenklatura_key`)}
+        and ${store} = any(${sourceStores}::text[]) and (l.kolichestvo is distinct from 0 or l.summa is distinct from 0)
+        ${warehouseCondition(Prisma.sql`d.sklad_key`)} ${sku(Prisma.sql`l.nomenklatura_key`)}
     )`;
 }
-async function loadFacts(db: Client, stores: string[], kinds: string[], batch: string[]): Promise<MonthFacts> {
+async function loadFacts(db: Client, stores: string[], kinds: string[], warehouse: string | undefined, batch: string[]): Promise<MonthFacts> {
   return packet<MonthFacts>(db, Prisma.sql`
-    with ${ctes(stores, batch)}, stock_grouped as (
+    with ${ctes(stores, warehouse, skuCondition(batch))}, stock_grouped as (
       select at, store, sku, variant, case when bool_or(quantity is null) then null else sum(quantity) end as quantity
       from stock group by 1,2,3,4
     ), sales_grouped as (
@@ -178,6 +186,69 @@ async function loadFacts(db: Client, stores: string[], kinds: string[], batch: s
         'quantities', jsonb_build_array(fields->>'kolichestvo', fields->>'kolichestvo_fakt'), 'amounts', jsonb_build_array(fields->>'summa', fields->>'summa_fakt'))) from recounts), '[]'::jsonb)
     ) as data`);
 }
+
+export async function* readMonthFactBatches(db: Client, selection: MonthSourceSelection, selected?: string): AsyncIterable<MonthFacts> {
+  if (!selection.stores.length) return;
+  const keys = selection.candidateSkuKeys(selected);
+  if (keys?.length === 0) return;
+  const stores = selection.stores.map(s => s.key), warehouse = selection.warehouse, sku = skuCondition(keys);
+  let candidates: { sku: string }[];
+  if (selection.excludeZero) {
+    // Compute activity from raw components, not their signed totals. Cheques are evidence
+    // only: they have no retained warehouse and are never added to the retail amounts.
+    // Conflicting or missing location evidence must not certify inactivity.
+    const chequeStore = normalized(Prisma.sql`d.magazin_key`), shiftStore = normalized(Prisma.sql`r.magazin_key`);
+    const unlocated = warehouse ? Prisma.sql`or sku in (
+      select ${normalized(Prisma.sql`l.nomenklatura_key`)}
+      from retail d join ${table("document_otchet_o_roznichnyh_prodazhah_tovary")} l on ${parent("l")} = d.ref_key
+      where ${normalized(Prisma.sql`l.sklad_key`)} = ${UNKNOWN}
+        and (${normalized(Prisma.sql`d.magazin_key`)} = any(${stores}::text[]) or ${normalized(Prisma.sql`d.magazin_key`)} = ${UNKNOWN})
+        and (l.kolichestvo is distinct from 0 or l.summa is distinct from 0) ${sku(Prisma.sql`l.nomenklatura_key`)}
+      union
+      select ${normalized(Prisma.sql`l.nomenklatura_key`)}
+      from retail d join ${table("document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary")} l on ${parent("l")} = d.ref_key
+      where ${normalized(Prisma.sql`l.sklad_key`)} = ${UNKNOWN}
+        and (${normalized(Prisma.sql`d.magazin_key`)} = any(${stores}::text[]) or ${normalized(Prisma.sql`d.magazin_key`)} = ${UNKNOWN})
+        and (l.kolichestvo is distinct from 0 or l.summa is distinct from 0) ${sku(Prisma.sql`l.nomenklatura_key`)}
+      union
+      select ${normalized(Prisma.sql`l.nomenklatura_key`)}
+      from ${table("document_postuplenie_tovarov")} d join ${table("document_postuplenie_tovarov_tovary")} l on ${parent("l")} = d.ref_key
+      where d.posted is true and d.deletion_mark is not true and d.date >= ${MONTH_FROM}::timestamp and d.date < ${MONTH_TO}::timestamp
+        and ${normalized(Prisma.sql`d.sklad_key`)} = ${UNKNOWN}
+        and (${normalized(Prisma.sql`d.magazin_key`)} = any(${stores}::text[]) or ${normalized(Prisma.sql`d.magazin_key`)} = ${UNKNOWN})
+        and (l.kolichestvo is distinct from 0 or l.summa is distinct from 0) ${sku(Prisma.sql`l.nomenklatura_key`)}
+    )` : Prisma.empty;
+    candidates = await db.$queryRaw<{ sku: string }[]>(Prisma.sql`with ${ctes(stores, warehouse, sku)}, activity as (
+      select sku, bool_or(active) as active from (
+        select sku, quantity is distinct from 0 as active from stock
+        union all select sku, quantity is distinct from 0 or amount is distinct from 0 from sales
+        union all select sku, true from purchases
+      ) components group by sku
+    )
+    select sku from activity where active or sku in (
+      select ${normalized(Prisma.sql`l.nomenklatura_key`)}
+      from ${table("document_chek_kkm")} d join ${table("document_chek_kkm_tovary")} l on ${parent("l")} = d.ref_key
+      left join ${table("document_otchet_o_roznichnyh_prodazhah")} r on r.ref_key = d.otchet_o_roznichnyh_prodazhah_key
+      where d.posted is true and d.deletion_mark is not true and d.date >= ${MONTH_FROM}::timestamp and d.date < ${MONTH_TO}::timestamp
+        and (${chequeStore} = any(${stores}::text[]) or ${shiftStore} = any(${stores}::text[])
+          or (${chequeStore} = ${UNKNOWN} and ${shiftStore} = ${UNKNOWN})) ${sku(Prisma.sql`l.nomenklatura_key`)}
+    ) ${unlocated} order by sku`);
+  } else {
+    candidates = await db.$queryRaw<{ sku: string }[]>(Prisma.sql`with ${ctes(stores, warehouse, sku)}
+      select sku from stock union select sku from sales union select sku from purchases order by sku`);
+  }
+  const eligible: string[] = [];
+  for (const { sku } of candidates) if (!selection.blockedSkuKeys.has(sku)) eligible.push(sku);
+  if (!eligible.length) return;
+  const kindKeys = selection.kinds.map(k => k.key);
+  for (let start = 0; start < eligible.length; start += 32) {
+    const batch = eligible.slice(start, start + 32);
+    const facts = await loadFacts(db, stores, kindKeys, warehouse, batch);
+    if (selection.excludeZero) facts.activeSkus = batch;
+    yield facts;
+  }
+}
+
 async function monthProofs(db: Client) {
   const ledger = await packet<{ jobs: MonthSourceJob[]; receiptAppliedAt: string | null }>(db, Prisma.sql`
     with bound as (
@@ -199,7 +270,7 @@ async function monthProofs(db: Client) {
         where d.reload_id = p.reload_id), '[]'::jsonb)) as data from bound p`);
   return certifyMonthJobs(ledger.jobs, ledger.receiptAppliedAt);
 }
-export const readPostgresMonth: MonthRead = async consume => {
+export const readPostgresMonth: MonthRead = async (consume, filters) => {
   const result = await prisma.$transaction(async db => {
     // No source or report data may be changed by this reporting transaction.
     await db.$executeRaw`set transaction read only`;
@@ -208,33 +279,15 @@ export const readPostgresMonth: MonthRead = async consume => {
     const proofs = await monthProofs(db), raw = await context(db);
     const snapshots = certifyMonthPhysicalSources(proofs, raw);
     const binding = `${readiness.binding}:${proofs.generation}`;
-    const scope = buildTurnoverCatalogScope(raw.cards, raw.groups), roots = buildTurnoverRootGroups(new Map(raw.cards.map(c => [c.key, c])));
-    const directory = buildPhysicalStoreIndex(raw.stores, new Set(raw.active));
-    const physical = new Map(directory.stores.filter(s => s.retailActive).map(s => [s.key, s]));
-    const stores = raw.stores.flatMap(s => {
-      const p = physical.get(directory.bySource.get(s.key) ?? "");
-      return p ? [{ ...s, priceKind: cleanKey(s.priceKind), physical: p.key, label: p.name, city: p.name.startsWith("г.") && p.name.includes(" ул.") ? p.name.split(" ул.")[0]! : null }] : [];
-    });
+    const selection = selectMonthSources(raw, filters);
+    const roots = buildTurnoverRootGroups(new Map(raw.cards.map(c => [c.key, c])));
     const unitNames = new Map(raw.units.map(u => [u.key, u.name]));
     const labels = turnoverUnitLabels(raw.units.filter(u => !!u.key && !!u.name).map(u => ({ unitKey: u.key, unit: u.name })));
-    const cards = [...scope.items.values()].map(c => ({ key: c.key, name: c.name, article: c.article, group: roots.get(c.key)?.name ?? null,
+    const cards = [...selection.cards.values()].map(c => ({ key: c.key, name: c.name, article: c.article, group: roots.get(c.key)?.name ?? null,
       unitKey: cleanKey(c.unitKey), unit: cleanKey(c.unitKey) && unitNames.get(c.unitKey!) ? labels.get(c.unitKey!) ?? null : null }));
-    const assigned = new Set(stores.map(s => s.priceKind).filter((k): k is string => !!k));
-    // Approved November-only policy: source purchase assignments are authoritative;
-    // the user confirmed KZT for every relevant source price, not inferred from a GUID.
-    const kinds = raw.kinds.filter(k => assigned.has(k.key)).map(k => ({ ...k, name: k.name ?? k.key, procurement: true, currency: "KZT" }));
-    const sourceStores = stores.map(s => s.key), kindKeys = kinds.map(k => k.key);
-    const source: MonthSource = { generation: binding, cards, stores, kinds, snapshots,
+    const source: MonthSource = { generation: binding, cards, stores: selection.stores, donorStores: selection.donorStores, kinds: selection.kinds, snapshots,
       coverage: { retailDays: 30, chequeDays: 30, receiptDays: 30, balanceDates: snapshots.length, outOfMonthShifts: raw.outOfMonthShifts, outOfMonthCheques: raw.outOfMonthCheques },
-      async *batches(selected) {
-        let candidates: string[];
-        if (selected) candidates = scope.blockedSkuKeys.has(selected) ? [] : [selected];
-        else {
-          const rows = await db.$queryRaw<{ sku: string }[]>(Prisma.sql`with ${ctes(sourceStores)} select sku from stock union select sku from sales union select sku from purchases order by sku`);
-          candidates = rows.map(r => r.sku).filter(k => !scope.blockedSkuKeys.has(k));
-        }
-        for (let start = 0; start < candidates.length; start += 32) yield await loadFacts(db, sourceStores, kindKeys, candidates.slice(start, start + 32));
-      }
+      batches: selected => readMonthFactBatches(db, selection, selected)
     };
     return { binding, value: await consume(source) };
   }, { isolationLevel: "RepeatableRead", timeout: 600_000 });
