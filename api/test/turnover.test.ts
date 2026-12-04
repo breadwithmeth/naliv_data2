@@ -479,7 +479,7 @@ test("default turnover population is filtered before daily, grouping and totals,
               assert.equal(product, undefined, `${sheet.name}: the selected product must appear only once`);
               product = row;
             }
-            if (typeof item.result === "string" && item.result.startsWith("Итого по видимым товарам")) visibleTotal++;
+            if (row.getCell(itemColumn - 1).value === "Всего") visibleTotal++;
           });
           assert.ok(product, `${sheet.name}: missing the selected product`);
           assert.equal(product.hidden, false);

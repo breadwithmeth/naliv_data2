@@ -14,10 +14,9 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
 if (-not $FixtureDirectory) { throw 'Set TURNOVER_WORKBOOK_FIXTURE_DIR or pass -FixtureDirectory.' }
 $fixturePath = (Get-Item -LiteralPath $FixtureDirectory).FullName
 
-$categoryTotal = 'Итого по категории'
-$storeTotal = 'Итого по магазину'
-$visibleTotal = 'Итого по видимым товарам'
-$footerTitle = 'Итого по всей выгрузке — без учёта фильтра'
+$storeTotal = 'Итого'
+$visibleTotal = 'Всего'
+$emptyAmount = '—'
 $itemHeader = 'Номенклатура'
 $mainQty = 'Продажи за период'
 $mainCost = 'Себестоимость продаж, ₸'
@@ -36,13 +35,6 @@ function Assert-Pattern($Actual, [string]$Pattern, [string]$Context) {
 function Get-ProductRows($Layout) {
     for ($row = 2; $row -le $Layout.BodyEnd; $row++) {
         if ($Layout.Sheet.Cells.Item($row, $Layout.Item).Value2 -cin $Layout.ProductNames) { $row }
-    }
-}
-
-function Get-InlineRows($Layout) {
-    for ($row = 2; $row -le $Layout.BodyEnd; $row++) {
-        $label = [string]$Layout.Sheet.Cells.Item($row, $Layout.Item).Value2
-        if ($label.StartsWith($categoryTotal) -or $label.StartsWith($storeTotal)) { $row }
     }
 }
 
@@ -91,51 +83,75 @@ function Read-Layout($Sheet, [string[]]$ProductNames) {
     $products = @(Get-ProductRows $layout)
     $names = @($products | ForEach-Object { $Sheet.Cells.Item($_, $layout.Item).Value2 } | Sort-Object) -join '|'
     Assert-Equal $names (@($ProductNames | Sort-Object) -join '|') "$($Sheet.Name) products across the full AutoFilter range"
-    $inline = @(Get-InlineRows $layout)
-    if (-not $inline.Count) { throw "Missing inline totals: $($Sheet.Name)" }
-    Assert-Equal $inline[-1] $layout.BodyEnd "$($Sheet.Name) AutoFilter ends on the final inline subtotal"
+    Assert-Equal $products[-1] $layout.BodyEnd "$($Sheet.Name) AutoFilter ends on the final product"
+    $storeGroups = [ordered]@{}
+    $previousRow = 1
+    $previousStore = ''
+    foreach ($row in $products) {
+        $store = if ($layout.Store) { [string]$Sheet.Cells.Item($row, $layout.Store).Value2 } else { '' }
+        $group = [string]$Sheet.Cells.Item($row, $layout.Group).Value2
+        $skip = if ($previousRow -gt 1 -and $previousStore -cne $store) { 2 } else { 1 }
+        Assert-Equal $row ($previousRow + $skip) "$($Sheet.Name) product body has no headers or subtotals"
+        if ($skip -eq 2) { Assert-BlankRow $layout ($row - 1) }
+        if (-not $storeGroups.Contains($store)) { $storeGroups[$store] = @() }
+        if ($group -cnotin $storeGroups[$store]) { $storeGroups[$store] += $group }
+        if ($null -eq $Sheet.Cells.Item($row, $width).Value2) { throw "Missing sortable product ID: $($Sheet.Name), row $row" }
+        $previousRow = $row
+        $previousStore = $store
+    }
     for ($row = 2; $row -le $layout.BodyEnd; $row++) {
         $line = $Sheet.Rows.Item($row).EntireRow
         Assert-Equal $line.Hidden $false "$($Sheet.Name) row $row initially visible"
         Assert-Equal $line.OutlineLevel 1 "$($Sheet.Name) row $row has no row outline"
     }
-    foreach ($row in $inline) {
-        $item = $Sheet.Cells.Item($row, $layout.Item)
-        Assert-Equal $item.HasFormula $true 'inline label contains dynamic ТБД'
-        Assert-Equal $Sheet.Cells.Item($row, $width).Value2 $null 'inline subtotal does not have a product ID'
-        if ($item.Value2.StartsWith($categoryTotal)) {
-            if (($row - 1) -notin $products) { throw "Category subtotal is not under its products: $($Sheet.Name), row $row" }
-            Assert-Equal $Sheet.Cells.Item($row, $layout.Group).Value2 $Sheet.Cells.Item($row - 1, $layout.Group).Value2 'category subtotal group key column'
-            if ($layout.Store) {
-                Assert-Equal $Sheet.Cells.Item($row, $layout.Store).Value2 $Sheet.Cells.Item($row - 1, $layout.Store).Value2 'category subtotal store key column'
-            }
-        } else {
-            if (-not $layout.Store) { throw 'Unexpected store subtotal on network sheet.' }
-            Assert-Pattern $Sheet.Cells.Item($row - 1, $layout.Item).Value2 "^$categoryTotal" 'store subtotal follows the final category'
-            Assert-Equal $Sheet.Cells.Item($row, $layout.Group).Value2 $null 'store subtotal has no category'
-            Assert-Equal $Sheet.Cells.Item($row, $layout.Store).Value2 $Sheet.Cells.Item($row - 1, $layout.Store).Value2 'store subtotal uses the store key column'
-            if ($row -lt $layout.BodyEnd) {
-                Assert-BlankRow $layout ($row + 1)
-                if (-not $Sheet.Cells.Item($row + 2, $layout.Store).Value2 -or $Sheet.Cells.Item($row + 2, $layout.Item).Value2) {
-                    throw 'Expected next store heading after the internal blank row.'
-                }
-            }
-        }
-    }
 
     Assert-BlankRow $layout ($layout.BodyEnd + 1)
-    $layout.Grand = $layout.BodyEnd + 2
-    $layout.Footer = $layout.Grand + 1
-    Assert-Pattern $Sheet.Cells.Item($layout.Grand, $layout.Item).Value2 "^$visibleTotal" 'one grand total outside AutoFilter'
-    Assert-Equal $Sheet.Cells.Item($layout.Grand, $layout.Item).HasFormula $true 'grand label contains dynamic ТБД'
-    Assert-Equal $Sheet.Cells.Item($layout.Footer, $layout.Item).Value2 $footerTitle 'distinct whole-export heading directly follows the grand total'
-    Assert-Equal $Sheet.Cells.Item($layout.Footer + 1, $layout.Item).Value2 'ИТОГО' 'authoritative footer row keeps its label'
-    foreach ($row in @($inline) + @($layout.Grand, $layout.Footer, ($layout.Footer + 1))) {
-        $height = $Sheet.Rows.Item($row).RowHeight
-        if ($height -le 0 -or $height -gt 21) { throw "$($Sheet.Name) summary row $row is not compact: $height points" }
-        Assert-Equal $Sheet.Cells.Item($row, $layout.Item).WrapText $false 'single-line compact labels'
+    $layout.Category = $layout.Group
+    $layout.Idle = $layout.Category + 1
+    $layout.TotalQuantity = if ($layout.Fields.ContainsKey($salesQty)) { $layout.Quantity }
+        elseif ($layout.Cost) { $layout.Fields['Сумма остатков за период, ₸'] }
+        else { $layout.Fields['Сумма остатков за период'] }
+    $layout.TotalCost = $layout.TotalQuantity + 1
+    $layout.Title = $layout.BodyEnd + 2
+    $layout.SummaryHeader = $layout.BodyEnd + 3
+    $layout.ScopeRows = @{}
+    Assert-Label $Sheet.Cells.Item($layout.Title, 1) 'Итоги' "$($Sheet.Name) single grid title"
+    $headers = @{ 'Категория' = $layout.Category; 'ТБД' = $layout.Idle; 'Количество' = $layout.TotalQuantity;
+        'Себестоимость, ₸' = $layout.TotalCost }
+    if ($layout.Store) { $headers['Магазин'] = $layout.Store }
+    foreach ($entry in $headers.GetEnumerator()) {
+        Assert-Equal $Sheet.Columns.Item($entry.Value).Hidden $false "summary column $($entry.Key) is visible"
+        Assert-Label $Sheet.Cells.Item($layout.SummaryHeader, $entry.Value) $entry.Key "grid heading $($entry.Key)"
     }
+    $row = $layout.SummaryHeader + 1
+    foreach ($store in $storeGroups.Keys) {
+        if ($row -gt $layout.SummaryHeader + 1) {
+            Assert-BlankRow $layout $row
+            $row++
+        }
+        $categories = $storeGroups[$store]
+        if ($layout.Store) { $categories += $storeTotal }
+        foreach ($category in $categories) {
+            $layout.ScopeRows["$store|$category"] = $row
+            Assert-Label $Sheet.Cells.Item($row, $layout.Category) $category "fixed category/scope row $row"
+            if ($layout.Store) { Assert-Label $Sheet.Cells.Item($row, $layout.Store) $store "fixed store row $row" }
+            Assert-Equal $Sheet.Cells.Item($row, $width).Value2 $null 'no sortable product ID in the grid'
+            $row++
+        }
+    }
+    $layout.Grand = $row
+    Assert-Equal $layout.Last $layout.Grand "$($Sheet.Name) compact grid ends at its one grand total; no trailing space or second footer"
+    Assert-Label $Sheet.Cells.Item($layout.Grand, $layout.Category) $visibleTotal 'grand total label'
+    if ($layout.Store) { Assert-Equal $Sheet.Cells.Item($layout.Grand, $layout.Store).Value2 $null 'grand total has no store' }
     return $layout
+}
+
+function Assert-Label($Cell, [string]$Expected, [string]$Context) {
+    Assert-Equal $Cell.Value2 $Expected $Context
+    Assert-Equal $Cell.Text $Expected "$Context displayed without clipping"
+    Assert-Equal $Cell.Font.Size 11 "$Context original font size"
+    Assert-Equal $Cell.ShrinkToFit $false "$Context no font shrinking"
+    Assert-Equal $Cell.HasFormula $false "$Context label does not change with filters"
 }
 
 function Assert-FilterRange($Layout) {
@@ -146,16 +162,15 @@ function Assert-FilterRange($Layout) {
     Assert-Equal $range.Column 1 "$($Layout.Sheet.Name) effective AutoFilter first column"
     Assert-Equal $range.Rows.Count $Layout.BodyEnd "$($Layout.Sheet.Name) effective AutoFilter bottom row"
     Assert-Equal $range.Columns.Count $Layout.FilterWidth "$($Layout.Sheet.Name) effective AutoFilter width"
-    Assert-Equal $Layout.Sheet.Rows.Item($Layout.Grand).EntireRow.Hidden $false 'filter never hides the dynamic grand total'
-}
-
-function Read-Footer($Layout) {
-    $values = @()
-    for ($row = $Layout.Footer; $row -le $Layout.Last; $row++) {
-        Assert-Equal $Layout.Sheet.Rows.Item($row).EntireRow.Hidden $false 'filter never hides a whole-export footer row'
-        for ($col = 1; $col -le $Layout.FilterWidth; $col++) { $values += $Layout.Sheet.Cells.Item($row, $col).Value2 }
+    $grid = $Layout.Sheet.Range($Layout.Sheet.Rows.Item($Layout.Title), $Layout.Sheet.Rows.Item($Layout.Grand))
+    Assert-Equal $grid.EntireRow.Hidden $false 'filter never hides any summary row'
+    Assert-Label $Layout.Sheet.Cells.Item($Layout.Title, 1) 'Итоги' 'grid title stays in place'
+    Assert-Label $Layout.Sheet.Cells.Item($Layout.Grand, $Layout.Category) $visibleTotal 'grand total stays in place'
+    foreach ($entry in $Layout.ScopeRows.GetEnumerator()) {
+        $store, $category = $entry.Key.Split('|')
+        Assert-Label $Layout.Sheet.Cells.Item($entry.Value, $Layout.Category) $category 'scope stays in place'
+        if ($Layout.Store) { Assert-Label $Layout.Sheet.Cells.Item($entry.Value, $Layout.Store) $store 'store stays in place' }
     }
-    ConvertTo-Json -InputObject $values -Compress
 }
 
 function Set-Filter($Layout, [string]$Header, $Criteria) {
@@ -201,15 +216,10 @@ function Assert-ProductSales($Layout, [string]$Order) {
     Assert-Equal ($items -join ';') $Order "$($Layout.Sheet.Name) product order"
 }
 
-function Find-Inline($Layout, [string]$Store, [string]$Group, [string]$Scope) {
-    foreach ($row in (Get-InlineRows $Layout)) {
-        $label = [string]$Layout.Sheet.Cells.Item($row, $Layout.Item).Value2
-        if (-not $label.StartsWith($Scope)) { continue }
-        $actualStore = if ($Layout.Store) { $Layout.Sheet.Cells.Item($row, $Layout.Store).Value2 }
-        $actualGroup = $Layout.Sheet.Cells.Item($row, $Layout.Group).Value2
-        if ([string]$actualStore -ceq $Store -and [string]$actualGroup -ceq $Group) { return $row }
-    }
-    throw "Missing inline subtotal: $($Layout.Sheet.Name) $Store|$Group|$Scope"
+function Get-Scope($Layout, [string]$Store, [string]$Category) {
+    $row = $Layout.ScopeRows["$Store|$Category"]
+    if (-not $row) { throw "Missing scope: $($Layout.Sheet.Name) $Store|$Category" }
+    return $row
 }
 
 function Assert-Amount($Cell, $Expected, [string]$Context) {
@@ -223,19 +233,31 @@ function Assert-Amount($Cell, $Expected, [string]$Context) {
 
 function Assert-Total($Layout, [int]$Row, [string]$Scope, $Money, [string]$Idle, [string[]]$Units = @()) {
     $context = "$($Layout.Sheet.Name) $Scope, row $Row"
-    Assert-Equal $Layout.Sheet.Rows.Item($Row).EntireRow.Hidden $false "$context visible"
-    Assert-Pattern $Layout.Sheet.Cells.Item($Row, $Layout.Item).Value2 ("^$Scope · $Idle`$") "$context combined label and ТБД"
-    if ($Layout.Cost) { Assert-Amount $Layout.Sheet.Cells.Item($Row, $Layout.Cost) $Money "$context sales cost" }
-    if ($Layout.Quantity) {
-        $value = [string]$Layout.Sheet.Cells.Item($Row, $Layout.Quantity).Value2
-        if ($value.Contains('₸')) { throw "$context money appeared under a quantity heading" }
-        foreach ($pattern in $Units) { Assert-Pattern $value $pattern "$context sales quantity by unit" }
+    $line = $Layout.Sheet.Rows.Item($Row).EntireRow
+    Assert-Equal $line.Hidden $false "$context visible"
+    if ($line.RowHeight -lt 30) { throw "$context does not leave room for wrapped labels." }
+    Assert-Label $Layout.Sheet.Cells.Item($Row, $Layout.Category) $Scope "$context category"
+    $idleCell = $Layout.Sheet.Cells.Item($Row, $Layout.Idle)
+    Assert-Pattern $idleCell.Value2 "^$Idle`$" "$context ТБД"
+    $quantityCell = $Layout.Sheet.Cells.Item($Row, $Layout.TotalQuantity)
+    $moneyCell = $Layout.Sheet.Cells.Item($Row, $Layout.TotalCost)
+    Assert-Amount $moneyCell $Money "$context sales cost"
+    $value = [string]$quantityCell.Value2
+    if ($value.Contains('₸')) { throw "$context money appeared under a quantity heading" }
+    foreach ($pattern in $Units) { Assert-Pattern $value $pattern "$context sales quantity by unit" }
+    foreach ($cell in @($idleCell, $quantityCell, $moneyCell)) {
+        Assert-Equal $cell.Font.Size 11 "$context original total font size"
+        Assert-Equal $cell.ShrinkToFit $false "$context no font shrinking"
+        Assert-Equal $cell.WrapText $true "$context wrapped metrics"
+        if ($cell.Value2 -is [string]) { Assert-Equal $cell.Text $cell.Value2 "$context readable metric" }
     }
 }
 
-function Assert-InlineHidden($Layout) {
-    foreach ($row in (Get-InlineRows $Layout)) {
-        Assert-Equal $Layout.Sheet.Rows.Item($row).EntireRow.Hidden $true 'item filter hides inline subtotal rows'
+function Assert-Excluded($Layout, [int[]]$Rows) {
+    foreach ($row in $Rows) {
+        foreach ($col in @($Layout.Idle, $Layout.TotalQuantity, $Layout.TotalCost)) {
+            Assert-Equal $Layout.Sheet.Cells.Item($row, $col).Value2 $emptyAmount "$($Layout.Sheet.Name) excluded scope $row, column $col"
+        }
     }
 }
 
@@ -248,8 +270,6 @@ function Assert-ProductCount($Layout, [int]$Count) {
 function Complete-Scenario([string]$Context, [switch]$BothSheets) {
     Assert-FilterRange $main
     Assert-FilterRange $source
-    Assert-Equal (Read-Footer $main) $mainFooter "$Context, calculation footer"
-    Assert-Equal (Read-Footer $source) $sourceFooter "$Context, sales footer"
     $script:scenarios++
     $worksheets = if ($BothSheets) { "$($main.Sheet.Name.Trim()), $($source.Sheet.Name.Trim())" } else { $layout.Sheet.Name.Trim() }
     Write-Verbose "Scenario $($script:scenarios) passed [$fixture / $worksheets]: $Context"
@@ -258,31 +278,31 @@ function Complete-Scenario([string]$Context, [switch]$BothSheets) {
 function Test-StandardFilters {
     $kg = '3[,.]5\s*кг'
     $pieces = '2[,.]75\s*шт'
-    $allIdle = 'ТБД: 1 из 3 \(33[,.]33\s*%\)'
-    $teaIdle = 'ТБД: 1 из 2 \(50\s*%\)'
-    $coffeeIdle = 'ТБД: 0 из 1 \(0\s*%\)'
-    $idle = 'ТБД: 1 из 1 \(100\s*%\)'
+    $allIdle = '1 из 3 \(33[,.]33%\)'
+    $teaIdle = '1 из 2 \(50%\)'
+    $coffeeIdle = '0 из 1 \(0%\)'
+    $idle = '1 из 1 \(100%\)'
     foreach ($layout in @($main, $source)) {
-        $aCoffee = Find-Inline $layout 'Астана' 'Кофе' $categoryTotal
-        $aTea = Find-Inline $layout 'Астана' 'Чай' $categoryTotal
-        $bTea = Find-Inline $layout 'Павлодар' 'Чай' $categoryTotal
-        $aStore = Find-Inline $layout 'Астана' '' $storeTotal
-        $bStore = Find-Inline $layout 'Павлодар' '' $storeTotal
-        Assert-Equal @(Get-InlineRows $layout).Count 5 'one row per category and store'
+        $aCoffee = Get-Scope $layout 'Астана' 'Кофе'
+        $aTea = Get-Scope $layout 'Астана' 'Чай'
+        $bTea = Get-Scope $layout 'Павлодар' 'Чай'
+        $aStore = Get-Scope $layout 'Астана' $storeTotal
+        $bStore = Get-Scope $layout 'Павлодар' $storeTotal
+        Assert-Equal $layout.ScopeRows.Count 5 'one row per category and store'
         Assert-ProductCount $layout 3
-        Assert-Total $layout $aCoffee $categoryTotal 12000 $coffeeIdle @($kg)
-        Assert-Total $layout $aTea $categoryTotal 0 $idle @('^0\s*шт$')
-        Assert-Total $layout $bTea $categoryTotal 4000 $coffeeIdle @($pieces)
+        Assert-Total $layout $aCoffee 'Кофе' 12000 $coffeeIdle @($kg)
+        Assert-Total $layout $aTea 'Чай' 0 $idle @('^0\s*шт$')
+        Assert-Total $layout $bTea 'Чай' 4000 $coffeeIdle @($pieces)
         Assert-Total $layout $aStore $storeTotal 12000 $teaIdle @($kg)
         Assert-Total $layout $bStore $storeTotal 4000 $coffeeIdle @($pieces)
         Assert-Total $layout $layout.Grand $visibleTotal 16000 $allIdle @($kg, $pieces)
-        Complete-Scenario 'unfiltered compact rows, no extra grid or row outline'
+        Complete-Scenario 'unfiltered products and the sole compact totals grid'
 
         Set-Filter $layout 'Магазин' 'Павлодар'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        Assert-Equal $layout.Sheet.Rows.Item($aStore).EntireRow.Hidden $true 'other store subtotal is filtered out'
-        Assert-Total $layout $bTea $categoryTotal 4000 $coffeeIdle @($pieces)
+        Assert-Excluded $layout @($aCoffee, $aTea, $aStore)
+        Assert-Total $layout $bTea 'Чай' 4000 $coffeeIdle @($pieces)
         Assert-Total $layout $bStore $storeTotal 4000 $coffeeIdle @($pieces)
         Assert-Total $layout $layout.Grand $visibleTotal 4000 $coffeeIdle @($pieces)
         Complete-Scenario 'select second store beyond the real blank separator'
@@ -290,6 +310,7 @@ function Test-StandardFilters {
         Set-Filter $layout 'Магазин' 'Астана'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 2
+        Assert-Excluded $layout @($bTea, $bStore)
         Assert-Total $layout $aStore $storeTotal 12000 $teaIdle @($kg)
         Assert-Total $layout $layout.Grand $visibleTotal 12000 $teaIdle @($kg)
         Complete-Scenario 'first store with both categories'
@@ -297,17 +318,17 @@ function Test-StandardFilters {
         Set-Filter $layout 'Группа' 'Кофе'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        Assert-Equal $layout.Sheet.Rows.Item($aTea).EntireRow.Hidden $true 'different category subtotal is filtered out'
-        Assert-Equal $layout.Sheet.Rows.Item($aStore).EntireRow.Hidden $true 'group filter hides store subtotal with no category'
-        Assert-Total $layout $aCoffee $categoryTotal 12000 $coffeeIdle @($kg)
+        Assert-Excluded $layout @($aTea, $bTea, $bStore)
+        Assert-Total $layout $aCoffee 'Кофе' 12000 $coffeeIdle @($kg)
+        Assert-Total $layout $aStore $storeTotal 12000 $coffeeIdle @($kg)
         Assert-Total $layout $layout.Grand $visibleTotal 12000 $coffeeIdle @($kg)
         Complete-Scenario 'combined store and category filters'
 
         Set-Filter $layout 'Группа' @('Кофе', 'Чай')
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 2
-        Assert-Total $layout $aCoffee $categoryTotal 12000 $coffeeIdle @($kg)
-        Assert-Total $layout $aTea $categoryTotal 0 $idle @('^0\s*шт$')
+        Assert-Total $layout $aCoffee 'Кофе' 12000 $coffeeIdle @($kg)
+        Assert-Total $layout $aTea 'Чай' 0 $idle @('^0\s*шт$')
         Assert-Total $layout $layout.Grand $visibleTotal 12000 $teaIdle @($kg)
         Complete-Scenario 'one store and a multi-select category filter'
 
@@ -316,37 +337,31 @@ function Test-StandardFilters {
         Set-Filter $layout $itemHeader 'Чай'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 2
-        Assert-InlineHidden $layout
+        Assert-Excluded $layout @($aCoffee)
+        Assert-Total $layout $aTea 'Чай' 0 $idle @('^0\s*шт$')
+        Assert-Total $layout $aStore $storeTotal 0 $idle @('^0\s*шт$')
+        Assert-Total $layout $bTea 'Чай' 4000 $coffeeIdle @($pieces)
         Assert-Total $layout $layout.Grand $visibleTotal 4000 $teaIdle @('^2[,.]75\s*шт$')
-        Complete-Scenario 'same SKU across two stores, subtotal captions hidden'
+        Complete-Scenario 'same SKU across stores; only the excluded category shows dashes'
 
         Clear-Filter $layout
         $quantityHeader = if ($layout.Fields.ContainsKey($salesQty)) { $salesQty } else { $mainQty }
         Set-Filter $layout $quantityHeader '>3'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        if (-not $layout.Sheet.Rows.Item($aCoffee).EntireRow.Hidden) {
-            Assert-Total $layout $aCoffee $categoryTotal 12000 $coffeeIdle @($kg)
-        }
-        if (-not $layout.Sheet.Rows.Item($aStore).EntireRow.Hidden) {
-            Assert-Total $layout $aStore $storeTotal 12000 $coffeeIdle @($kg)
-        }
-        foreach ($noProducts in @($aTea, $bTea, $bStore)) {
-            if (-not $layout.Sheet.Rows.Item($noProducts).EntireRow.Hidden) {
-                $scope = if ($noProducts -eq $bStore) { $storeTotal } else { $categoryTotal }
-                Assert-Total $layout $noProducts $scope '^$' 'Нет позиций' @('^$')
-            }
-        }
+        Assert-Total $layout $aCoffee 'Кофе' 12000 $coffeeIdle @($kg)
+        Assert-Total $layout $aStore $storeTotal 12000 $coffeeIdle @($kg)
+        Assert-Excluded $layout @($aTea, $bTea, $bStore)
         Assert-Total $layout $layout.Grand $visibleTotal 12000 $coffeeIdle @('^3[,.]5\s*кг$')
-        Complete-Scenario 'numeric sales filter only counts product rows, regardless of subtotal visibility'
+        Complete-Scenario 'numeric filter updates each scope without shifting rows'
 
         Clear-Filter $layout
         Set-Filter $layout $itemHeader '='
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 0
-        Assert-InlineHidden $layout
-        Assert-Total $layout $layout.Grand $visibleTotal '^$' 'Нет позиций' @('^$')
-        Complete-Scenario 'only blank item rows visible; no products, money or quantities'
+        Assert-Excluded $layout @($aCoffee, $aTea, $aStore, $bTea, $bStore)
+        Assert-Total $layout $layout.Grand $visibleTotal '^—$' 'Нет позиций' @('^—$')
+        Complete-Scenario 'no matching products leaves the grid in place without zeros'
 
         Clear-Filter $layout
         [void]$excel.CalculateFull()
@@ -387,13 +402,18 @@ function Test-StandardFilters {
     Assert-ProductCount $source 1
     Assert-Total $main $main.Grand $visibleTotal 4000 $teaIdle @($pieces)
     Assert-Total $source $source.Grand $visibleTotal 4000 $coffeeIdle @($pieces)
+    Assert-Excluded $main @((Get-Scope $main 'Астана' 'Кофе'))
+    Assert-Total $main (Get-Scope $main 'Астана' $storeTotal) $storeTotal 0 $idle @('^0\s*шт$')
+    Assert-Excluded $source @((Get-Scope $source 'Астана' 'Кофе'), (Get-Scope $source 'Астана' 'Чай'),
+        (Get-Scope $source 'Астана' $storeTotal))
+    Assert-Total $source (Get-Scope $source 'Павлодар' 'Чай') 'Чай' 4000 $coffeeIdle @($pieces)
     Assert-ProductSales $main $ascending
     Assert-ProductSales $source $descending
     Complete-Scenario 'shared SKU and second-store filters still work after independent sorts' -BothSheets
 }
 
 function Test-EdgeFilters {
-    $uncertified = 'ТБД не рассчитан'
+    $uncertified = 'Не рассчитано'
     foreach ($layout in @($main, $source)) {
         Assert-ProductCount $layout 5
         Assert-Total $layout $layout.Grand $visibleTotal '^Частично:\s*15\s?987[,.]50\s*₸.*оценка$' $uncertified @('1[,.]75\s*шт')
@@ -418,30 +438,30 @@ function Test-EdgeFilters {
 function Test-ExactFilters {
     $partial = '^Частично:\s*9007199254740993[,.]98\s*₸$'
     foreach ($layout in @($main, $source)) {
-        Assert-Total $layout $layout.Grand $visibleTotal $partial 'ТБД: 1 из 3 \(33[,.]33\s*%\)'
+        Assert-Total $layout $layout.Grand $visibleTotal $partial '1 из 3 \(33[,.]33%\)'
         Complete-Scenario 'unsafe exact fraction minus signed amount plus unknown cost'
 
         Set-Filter $layout $itemHeader 'Чай'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        Assert-Total $layout $layout.Grand $visibleTotal -0.02 'ТБД: 1 из 1 \(100\s*%\)'
+        Assert-Total $layout $layout.Grand $visibleTotal -0.02 '1 из 1 \(100%\)'
         Complete-Scenario 'exact-limb recalculation yields a sortable signed numeric cost'
 
         Set-Filter $layout $itemHeader 'Кофе'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740994[,.]00\s*₸$' 'ТБД: 0 из 1 \(0\s*%\)' @('^1[,.]53\s*кг$')
+        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740994[,.]00\s*₸$' '0 из 1 \(0%\)' @('^1[,.]53\s*кг$')
         Complete-Scenario 'unsafe fractional money rounds across the integer boundary and unsafe quantity to hundredths'
 
         Set-Filter $layout $itemHeader @('Кофе', 'Чай')
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 2
-        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740993[,.]98\s*₸$' 'ТБД: 1 из 2 \(50\s*%\)'
+        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740993[,.]98\s*₸$' '1 из 2 \(50%\)'
         Complete-Scenario 'exact signed total without the partial marker when all visible costs are known'
 
         Clear-Filter $layout
         [void]$excel.CalculateFull()
-        Assert-Total $layout $layout.Grand $visibleTotal $partial 'ТБД: 1 из 3 \(33[,.]33\s*%\)'
+        Assert-Total $layout $layout.Grand $visibleTotal $partial '1 из 3 \(33[,.]33%\)'
         Complete-Scenario 'clearing exact filters restores partial exact total'
     }
 }
@@ -478,15 +498,61 @@ function Test-FractionDisplay {
         Assert-Pattern $half.Text $halfPattern 'half-cent boundary displays rounded up, not as an integer'
     } finally { $dailyColumn.Hidden = $true }
 
-    $units = @('1[,.]53\s*кг', '(?:^|· )2\s*шт$')
-    $idle = 'ТБД: 1 из 3 \(33[,.]33\s*%\)'
+    $units = @('1[,.]53\s*кг', '(?:^|[·\s])2\s*шт$')
+    $idle = '1 из 3 \(33[,.]33%\)'
     foreach ($layout in @($main, $source)) {
         Assert-Total $layout $layout.Grand $visibleTotal 16000.12678 $idle $units
-        if ($layout.Cost) {
-            Assert-Pattern $layout.Sheet.Cells.Item($layout.Grand, $layout.Cost).Text '^16[\s.,]?000[,.]13\s*₸$' 'sum remains numeric but displays currency to two decimal places'
-        }
+        Assert-Pattern $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalCost).Text '^16[\s.,]?000[,.]13\s*₸$' 'sum remains numeric but displays currency to two decimal places'
     }
     Complete-Scenario 'raw source, calculated sales, expanded daily detail and compact sum retain precision while display rounds' -BothSheets
+}
+
+function Test-WideTotals {
+    $amount = [double]999999999999999
+    $quantity = [double]123456789012.34
+    $moneyPattern = '^999[\s.,]?999[\s.,]?999[\s.,]?999[\s.,]?999[,.]00\s*₸$'
+    $quantityPattern = '123[\s.,]?456[\s.,]?789[\s.,]?012[,.]34'
+    $zero = @('^0\s*упаковок\n0\s*комплектов$')
+    foreach ($layout in @($main, $source)) {
+        Assert-ProductCount $layout 4
+        Assert-Equal $layout.Grand 11 'large values do not add padding rows'
+        Assert-Total $layout $layout.Grand $visibleTotal 0 '0 из 4 \(0%\)' $zero
+        $height = $layout.Sheet.Rows.Item($layout.Grand).RowHeight
+        if ($height -lt 60) { throw "$($layout.Sheet.Name) cannot show four lines of quantities after filters." }
+
+        Set-Filter $layout $itemHeader 'Продажа'
+        [void]$excel.CalculateFull()
+        Assert-ProductCount $layout 2
+        $units = @("^$quantityPattern\s+упаковок\n$quantityPattern\s+комплектов$")
+        $money = $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalCost)
+        if ($money.Value2 -is [string]) { Assert-Total $layout $layout.Grand $visibleTotal $moneyPattern '0 из 2 \(0%\)' $units }
+        else { Assert-Total $layout $layout.Grand $visibleTotal $amount '0 из 2 \(0%\)' $units }
+        Assert-Pattern $money.Text $moneyPattern 'large formatted money remains fully readable, not ####'
+        $hidden = $layout.Sheet.Range($layout.Sheet.Cells.Item($layout.Grand, $layout.FilterWidth + 1),
+            $layout.Sheet.Cells.Item($layout.Grand, $layout.UsedWidth))
+        $numericTotals = @($hidden.Value2 | Where-Object { $_ -is [double] -and $_ -eq $amount })
+        if (-not $numericTotals.Count) { throw "$($layout.Sheet.Name) lost the exact numeric sum behind its display." }
+        Assert-Equal $layout.Sheet.Rows.Item($layout.Grand).RowHeight $height 'row height stays fixed after filtering'
+        Assert-FilterRange $layout
+
+        Clear-Filter $layout
+        [void]$excel.CalculateFull()
+        Assert-ProductCount $layout 4
+        Assert-Total $layout $layout.Grand $visibleTotal 0 '0 из 4 \(0%\)' $zero
+        Assert-Equal $layout.Sheet.Rows.Item($layout.Grand).RowHeight $height 'row height stays fixed after clearing the filter'
+    }
+
+    $sales = @(Get-ProductRows $source | Where-Object { $source.Sheet.Cells.Item($_, $source.Item).Value2 -ceq 'Продажа' })
+    foreach ($row in $sales) {
+        $value = $source.Sheet.Cells.Item($row, $source.Quantity).Value2
+        Assert-Equal ($value -is [double]) $true 'source quantity remains numeric'
+        Assert-Equal $value $quantity 'source quantity retains fractional precision'
+    }
+    $firstCost = $source.Sheet.Cells.Item($sales[0], $source.Cost).Value2
+    $secondCost = $source.Sheet.Cells.Item($sales[1], $source.Cost).Value2
+    Assert-Equal ($firstCost -is [double] -and $secondCost -is [double]) $true 'source costs remain numeric'
+    Assert-Equal ($firstCost + $secondCost) $amount 'source costs add to the exact large amount'
+    Complete-Scenario 'cancelling units and cost become large but stay readable at the same coordinates after filtering' -BothSheets
 }
 
 $excel = $null
@@ -495,8 +561,8 @@ try {
     $excel.Visible = $false
     $excel.DisplayAlerts = $false
     $excel.AutomationSecurity = 3 # msoAutomationSecurityForceDisable
-    $fixtures = @('turnover-compact', 'turnover-compact-uncertified', 'turnover-compact-network', 'turnover-compact-exact',
-        'turnover-compact-fractions-quantity', 'turnover-compact-fractions-money')
+    $fixtures = @('turnover-end', 'turnover-end-uncertified', 'turnover-end-network', 'turnover-end-exact',
+        'turnover-end-fractions-quantity', 'turnover-end-fractions-money', 'turnover-end-wide')
     foreach ($fixture in $fixtures) {
         $file = Join-Path $fixturePath "$fixture.xlsx"
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing emitted fixture: $file" }
@@ -506,22 +572,22 @@ try {
             $names = switch -Regex ($fixture) {
                 '-exact$' { 'Кофе', 'Чай', 'Без стоимости' }
                 '-(network|uncertified)$' { 'Кофе', 'Чай', 'Чай', 'Возврат', 'Без стоимости' }
+                '-wide$' { 'Продажа', 'Продажа', 'Возврат', 'Возврат' }
                 default { 'Кофе', 'Чай', 'Чай' }
             }
             [void]$excel.CalculateFull()
             $main = Read-Layout $book.Worksheets.Item(1) $names
             $source = Read-Layout $book.Worksheets.Item(2) $names
             Assert-Equal ([bool]$source.Quantity -and [bool]$source.Cost) $true 'sales sheet retains both original measures'
-            $isMoney = $fixture -match '-(money|exact)$'
+            $isMoney = $fixture -match '-(money|exact|wide)$'
             Assert-Equal ([bool]$main.Cost) $isMoney 'money mode has the original sales cost header'
             Assert-Equal ([bool]$main.Quantity) (-not $isMoney) 'quantity mode has the original quantity sales header'
-            $mainFooter = Read-Footer $main
-            $sourceFooter = Read-Footer $source
-            Assert-Equal $source.Sheet.Cells.Item($source.Footer + 1, $source.Cost).Value2 17001 "$fixture authoritative sales footer"
+            Assert-Equal $source.Grand $main.Grand 'both worksheets share the same fixed summary positions'
             switch -Regex ($fixture) {
-                '^turnover-compact$' { Test-StandardFilters }
+                '^turnover-end$' { Test-StandardFilters }
                 '-exact$' { Test-ExactFilters }
                 '-fractions-' { Test-FractionDisplay }
+                '-wide$' { Test-WideTotals }
                 default { Test-EdgeFilters }
             }
             Write-Host "PASS: $fixture (2 worksheets)"

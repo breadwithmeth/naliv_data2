@@ -5,7 +5,6 @@ import type { TurnoverReport } from "./turnover-types.js";
 
 type Measure = "cost" | "quantity";
 type Width = { places: number; limbs: number };
-type UnitFilter = { visible: string; units?: string; id?: number };
 const DIGITS = 6, BASE = 10 ** DIGITS;
 type Limit = { integers: number; places: number; count: number };
 const widths = new WeakMap<TurnoverReport, Record<Measure, Width[]>>();
@@ -47,7 +46,7 @@ function reportWidths(report: TurnoverReport) {
 }
 
 /** Excel adds each signed six-digit limb exactly: even 1,048,576 rows fit in 13 digits.
- * Products share a limb bank. Subtotals within the product range use separate scratch columns. */
+ * Products share a limb bank; summary rows use separate scratch columns. */
 export class TurnoverExactFilterAmounts {
   private readonly sizes: readonly Width[];
   private readonly starts: number[] = [];
@@ -82,9 +81,9 @@ export class TurnoverExactFilterAmounts {
 
   /** Sum each limb once. Keep the raw result exact; round only the separate
    * display text used when the raw amount is too precise to store as a number. */
-  formula(row: ExcelJS.Row, first: number, last: number, slot = 0, unit?: UnitFilter) {
+  formula(row: ExcelJS.Row, first: number, last: number, slot: number, eligible: string) {
     const { limbs: n, places } = this.sizes[slot]!;
-    if (!n || !unit) throw new Error("Exact subtotal requires a digit range and visibility mask");
+    if (!n) throw new Error("Exact subtotal requires a digit range");
     const start = this.starts[slot]!;
     const ref = (i: number) => `$${row.worksheet.getColumn(start + i).letter}$${row.number}`;
     const set = (i: number, formula: string) => { row.getCell(start + i).value = { formula }; return ref(i); };
@@ -92,7 +91,7 @@ export class TurnoverExactFilterAmounts {
     for (let i = 0; i < n; i++) {
       const letter = row.worksheet.getColumn(this.firstColumn + i).letter;
       const range = `$${letter}$${first}:$${letter}$${last}`;
-      const subtotal = unit.units ? `SUMIFS(${range},${unit.units},${unit.id},${unit.visible},1)` : `SUMIF(${unit.visible},1,${range})`;
+      const subtotal = `SUMIFS(${range},${eligible})`;
       const carry = i ? `INT(${ref(i - 1)}/${BASE})` : "0";
       set(i, `${subtotal}+${carry}`);
       // Undo the signed carry before normalizing the magnitude. Handles mixed
