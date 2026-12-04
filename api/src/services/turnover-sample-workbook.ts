@@ -12,7 +12,7 @@ import {
 } from "./turnover-presentation.js";
 import { completeTurnoverReport, TURNOVER_COEFFICIENT_THRESHOLDS } from "./turnover-domain.js";
 import { D, amountNumber, multiplyTurnoverAmounts, turnoverAmounts, type Decimal } from "./turnover-decimal.js";
-import { knownPeriodSalesCost, previewUnitKey } from "./turnover-scope-totals.js";
+import { excessStockCost, knownPeriodSalesCost, previewUnitKey } from "./turnover-scope-totals.js";
 import { TurnoverFilterSummary } from "./turnover-filter-summary.js";
 
 const SHEET_NAME = "Оборачиваемость";
@@ -278,17 +278,17 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   const costColumns = money ? [] : [
     { label: "Средний запас, ₸", width: 26, numFmt: MONEY_FORMAT },
     { label: "Себестоимость продаж, ₸", width: 26, numFmt: MONEY_FORMAT },
-    { label: "Коэффициент оборачиваемости по себестоимости", width: 19, numFmt: "0.00" }
+    { label: "Излишек запаса, ₸", width: 24, numFmt: MONEY_FORMAT }
   ];
   const firstCost = identity.length + columns.length + 1;
-  const cost = { stock: firstCost, sales: firstCost + 1, coefficient: firstCost + 2 };
+  const cost = { stock: firstCost, sales: firstCost + 1, excess: firstCost + 2 };
   const totalsMoney = money
-    ? { stock: metric("average"), sales: metric("sales"), coefficient: metric("coefficient") }
-    : { stock: cost.stock, sales: cost.sales, coefficient: cost.coefficient };
+    ? { stock: metric("average"), sales: metric("sales"), excess: metric("coefficient") }
+    : { stock: cost.stock, sales: cost.sales, excess: cost.excess };
   // The totals grid gives every unit its own column: under the metric columns first,
   // then in extra columns after the cost columns when a report has more units.
   const metricColumns = columns.flatMap((column, index) => column.kind === "day" ? [] : [firstDay + index])
-    .filter(index => index !== totalsMoney.stock && index !== totalsMoney.sales && index !== totalsMoney.coefficient);
+    .filter(index => index !== totalsMoney.stock && index !== totalsMoney.sales && index !== totalsMoney.excess);
   const extraUnits = Math.max(0, new Set(report.rows.map(previewUnitKey)).size - metricColumns.length);
   const firstExtra = firstCost + costColumns.length;
   const unitColumns = [...metricColumns, ...Array.from({ length: extraUnits }, (_, index) => firstExtra + index)];
@@ -318,6 +318,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, unavailable };
   const header = addHeader(sheet, labels);
   header.getCell(refs.coefficient).note = `Коэффициент: Плохо [${poorStart}; ${mediumStart}) · Средне [${mediumStart}; ${goodStart}) · Хорошо ≥ ${goodStart}`;
+  if (!money) header.getCell(cost.excess).note = "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0";
   header.commit();
 
   let firstProduct = 0, lastProduct = 1;
@@ -339,24 +340,17 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
     const salesCost = excelTurnoverAmount(salesCostValue, exact?.cost);
     const row = sheet.addRow([]);
     row.values = mainCellValues(entry, calculation, row.number, true, money ? salesCost : salesQty);
+    const excess = excessStockCost(source, days).value;
     if (!money) {
       row.eachCell(formatWholeQuantity);
       const stock = excelTurnoverAmount(entry.row.averageCost, entry.row.exact?.averageCost, 2);
       row.getCell(cost.stock).value = stock ?? unavailable;
       row.getCell(cost.sales).value = salesCost ?? unavailable;
-      // Same rule as the quantity coefficient: sales / average stock, here both in ₸.
-      const coefficientCell = row.getCell(cost.coefficient);
-      if (typeof stock === "number" && typeof salesCost === "number" && !entry.partialSales) {
-        const sales = `${columnLetter(cost.sales)}${row.number}`, average = `${columnLetter(cost.stock)}${row.number}`;
-        coefficientCell.value = {
-          formula: `IFERROR(IF(AND(ISNUMBER(${sales}),ISNUMBER(${average}),${sales}>=0,${average}>0),${sales}/${average},${missing}),${missing})`,
-          result: entry.row.turnoverCost ?? unavailable ?? ""
-        };
-      } else coefficientCell.value = entry.partialSales ? unavailable : entry.row.turnoverCost ?? unavailable;
-      styleTurnoverCoefficient(coefficientCell, entry.partialSales ? null : entry.row.turnoverCost);
+      // Closing stock cost beyond one period of sales; unknown when either side is not fully known.
+      row.getCell(cost.excess).value = excess === null ? unavailable : excelCalculatedAmount(excess);
     }
     row.getCell(idColumn).value = row.number;
-    summary.product(row, source, contribution);
+    summary.product(row, source, contribution, excess);
     // Excel applies the fourth format section to exact amounts stored as text.
     if (entry.partialSales) {
       const target = row.getCell(money ? metric("sales") : cost.sales);
@@ -385,10 +379,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
     }
   }
   sheet.autoFilter = `A1:${columnLetter(idColumn)}${lastProduct}`;
-  if (firstProduct) {
-    formatTurnoverCoefficientRange(sheet, refs.coefficient, firstProduct, lastProduct);
-    if (!money) formatTurnoverCoefficientRange(sheet, columnLetter(cost.coefficient), firstProduct, lastProduct);
-  }
+  if (firstProduct) formatTurnoverCoefficientRange(sheet, refs.coefficient, firstProduct, lastProduct);
   summary.finish();
   await finishSheet(workbook, sheet, signal);
 }

@@ -3123,6 +3123,48 @@ select:focus {
   min-width: 0;
 }
 
+.turnover-indicators-help {
+  box-sizing: border-box;
+  width: min(calc(100% - 24px), 44rem);
+  max-height: min(calc(100dvh - 24px), 42rem);
+  margin: auto;
+  padding: 16px;
+  overflow: hidden;
+  border: 1px solid #dce4ef;
+  border-radius: 8px;
+  background: var(--turnover-paper);
+  color: inherit;
+  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.22);
+}
+
+.turnover-indicators-help[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+}
+
+.turnover-indicators-help::backdrop {
+  background: rgba(15, 23, 42, 0.28);
+}
+
+.turnover-indicators-help > ul {
+  margin: 0;
+  padding-inline: 1.25em 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.turnover-indicators-help li + li {
+  margin-top: 8px;
+}
+
+.turnover-indicators-help > ul:focus-visible {
+  outline: 2px solid var(--turnover-action);
+  outline-offset: 2px;
+}
+
 .turnover-preview-filters {
   display: flex;
   flex-wrap: wrap;
@@ -3594,7 +3636,7 @@ select:focus {
 }
 
 .turnover-idle-table {
-  width: min(100%, 560px);
+  width: min(100%, 680px);
   margin-top: 6px;
   border-collapse: collapse;
 }
@@ -3610,8 +3652,24 @@ select:focus {
   white-space: nowrap;
 }
 
+.turnover-idle-table td:last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .turnover-idle-table th:first-child {
   text-align: left;
+}
+
+@media (max-width: 640px) {
+  .turnover-idle-table th,
+  .turnover-idle-table td {
+    padding-inline: 4px;
+  }
+}
+
+.turnover-idle-summary > summary .turnover-stock-note {
+  display: inline;
 }
 
 .turnover-idle-jump {

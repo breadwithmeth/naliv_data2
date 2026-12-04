@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { turnoverStandardColumns, turnoverStandardDates, turnoverStandardValue } from "../src/services/turnover-presentation.js";
+import { excessStockCost } from "../src/services/turnover-scope-totals.js";
 
 const row = {
   daily: [20, 50, 40].map((quantity, index) => ({ date: `2026-09-${28 + index}`, unit: "шт", quantity, stockCost: quantity * 10, salesQty: 0, salesCost: 0, revenue: 0, weight: index === 1 ? 1 : 0.5 })),
@@ -40,4 +41,24 @@ test("the weighted total is not the in-stock average multiplied by the full peri
   })), averageQty: 20, averageCost: 200 };
   assert.equal(turnoverStandardValue(sparse, columns[5]!, "quantity", 3), 20);
   assert.equal(turnoverStandardValue(sparse, columns[5]!, "money", 3), 200);
+});
+
+test("product excess subtracts only complete nonnegative sales and preserves exact amounts", () => {
+  const dates = turnoverStandardDates("2026-09-28", "2026-10-01");
+  const product = { closingCost: 120, periodSales: row.periodSales, daily: row.daily };
+  const withSales = (cost: number | null) => ({ ...product, periodSales: { ...product.periodSales, cost } });
+  const exact = {
+    ...withSales(9007199254740992), closingCost: 9007199254740992, exact: { closingCost: "9007199254740992.03" },
+    periodSales: { ...product.periodSales, cost: 9007199254740992, exact: { cost: "9007199254740992.01" } }
+  };
+  const partial = { ...withSales(null), daily: product.daily.map((day, index) => ({
+    ...day, salesCost: index === 0 ? 20 : null
+  })) };
+  for (const [candidate, expected] of [
+    [withSales(20), "100"], [withSales(130), "0"], [withSales(-25), "120"], [withSales(0), "120"],
+    [{ ...withSales(25), closingCost: null }, null], [withSales(null), null], [partial, null], [exact, "0.02"]
+  ] as const) {
+    const { value } = excessStockCost(candidate, dates);
+    assert.equal(value?.toFixed() ?? null, expected);
+  }
 });

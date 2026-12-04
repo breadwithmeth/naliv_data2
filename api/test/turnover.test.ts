@@ -474,8 +474,9 @@ test("default turnover population is filtered before daily, grouping and totals,
         const headers = sheet.getRow(1).values as ExcelJS.CellValue[];
         const costColumn = headers.indexOf("Себестоимость продаж, ₸");
         assert.ok(costColumn > 0);
-        const coefficientColumn = headers.indexOf("Коэффициент оборачиваемости по себестоимости");
-        assert.ok(coefficientColumn > 0);
+        const excessColumn = headers.indexOf("Излишек запаса, ₸");
+        assert.ok(excessColumn > 0);
+        assert.equal(headers.includes("Коэффициент оборачиваемости по себестоимости"), false);
         assert.equal(headers.includes("Дни оборота по себестоимости"), false);
         assert.equal(headers.includes("Источник стоимости"), false);
         let product: ExcelJS.Row | undefined;
@@ -496,11 +497,10 @@ test("default turnover population is filtered before daily, grouping and totals,
         const cost = product.getCell(costColumn);
         assert.equal(cost.result ?? cost.value, 60);
         assert.ok(visibleTotal, "Missing the total for visible products");
-        for (const row of [product, visibleTotal]) {
-          const coefficient = row.getCell(coefficientColumn);
-          assert.equal(coefficient.numFmt, "0.00");
-          assert.equal(coefficient.result, 0.6);
-        }
+        const excess = product.getCell(excessColumn);
+        assert.equal(excess.value, 40, "100 ₸ closing stock less 60 ₸ period sales");
+        assert.equal(excess.numFmt, '#,##0.00" ₸"');
+        assert.equal(visibleTotal.getCell(excessColumn).result, 40);
       }
     });
     for (const profile of ["summary", "full"] as const) for (const groupBy of ["sku", "store", "category", "brand", "day"] as const) {

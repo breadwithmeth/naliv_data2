@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TurnoverPreviewRow } from "../src/api";
-import { categoryPreviewTotals, idleShare, previewIdleTotals, previewMoneyTotals } from "../../api/src/services/turnover-scope-totals";
+import { categoryPreviewTotals, idleShare, previewExcessStockTotal, previewIdleTotals, previewMoneyTotals } from "../../api/src/services/turnover-scope-totals";
 
 function item(changes: Partial<TurnoverPreviewRow> = {}): TurnoverPreviewRow {
   return {
@@ -106,4 +106,19 @@ test("category cost turnover divides scope sales by scope stock and retains zero
   for (const [stock, cost, coefficient] of [[10, 0, 0], [10, -1, null], [0, 1, null]] as const) {
     assert.equal(categoryPreviewTotals([priced(stock, cost)], 0, 1, [date]).total.turnoverCost, coefficient);
   }
+});
+
+test("scope sums exact product excesses without offsetting them against other products' sales", () => {
+  const priced = (closingCost: number, cost: number) => item({ closingCost, periodSales: { ...item().periodSales, cost } });
+  const first = item({ ...priced(9007199254740992, 1), exact: { closingCost: "9007199254740992.01" } });
+  const rows = [priced(10, 0), first, priced(12, 30), priced(0.01, 0), item({ closingCost: null })];
+  const complete = previewExcessStockTotal(rows, 1, 4, []);
+  assert.equal(complete.value?.toFixed(), "9007199254740991.02");
+  assert.equal(complete.partial, false);
+  const partial = previewExcessStockTotal(rows, 1, 5, []);
+  assert.equal(partial.value?.toFixed(), "9007199254740991.02");
+  assert.equal(partial.partial, true);
+  assert.deepEqual(previewExcessStockTotal(rows, 4, 5, []), { value: null, partial: false });
+  assert.deepEqual(previewExcessStockTotal(rows, 0, 0, []), { value: null, partial: false });
+  assert.equal(previewExcessStockTotal(rows, 2, 4, []).value?.toFixed(), "0.01");
 });

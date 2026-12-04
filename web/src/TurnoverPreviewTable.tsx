@@ -1,4 +1,4 @@
-import { Fragment, memo, useId, useMemo, useState } from "react";
+import { Fragment, memo, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { ArrowDownToLine, ArrowUpToLine, ChevronRight } from "lucide-react";
 import type { TurnoverPreview, TurnoverPreviewRow } from "./api";
@@ -12,14 +12,17 @@ import {
 } from "../../api/src/services/turnover-presentation";
 import type { TurnoverStandardColumn, TurnoverStandardMetrics } from "../../api/src/services/turnover-presentation";
 import {
-  categoryPreviewTotals, previewIdleTotals, previewMoneyTotals, previewUnitKey, type IdleTotals, type PreviewMoney
+  categoryPreviewTotals, excessStockCost, previewExcessStockTotal, previewIdleTotals, previewMoneyTotals, previewUnitKey,
+  type ExcessStockAmount, type IdleTotals, type PreviewMoney
 } from "../../api/src/services/turnover-scope-totals";
 import { useTurnoverPreviewViewport } from "./useTurnoverPreviewViewport";
 
 const COEFFICIENT_LABELS = { red: "Плохо", orange: "Средне", green: "Хорошо" } as const;
 const METRIC_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
-const COST_COEFFICIENT_FORMAT = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const STOCK_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 20 });
+const INDICATORS_LABEL = "Как считаются показатели";
+const IDLE_COST_LABEL = "Сумма остатков товаров без движения, ₸";
+const PARTIAL_COST_NOTE = "Только по известным стоимостям. Пропуски не считаются нулями.";
 const IDLE_STOCK_NOTE = "Есть остаток на конец периода; за период не зарегистрированы продажи, возвраты покупателей и поступления от поставщиков.";
 const IDLE_SHARE_NOTE = "ТБД — товары без движения: количество товаров без движения / (всего SKU / 100). Без движения: остаток на конец периода есть, а продаж, возвратов покупателей и поступлений за период нет.";
 const IDLE_UNCERTIFIED_NOTE = "ТБД не рассчитан: за выбранный период не подтверждена полная загрузка розничных отчётов, чеков или поступлений, поэтому отсутствие движения доказать нельзя.";
@@ -35,10 +38,11 @@ type DisplayTotal = StandardMetrics & { unit: string | null; daily: readonly { u
 const COST_COLUMNS = [
   { kind: "average", label: "Средний запас, ₸", title: "Средняя стоимость товарного запаса за период" },
   { kind: "sales", label: "Себестоимость продаж, ₸", title: "Стоимость продаж и возвратов, не розничная выручка" },
-  { kind: "coefficient", label: "Коэффициент оборачиваемости по себестоимости", title: "Себестоимость продаж / средний запас, ₸ за период" }
+  { kind: "excess", label: "Излишек запаса, ₸", title: "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0" }
 ] as const;
 const FIXED_COLUMNS = turnoverStandardColumns([]).length + COST_COLUMNS.length;
-type GridColumn = { column: TurnoverStandardColumn; basis: "money" | "quantity"; label: string; key: string; id: string; title?: string };
+type GridColumn = { column: TurnoverStandardColumn | typeof COST_COLUMNS[2]; basis: "money" | "quantity"; label: string; key: string; id: string; title?: string };
+type ExcessStock = ExcessStockAmount & { partial?: boolean };
 type CategoryRange = { key: string; label: string; start: number; end: number; storeStart: number | undefined; countLabel: string };
 type StoreSection = { key: string | null; label: string; categories: CategoryRange[] };
 
@@ -147,18 +151,26 @@ function PreviewNumber<Value extends number | string>({ value, format = formatMe
     : <span aria-label="Показатель не рассчитан" title="Показатель не рассчитан"><span aria-hidden="true">—</span><span className="turnover-visually-hidden">Показатель не рассчитан</span></span>;
 }
 
-function CoefficientCell({ value, headers, money, blankWhenMissing }: {
-  value: number | null; headers: string; money: boolean; blankWhenMissing: boolean;
-}) {
+function CoefficientCell({ value, headers }: { value: number | null; headers: string }) {
   const band = turnoverCoefficientBand(value);
-  return <td headers={headers} className={`turnover-numeric${money ? " turnover-money" : ""}${band ? ` turnover-coefficient-${band}` : ""}`}>
-    {blankWhenMissing && value === null ? null : <PreviewNumber value={value} format={money ? COST_COEFFICIENT_FORMAT.format : formatMetric} />}
+  return <td headers={headers} className={`turnover-numeric${band ? ` turnover-coefficient-${band}` : ""}`}>
+    <PreviewNumber value={value} />
     {band ? <span className="turnover-visually-hidden"> — {COEFFICIENT_LABELS[band]}</span> : null}
   </td>;
 }
 
-function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, only }: {
+function PartialCostNote() {
+  return <span className="turnover-stock-note" title={PARTIAL_COST_NOTE}> Неполная сумма</span>;
+}
+
+function IdleBalanceCost({ totals, currency = "" }: { totals: IdleTotals; currency?: string }) {
+  const value = totals.exact?.stockCost ?? totals.stockCost;
+  return value === null ? <PreviewNumber value={null} /> : <>{formatMetric(value)}{currency}{totals.partialStockCost && <PartialCostNote />}</>;
+}
+
+function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, only, excess }: {
   metrics: StandardMetrics; columns: readonly GridColumn[]; periodDays: number; rowHeaders: string; only?: GridColumn["basis"];
+  excess?: ExcessStock;
 }) {
   const moneyStart = columns.length - COST_COLUMNS.length;
   const start = only === "money" ? moneyStart : 0;
@@ -168,18 +180,25 @@ function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, only }:
     const { column, basis, key, id } = columns[index];
     const headers = `${rowHeaders} ${id}`;
     const isMoney = basis === "money";
+    if (column.kind === "excess") {
+      const value = excess?.value?.toFixed() ?? null;
+      cells.push(<td key={key} headers={headers} className="turnover-numeric turnover-money">
+        {value !== null || only === "money" ? <PreviewNumber value={value} /> : null}
+        {excess?.partial && <PartialCostNote />}
+      </td>);
+      continue;
+    }
     const value = turnoverStandardDisplayValue(metrics, column, basis, periodDays);
     if (!isMoney && column.kind === "turnoverDays" && value === null && metrics.idleStock) {
       cells.push(<td key={key} headers={headers} className="turnover-idle-label" title={IDLE_STOCK_NOTE}>{TURNOVER_IDLE_LABEL}</td>);
     } else {
       cells.push(column.kind === "coefficient"
-        ? <CoefficientCell key={key} value={typeof value === "number" ? value : null} headers={headers}
-          money={isMoney} blankWhenMissing={isMoney && only === undefined} />
+        ? <CoefficientCell key={key} value={typeof value === "number" ? value : null} headers={headers} />
         : <td key={key} headers={headers} className={`turnover-numeric${isMoney ? " turnover-money" : column.kind === "day" ? " turnover-preview-day" : ""}`}>
           <PreviewNumber value={value} format={!isMoney && (column.kind === "day" || column.kind === "sales" || column.kind === "weighted")
             ? formatQuantity : formatMetric} />
           {isMoney && (column.kind === "average" ? metrics.partialStockCost : column.kind === "sales" && metrics.partialSalesCost) &&
-            <span className="turnover-stock-note" title="Только по известным стоимостям. Пропуски не считаются нулями; коэффициент оборачиваемости по себестоимости не рассчитан."> Неполная сумма</span>}
+            <PartialCostNote />}
           {isMoney && value !== null && (column.kind === "average" ? metrics.stockCostEstimated : column.kind === "sales" && metrics.periodSales.estimated) &&
             <span className="turnover-stock-note" title="Учётная цена недоступна. Для расчёта использованы закупочные цены или данные пересчёта; это не бухгалтерская себестоимость."> расчётная оценка</span>}
         </td>);
@@ -192,8 +211,8 @@ function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, only }:
   </>;
 }
 
-const ProductRows = memo(function ProductRows({ rows, start, end, columns, periodDays, tableId, sectionHeaders }: {
-  rows: readonly TurnoverPreviewRow[]; start: number; end: number; columns: readonly GridColumn[]; periodDays: number;
+const ProductRows = memo(function ProductRows({ rows, start, end, columns, days, tableId, sectionHeaders }: {
+  rows: readonly TurnoverPreviewRow[]; start: number; end: number; columns: readonly GridColumn[]; days: readonly string[];
   tableId: string; sectionHeaders: string;
 }) {
   const products = [];
@@ -208,7 +227,8 @@ const ProductRows = memo(function ProductRows({ rows, start, end, columns, perio
           {TURNOVER_IDLE_LABEL}{row.closingQty !== null && ` · остаток ${formatQuantity(row.exact?.closingQty ?? row.closingQty)}${unit ? ` ${unit}` : ""}`}
         </span>}
       </th>
-      <StandardMetricCells metrics={row} columns={columns} periodDays={periodDays} rowHeaders={`${sectionHeaders} ${rowId}`} />
+      <StandardMetricCells metrics={row} columns={columns} periodDays={days.length} rowHeaders={`${sectionHeaders} ${rowId}`}
+        excess={excessStockCost(row, days)} />
     </tr>);
   }
   return <>{products}</>;
@@ -242,13 +262,14 @@ const IdleTotalRow = memo(function IdleTotalRow({ id, label, noun, totals, colum
 
 const TotalRows = memo(function TotalRows({
   id, label, idleLabel, level, total, byUnit, columns, periodDays, unitLabels, parentHeaders, storeSubtotal,
-  showUnits, showMoney, idle, idleNoun
+  showUnits, showMoney, idle, idleNoun, excess
 }: {
   id: string; label: string; idleLabel: string; level: "category" | "store" | "overall";
   total: DisplayTotal; byUnit: readonly (DisplayTotal & { unitKey: string })[];
   columns: readonly GridColumn[]; periodDays: number; unitLabels: ReadonlyMap<string, string>;
   parentHeaders?: string; storeSubtotal?: boolean;
   showUnits: boolean; showMoney: boolean; idle: IdleTotals | null; idleNoun: string;
+  excess?: ExcessStock;
 }) {
   // A homogeneous scope sends its sole quantity total in total, not in byUnit.
   const singleUnit = byUnit.length ? null : total.unit;
@@ -262,7 +283,8 @@ const TotalRows = memo(function TotalRows({
     return <tr key={key} className={`turnover-overall-total turnover-total-${level} turnover-${basis}-total`}
       data-turnover-boundary={storeSubtotal && index === 0 ? "subtotal" : undefined}>
       <th id={rowId} headers={parentHeaders} scope="row">{label}, {unit}</th>
-      <StandardMetricCells metrics={metrics} columns={columns} periodDays={periodDays} rowHeaders={rowHeaders} only={basis} />
+      <StandardMetricCells metrics={metrics} columns={columns} periodDays={periodDays} rowHeaders={rowHeaders} only={basis}
+        excess={basis === "money" ? excess : undefined} />
     </tr>;
   }
 
@@ -284,8 +306,10 @@ function CategoryTotals({ rows, start, end, days, idle, ...props }: {
 } & Pick<Parameters<typeof TotalRows>[0], "id" | "columns" | "unitLabels" | "parentHeaders" | "showUnits" | "showMoney">) {
   const totals = useMemo(() => categoryPreviewTotals(rows, start, end, days), [rows, start, end, days]);
   const idleTotals = useMemo(() => idle ? previewIdleTotals(rows, start, end) : null, [idle, rows, start, end]);
+  const excess = useMemo(() => props.showMoney ? previewExcessStockTotal(rows, start, end, days) : undefined,
+    [props.showMoney, rows, start, end, days]);
   return <TotalRows {...props} {...totals} level="category" label="ИТОГО по категории" idleLabel="ТБД по категории"
-    idle={idleTotals} idleNoun="SKU" periodDays={days.length} />;
+    idle={idleTotals} idleNoun="SKU" periodDays={days.length} excess={excess} />;
 }
 
 function previewNotices(report: TurnoverPreview) {
@@ -315,12 +339,52 @@ function previewNotices(report: TurnoverPreview) {
   return { notices, warnings, empty };
 }
 
+const INDICATOR_FORMULAS = [
+  ["Сумма остатков за период", " = остаток первого дня / 2 + остатки всех промежуточных дней + остаток последнего дня / 2. Учитываются только положительные остатки."],
+  ["Средний товарный запас", " = Сумма остатков за период / число дней с положительным остатком (первый и последний день считаются как половина дня). Если положительного остатка не было — 0."],
+  ["Коэффициент оборачиваемости", " = Продажи за период / Средний товарный запас (в одной единице измерения). Цвет: меньше 2 — плохо, от 2 до 3 — средне, 3 и больше — хорошо."],
+  ["Дни оборота", " = Дней в периоде / Коэффициент оборачиваемости."],
+  ["Средний запас, ₸", " = то же, что средний товарный запас, но по стоимости ежедневных остатков."],
+  ["Себестоимость продаж, ₸", " = себестоимость проданного товара за период минус себестоимость возвратов покупателей. Это не розничная выручка."],
+  ["Излишек запаса, ₸", " = Остаток на конец периода, ₸ − Себестоимость продаж за период, ₸. Если получилось меньше нуля — 0. Это деньги в товаре, который при текущих продажах не продастся за такой же срок, как выбранный период."],
+  ["Товары без движения", " = на конец периода есть остаток, а за период не было продаж, возвратов покупателей и поступлений от поставщиков."],
+  ["Доля товаров без движения (ТБД)", " = Количество товаров без движения / (Общее количество товаров / 100). При разбивке по магазинам один товар в двух магазинах — две позиции."],
+  [IDLE_COST_LABEL, " = стоимость остатка на конец периода у всех товаров без движения"],
+  ["Итоги", ": количество складывается только в одинаковых единицах измерения (штуки отдельно, литры отдельно, килограммы отдельно). Средний запас, ₸ в итогах считается по ежедневным суммам остатков всех товаров группы. Излишек запаса в итогах — сумма излишков товаров."],
+  ["«Неполная сумма» / «Частично»", " — стоимость известна не для всех товаров или дней; показана сумма только по известным значениям."]
+] as const;
+
+function TurnoverIndicatorsHelp({ onClose }: { onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  useLayoutEffect(() => {
+    const surface = dialog.current!;
+    surface.showModal();
+    return () => { surface.close(); };
+  }, []);
+  return <dialog ref={dialog} className="turnover-indicators-help" aria-labelledby={heading}
+    onCancel={event => event.stopPropagation()}
+    onClose={event => {
+      event.stopPropagation();
+      if (!event.currentTarget.open) onClose();
+    }}>
+    <header className="turnover-dialog-header">
+      <h2 id={heading}>{INDICATORS_LABEL}</h2>
+      <button type="button" className="turnover-button" onClick={() => dialog.current?.close()}>Закрыть</button>
+    </header>
+    <ul tabIndex={0} aria-label="Формулы показателей">
+      {INDICATOR_FORMULAS.map(([label, formula]) => <li key={label}><strong>{label}</strong>{formula}</li>)}
+    </ul>
+  </dialog>;
+}
+
 export function TurnoverPreviewTable({ report: source, open = true }: { report: TurnoverPreview; open?: boolean }) {
   const report = useMemo(() => completeTurnoverReport(source), [source]);
   const [view, setView] = useState<TableView>({ report, expanded: null, showDays: false, filters: EMPTY_FILTERS });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [totalsView, setTotalsView] = useState(readTotalsView);
   const [totalsOpen, setTotalsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [totalsStyle, setTotalsStyle] = useState(readTotalsStyle);
   if (view.report !== report) setView({ report, expanded: null, showDays: false, filters: EMPTY_FILTERS });
   const { showDays, filters } = view;
@@ -373,6 +437,13 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
     const money = previewMoneyTotals(report.rows, 0, report.rows.length, days, total);
     return money === total ? total : { ...total, ...money, periodSales: { ...total.periodSales, ...money.periodSales } };
   }, [report, source, days]);
+  const excessTotals = useMemo(() => {
+    const stores = new Map<string | null, ExcessStock>();
+    if (splitStores) for (const { key, categories } of original.stores) {
+      stores.set(key, previewExcessStockTotal(report.rows, categories[0].start, categories.at(-1)!.end, days));
+    }
+    return { stores, overall: previewExcessStockTotal(report.rows, 0, report.rows.length, days) };
+  }, [splitStores, original, report.rows, days]);
   const idleCertified = report.idleStockCertified === true;
   const idleOn = idleCertified && totalsView.idle;
   const idleStores = useMemo(() => {
@@ -472,7 +543,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   }
 
   function renderProducts({ start, end }: CategoryRange, sectionHeaders: string) {
-    const props = { rows, columns, periodDays: days.length, tableId, sectionHeaders };
+    const props = { rows, columns, days, tableId, sectionHeaders };
     if (!virtualized) return <tbody><ProductRows {...props} start={start} end={end} /></tbody>;
     const blocks = [];
     for (let blockStart = start; blockStart < end; blockStart += PRODUCT_BLOCK_SIZE) {
@@ -518,8 +589,13 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
           aria-controls={totalsId} onClick={() => setTotalsOpen(!totalsOpen)}>
           Итоги{hiddenTotals ? ` · скрыто ${hiddenTotals}` : ""}
         </button> : null}
+        <button type="button" className="turnover-button" aria-haspopup="dialog"
+          onClick={event => { event.currentTarget.focus({ preventScroll: true }); setHelpOpen(true); }}>
+          {INDICATORS_LABEL}
+        </button>
       </div>
     </header>
+    {open && helpOpen && <TurnoverIndicatorsHelp onClose={() => setHelpOpen(false)} />}
     {filtersOpen ? <div className="turnover-preview-filters" id={filterId}>
       <label className="turnover-field"><span>Товар или артикул</span>
         <input type="search" value={filters.search} onChange={event => setFilters({ ...filters, search: event.target.value })} />
@@ -567,13 +643,15 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
     {report.rows.length && totalsView.idle ? idleOverall ? <details className="turnover-idle-summary">
       <summary title={IDLE_SHARE_NOTE}>
         <strong>ТБД {percent(idleOverall.share)}</strong> · без движения {formatNumber(idleOverall.idle)} из {formatNumber(idleOverall.skus)} {idleNoun}
+        {" · сумма остатков "}<IdleBalanceCost totals={idleOverall} currency=" ₸" />
         {!report.params.includeIncomplete && (report.excludedIncompleteRows ?? 0) > 0
           ? <small> · без учёта {formatNumber(report.excludedIncompleteRows!)} строк без полного расчёта (включаются в параметрах отчёта)</small> : null}
         {multiStore ? <small> · по магазинам ▾</small> : null}
       </summary>
       {multiStore ? <table className="turnover-idle-table">
         <caption className="turnover-visually-hidden">ТБД по магазинам</caption>
-        <thead><tr><th scope="col">Магазин</th><th scope="col">Без движения</th><th scope="col">Всего SKU</th><th scope="col">ТБД</th></tr></thead>
+        <thead><tr><th scope="col">Магазин</th><th scope="col">Без движения</th><th scope="col">Всего SKU</th><th scope="col">ТБД</th>
+          <th scope="col">{IDLE_COST_LABEL}</th></tr></thead>
         <tbody>{original.stores.map(({ key, label }) => {
           const totals = idleStores.get(key);
           const shownStart = index.stores.find(store => store.key === key)?.categories[0].start;
@@ -581,6 +659,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
             <th scope="row">{shownStart === undefined ? label
               : <button type="button" className="turnover-idle-jump" onClick={() => jumpToStore(`${tableId}-s${shownStart}`)}>{label}</button>}</th>
             <td>{formatNumber(totals.idle)}</td><td>{formatNumber(totals.skus)}</td><td><strong>{percent(totals.share)}</strong></td>
+            <td><IdleBalanceCost totals={totals} /></td>
           </tr> : null;
         })}</tbody>
       </table> : null}
@@ -650,6 +729,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
                 ? <TotalRows id={`${storeId}-total`} label="ИТОГО по магазину" idleLabel="ТБД по магазину" level="store"
                   total={subtotal.total} byUnit={subtotal.byUnit} columns={columns} periodDays={days.length}
                   unitLabels={unitLabels} parentHeaders={storeId} storeSubtotal
+                  excess={excessTotals.stores.get(key)}
                   showUnits={totalsView.units} showMoney={totalsView.money} idle={idleOn ? idleStores.get(key) ?? null : null} idleNoun="SKU" />
                 : <IdleTotalRow id={`${storeId}-total-0`} label="ТБД по магазину" noun="SKU" totals={idleStores.get(key)!}
                   columnCount={columnCount} unitLabels={unitLabels} parentHeaders={storeId} boundary />}</tbody> : null}
@@ -661,6 +741,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
         {report.rows.length && totalsView.overall && (totalsView.units || totalsView.money || idleOn) ? <tfoot aria-label="Итог по всему отбору" data-turnover-boundary="overall">
           <TotalRows id={`${tableId}-total`} label="ИТОГО по всему отбору" idleLabel="ТБД по всему отбору" level="overall"
             total={overallTotal} byUnit={report.totals.byUnit} columns={columns} periodDays={days.length} unitLabels={unitLabels}
+            excess={excessTotals.overall}
             showUnits={totalsView.units} showMoney={totalsView.money} idle={idleOn ? idleOverall : null} idleNoun={idleNoun} />
         </tfoot> : null}
       </table>

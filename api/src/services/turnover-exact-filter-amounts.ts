@@ -3,7 +3,7 @@ import { getTurnoverAmount, type Decimal } from "./turnover-decimal.js";
 import { previewUnitKey } from "./turnover-scope-totals.js";
 import type { TurnoverStandardReport } from "./turnover-types.js";
 
-type Measure = "cost" | "quantity";
+type Measure = "cost" | "excess" | "quantity";
 type Width = { places: number; limbs: number };
 const DIGITS = 6, BASE = 10 ** DIGITS;
 type Limit = { integers: number; places: number; count: number };
@@ -15,6 +15,7 @@ function reportWidths(report: TurnoverStandardReport) {
   const cached = widths.get(report);
   if (cached) return cached;
   const costLimit: Limit = { integers: 0, places: 0, count: report.rows.length };
+  const excessLimit: Limit = { integers: 0, places: 0, count: report.rows.length };
   const unitLimits = new Map<string | null, Limit>();
   const include = (size: Limit, value: Decimal | null, carry = 0) => {
     if (!value || value.isZero()) return;
@@ -28,8 +29,16 @@ function reportWidths(report: TurnoverStandardReport) {
     limit.count++;
     if (key !== null) include(limit, getTurnoverAmount(row.periodSales, "quantity"));
     const cost = getTurnoverAmount(row.periodSales, "cost");
-    if (cost !== null) include(costLimit, cost);
-    else {
+    if (cost !== null) {
+      include(costLimit, cost);
+      const closing = getTurnoverAmount(row, "closingCost");
+      if (closing?.gt(0) && closing.gt(cost)) {
+        // Positive excess never exceeds closing stock. Subtracting positive
+        // sales can nevertheless add fractional places to the result.
+        include(excessLimit, closing);
+        if (cost.gt(0)) excessLimit.places = Math.max(excessLimit.places, cost.decimalPlaces());
+      }
+    } else {
       // A partial period amount can sum all its known daily costs.
       const carry = Math.ceil(Math.log10(Math.max(1, row.daily.length)));
       for (const day of row.daily) include(costLimit, getTurnoverAmount(day, "salesCost"), carry);
@@ -40,7 +49,7 @@ function reportWidths(report: TurnoverStandardReport) {
     const digits = Math.max(1, integers) + carry + places;
     return { places, limbs: digits > 15 ? Math.ceil(digits / DIGITS) : 0 };
   };
-  const result = { cost: [width(costLimit)], quantity: Array.from(unitLimits.values(), width) };
+  const result = { cost: [width(costLimit)], excess: [width(excessLimit)], quantity: Array.from(unitLimits.values(), width) };
   widths.set(report, result);
   return result;
 }
@@ -147,7 +156,7 @@ export class TurnoverExactFilterAmounts {
     const hundredths = `RIGHT(${cents},2)`;
     // Read only the separator from FIXED; the exact digits stay text.
     const separator = "MID(FIXED(0.5,1),2,1)";
-    const roundedFraction = this.measure === "cost" ? `${separator}&${hundredths}`
+    const roundedFraction = this.measure !== "quantity" ? `${separator}&${hundredths}`
       : `IF(${hundredths}="00","",${separator}&IF(RIGHT(${hundredths},1)="0",LEFT(${hundredths},1),${hundredths}))`;
     const rounded = set(3 * n + 13,
       `IF(AND(${sign},SUBSTITUTE(${cents},"0","")<>""),"-","")&${trimLeadingZeros(roundedWhole)}&${roundedFraction}`);

@@ -1,5 +1,8 @@
 import { exactTurnoverRatios, hasKnownTurnoverUnit } from "./turnover-domain.js";
-import { ZERO_AMOUNT as zero, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, turnoverAmounts, type Decimal } from "./turnover-decimal.js";
+import {
+  ZERO_AMOUNT as zero, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, subtractTurnoverAmounts,
+  turnoverAmounts, type Decimal
+} from "./turnover-decimal.js";
 import { turnoverUnitDisplayName } from "./turnover-presentation.js";
 import type { TurnoverRow } from "./turnover-types.js";
 
@@ -37,6 +40,33 @@ export function knownPeriodSalesCost(row: Pick<TurnoverRow, "periodSales" | "dai
     priced ||= !value.isZero() || !!getTurnoverAmount(day, "salesQty")?.abs().gt(0);
   }
   return { value: priced ? sum : null, partial: true, estimated: priced && estimated, priced };
+}
+
+type ExcessStockRow = Pick<TurnoverRow, "closingCost" | "exact" | "periodSales" | "daily">;
+export type ExcessStockAmount = { value: Decimal | null };
+
+export function excessStockCost(row: ExcessStockRow, dates: readonly string[]): ExcessStockAmount {
+  const closing = getTurnoverAmount(row, "closingCost");
+  if (closing === null) return { value: null };
+  const sales = knownPeriodSalesCost(row, dates);
+  if (sales.value === null || sales.partial) return { value: null };
+  if (closing.lte(0)) return { value: zero };
+  if (sales.value.lte(0)) return { value: closing };
+  return { value: closing.gt(sales.value) ? subtractTurnoverAmounts(closing, sales.value) : zero };
+}
+
+/** Sum product excesses before displaying a scope; an unpriced product is not a zero. */
+export function previewExcessStockTotal(
+  rows: readonly ExcessStockRow[], start: number, end: number, dates: readonly string[]
+): ExcessStockAmount & { partial: boolean } {
+  let value: Decimal | null = null;
+  let missing = false;
+  for (let index = start; index < end; index++) {
+    const product = excessStockCost(rows[index]!, dates).value;
+    if (product === null) missing = true;
+    else value = addTurnoverAmounts(value ?? zero, product);
+  }
+  return { value, partial: value !== null && missing };
 }
 
 export function previewMoneyTotals(
