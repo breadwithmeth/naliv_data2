@@ -1,17 +1,17 @@
 import type ExcelJS from "exceljs";
 import { getTurnoverAmount, type Decimal } from "./turnover-decimal.js";
 import { previewUnitKey } from "./turnover-scope-totals.js";
-import type { TurnoverReport } from "./turnover-types.js";
+import type { TurnoverStandardReport } from "./turnover-types.js";
 
 type Measure = "cost" | "quantity";
 type Width = { places: number; limbs: number };
 const DIGITS = 6, BASE = 10 ** DIGITS;
 type Limit = { integers: number; places: number; count: number };
-const widths = new WeakMap<TurnoverReport, Record<Measure, Width[]>>();
+const widths = new WeakMap<TurnoverStandardReport, Record<Measure, Width[]>>();
 
 // Most reports need no extra columns. Bound every possible subset by the number
 // of positions times the largest absolute operand, not the (possibly cancelled) net.
-function reportWidths(report: TurnoverReport) {
+function reportWidths(report: TurnoverStandardReport) {
   const cached = widths.get(report);
   if (cached) return cached;
   const costLimit: Limit = { integers: 0, places: 0, count: report.rows.length };
@@ -52,7 +52,7 @@ export class TurnoverExactFilterAmounts {
   private readonly starts: number[] = [];
   readonly nextColumn: number;
 
-  constructor(sheet: ExcelJS.Worksheet, private readonly firstColumn: number, report: TurnoverReport,
+  constructor(sheet: ExcelJS.Worksheet, private readonly firstColumn: number, report: TurnoverStandardReport,
     private readonly measure: Measure = "cost") {
     this.sizes = reportWidths(report)[measure];
     let column = firstColumn;

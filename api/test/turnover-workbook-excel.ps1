@@ -22,6 +22,7 @@ $mainQty = 'Продажи за период'
 $mainCost = 'Себестоимость продаж, ₸'
 $salesQty = 'Кол-во'
 $salesCost = 'Продажи за период по себестоимости, ₸'
+$noBreakSpace = [string][char]160
 $script:scenarios = 0
 
 function Assert-Equal($Actual, $Expected, [string]$Context) {
@@ -227,7 +228,7 @@ function Assert-Amount($Cell, $Expected, [string]$Context) {
     else {
         if ($null -eq $Cell.Value2 -or $Cell.Value2 -is [string]) { throw "$Context must be numeric, got <$($Cell.Value2)>" }
         Assert-Equal $Cell.Value2 $Expected $Context
-        Assert-Pattern $Cell.Text '^-?\d[\d\s.,]*[.,]\d{2}\s*₸$' "$Context display with two decimals and currency"
+        Assert-Pattern $Cell.Text "^-?\d{1,3}(?:${groupPattern}\d{3})*${decimalPattern}\d{2} ₸$" "$Context display with two decimals and currency"
     }
 }
 
@@ -235,7 +236,6 @@ function Assert-Total($Layout, [int]$Row, [string]$Scope, $Money, [string]$Idle,
     $context = "$($Layout.Sheet.Name) $Scope, row $Row"
     $line = $Layout.Sheet.Rows.Item($Row).EntireRow
     Assert-Equal $line.Hidden $false "$context visible"
-    if ($line.RowHeight -lt 30) { throw "$context does not leave room for wrapped labels." }
     Assert-Label $Layout.Sheet.Cells.Item($Row, $Layout.Category) $Scope "$context category"
     $idleCell = $Layout.Sheet.Cells.Item($Row, $Layout.Idle)
     Assert-Pattern $idleCell.Value2 "^$Idle`$" "$context ТБД"
@@ -243,6 +243,7 @@ function Assert-Total($Layout, [int]$Row, [string]$Scope, $Money, [string]$Idle,
     $moneyCell = $Layout.Sheet.Cells.Item($Row, $Layout.TotalCost)
     Assert-Amount $moneyCell $Money "$context sales cost"
     $value = [string]$quantityCell.Value2
+    if ($line.RowHeight -lt (15 * $value.Split("`n").Count)) { throw "$context does not leave room for each quantity line." }
     if ($value.Contains('₸')) { throw "$context money appeared under a quantity heading" }
     foreach ($pattern in $Units) { Assert-Pattern $value $pattern "$context sales quantity by unit" }
     foreach ($cell in @($idleCell, $quantityCell, $moneyCell)) {
@@ -276,8 +277,8 @@ function Complete-Scenario([string]$Context, [switch]$BothSheets) {
 }
 
 function Test-StandardFilters {
-    $kg = '3[,.]5\s*кг'
-    $pieces = '2[,.]75\s*шт'
+    $kg = "3${decimalPattern}5\s*кг"
+    $pieces = "2${decimalPattern}75\s*шт"
     $allIdle = '1 из 3 \(33[,.]33%\)'
     $teaIdle = '1 из 2 \(50%\)'
     $coffeeIdle = '0 из 1 \(0%\)'
@@ -291,6 +292,7 @@ function Test-StandardFilters {
         Assert-Equal $layout.ScopeRows.Count 5 'one row per category and store'
         Assert-ProductCount $layout 3
         Assert-Total $layout $aCoffee 'Кофе' 12000 $coffeeIdle @($kg)
+        Assert-Equal $layout.Sheet.Rows.Item($aCoffee).RowHeight 15 'ordinary scalar total fits on one line'
         Assert-Total $layout $aTea 'Чай' 0 $idle @('^0\s*шт$')
         Assert-Total $layout $bTea 'Чай' 4000 $coffeeIdle @($pieces)
         Assert-Total $layout $aStore $storeTotal 12000 $teaIdle @($kg)
@@ -341,7 +343,7 @@ function Test-StandardFilters {
         Assert-Total $layout $aTea 'Чай' 0 $idle @('^0\s*шт$')
         Assert-Total $layout $aStore $storeTotal 0 $idle @('^0\s*шт$')
         Assert-Total $layout $bTea 'Чай' 4000 $coffeeIdle @($pieces)
-        Assert-Total $layout $layout.Grand $visibleTotal 4000 $teaIdle @('^2[,.]75\s*шт$')
+        Assert-Total $layout $layout.Grand $visibleTotal 4000 $teaIdle @("^$pieces`$")
         Complete-Scenario 'same SKU across stores; only the excluded category shows dashes'
 
         Clear-Filter $layout
@@ -352,7 +354,7 @@ function Test-StandardFilters {
         Assert-Total $layout $aCoffee 'Кофе' 12000 $coffeeIdle @($kg)
         Assert-Total $layout $aStore $storeTotal 12000 $coffeeIdle @($kg)
         Assert-Excluded $layout @($aTea, $bTea, $bStore)
-        Assert-Total $layout $layout.Grand $visibleTotal 12000 $coffeeIdle @('^3[,.]5\s*кг$')
+        Assert-Total $layout $layout.Grand $visibleTotal 12000 $coffeeIdle @("^$kg`$")
         Complete-Scenario 'numeric filter updates each scope without shifting rows'
 
         Clear-Filter $layout
@@ -372,7 +374,7 @@ function Test-StandardFilters {
     Set-Filter $main $itemHeader 'Чай'
     Set-Filter $source 'Магазин' 'Астана'
     [void]$excel.CalculateFull()
-    Assert-Total $main $main.Grand $visibleTotal 4000 $teaIdle @('^2[,.]75\s*шт$')
+    Assert-Total $main $main.Grand $visibleTotal 4000 $teaIdle @("^$pieces`$")
     Assert-Total $source $source.Grand $visibleTotal 12000 $teaIdle @($kg)
     Complete-Scenario 'different simultaneous filters on separate worksheets' -BothSheets
 
@@ -416,27 +418,78 @@ function Test-EdgeFilters {
     $uncertified = 'Не рассчитано'
     foreach ($layout in @($main, $source)) {
         Assert-ProductCount $layout 5
-        Assert-Total $layout $layout.Grand $visibleTotal '^Частично:\s*15\s?987[,.]50\s*₸.*оценка$' $uncertified @('1[,.]75\s*шт')
+        Assert-Total $layout $layout.Grand $visibleTotal "^Частично: 15${textGroupPattern}987${decimalPattern}50${noBreakSpace}₸ ·${noBreakSpace}оценка$" $uncertified @("1${decimalPattern}75\s*шт")
         Complete-Scenario 'partial valuation with a signed estimated return and uncertified ТБД'
 
         Set-Filter $layout $itemHeader 'Возврат'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        Assert-Total $layout $layout.Grand $visibleTotal '^-12[,.]50\s*₸.*оценка$' $uncertified @('^-1[,.]25\s*шт$')
+        Assert-Total $layout $layout.Grand $visibleTotal "^-12${decimalPattern}50${noBreakSpace}₸ ·${noBreakSpace}оценка$" $uncertified @("^-1${decimalPattern}25\s*шт$")
         Complete-Scenario 'only the estimated negative return is visible'
 
         Set-Filter $layout $itemHeader 'Без стоимости'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        Assert-Total $layout $layout.Grand $visibleTotal '^Не рассчитано$' $uncertified @('^0[,.]25\s*шт$')
+        Assert-Total $layout $layout.Grand $visibleTotal '^Не рассчитано$' $uncertified @("^0${decimalPattern}25\s*шт$")
         Complete-Scenario 'visible product has unknown money but known fractional quantity'
         Clear-Filter $layout
         [void]$excel.CalculateFull()
     }
 }
 
+# Range.Text does not expose soft line breaks. XPS exposes the glyphs on each
+# printed line, so check the actual Excel rendering without another renderer.
+function Get-PrintedLines($Cell) {
+    $file = Join-Path $env:TEMP ("turnover-wrap-" + [guid]::NewGuid() + '.xps')
+    try {
+        $Cell.ExportAsFixedFormat(1, $file) # xlTypeXPS
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($file)
+        try {
+            foreach ($entry in $archive.Entries) {
+                if ($entry.Name -notlike '*.fpage') { continue }
+                $reader = New-Object IO.StreamReader($entry.Open())
+                try { [xml]$page = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                $glyphs = $page.SelectNodes('//*[local-name()="Glyphs" and @UnicodeString]')
+                foreach ($line in ($glyphs | Group-Object OriginY | Sort-Object { [double]$_.Name })) {
+                    $text = ($line.Group | Sort-Object { [double]$_.OriginX } | ForEach-Object { $_.UnicodeString }) -join ''
+                    $text.Replace($noBreakSpace, ' ').Trim()
+                }
+            }
+        } finally { $archive.Dispose() }
+    } finally {
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+    }
+}
+
+function Test-RussianSeparators {
+    Assert-Equal $source.Sheet.Rows.Item($source.Grand).RowHeight 15 'sales total with a marked cost and quantity fits on one line after load'
+    $useSystem = $excel.UseSystemSeparators
+    $originalDecimal = $excel.DecimalSeparator
+    $originalThousands = $excel.ThousandsSeparator
+    try {
+        $excel.UseSystemSeparators = $false
+        $excel.DecimalSeparator = ','
+        $excel.ThousandsSeparator = ' '
+        [void]$excel.CalculateFull()
+        foreach ($layout in @($main, $source)) {
+            $sheet = $layout.Sheet
+            Assert-Equal $sheet.Cells.Item($layout.Grand, $layout.TotalCost).Text "5${noBreakSpace}278${noBreakSpace}454,49${noBreakSpace}₸ ·${noBreakSpace}оценка" "$($sheet.Name) marked cost with Russian nonbreaking separators"
+            Assert-Equal $sheet.Cells.Item($layout.Grand, $layout.TotalQuantity).Text "52${noBreakSpace}838,15${noBreakSpace}кг" "$($sheet.Name) fractional quantity with Russian nonbreaking separators"
+        }
+        $narrowCost = $main.Sheet.Cells.Item($main.Grand, $main.TotalCost)
+        $printed = @(Get-PrintedLines $narrowCost)
+        Assert-Equal ($printed -join "`n") "5 278 454,49 ₸`n· оценка" 'wrapped cost keeps the full amount with currency and the marker on its own line'
+        Complete-Scenario 'marked money and fractional quantity use Russian separators after recalculation' -BothSheets
+    } finally {
+        $excel.DecimalSeparator = $originalDecimal
+        $excel.ThousandsSeparator = $originalThousands
+        $excel.UseSystemSeparators = $useSystem
+    }
+}
+
 function Test-ExactFilters {
-    $partial = '^Частично:\s*9007199254740993[,.]98\s*₸$'
+    $partial = '^Частично:\s*9007199254740993\.98\s*₸$'
     foreach ($layout in @($main, $source)) {
         Assert-Total $layout $layout.Grand $visibleTotal $partial '1 из 3 \(33[,.]33%\)'
         Complete-Scenario 'unsafe exact fraction minus signed amount plus unknown cost'
@@ -450,13 +503,13 @@ function Test-ExactFilters {
         Set-Filter $layout $itemHeader 'Кофе'
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 1
-        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740994[,.]00\s*₸$' '0 из 1 \(0%\)' @('^1[,.]53\s*кг$')
+        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740994\.00\s*₸$' '0 из 1 \(0%\)' @('^1\.53\s*кг$')
         Complete-Scenario 'unsafe fractional money rounds across the integer boundary and unsafe quantity to hundredths'
 
         Set-Filter $layout $itemHeader @('Кофе', 'Чай')
         [void]$excel.CalculateFull()
         Assert-ProductCount $layout 2
-        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740993[,.]98\s*₸$' '1 из 2 \(50%\)'
+        Assert-Total $layout $layout.Grand $visibleTotal '^9007199254740993\.98\s*₸$' '1 из 2 \(50%\)'
         Complete-Scenario 'exact signed total without the partial marker when all visible costs are known'
 
         Clear-Filter $layout
@@ -472,14 +525,16 @@ function Test-FractionDisplay {
     $secondProduct = (Get-ProductRows $main | Where-Object { $main.Sheet.Cells.Item($_, $main.Store).Value2 -ceq 'Павлодар' })
     $mainValue = if ($main.Cost) { 12000.12678 } else { 1.53434235 }
     $mainField = if ($main.Cost) { $main.Cost } else { $main.Quantity }
-    $mainPattern = if ($main.Cost) { '^12[\s.,]?000[,.]13\s*₸$' } else { '^1[,.]53$' }
+    $qtyPattern = "^1${decimalPattern}53$"
+    $costPattern = "^12${groupPattern}000${decimalPattern}13 ₸$"
+    $mainPattern = if ($main.Cost) { $costPattern } else { $qtyPattern }
     $qtyCell = $source.Sheet.Cells.Item($sourceCoffee, $source.Quantity)
     $costCell = $source.Sheet.Cells.Item($sourceCoffee, $source.Cost)
     $mainCell = $main.Sheet.Cells.Item($mainCoffee, $mainField)
     Assert-Equal $qtyCell.Value2 1.53434235 'unrounded sales quantity source'
-    Assert-Pattern $qtyCell.Text '^1[,.]53$' 'sales quantity rounded only for display'
+    Assert-Pattern $qtyCell.Text $qtyPattern 'sales quantity rounded only for display'
     Assert-Amount $costCell 12000.12678 'unrounded sales cost source'
-    Assert-Pattern $costCell.Text '^12[\s.,]?000[,.]13\s*₸$' 'sales cost rounded only for display'
+    Assert-Pattern $costCell.Text $costPattern 'sales cost rounded only for display'
     Assert-Equal $mainCell.Value2 $mainValue 'unrounded calculation sales value'
     Assert-Pattern $mainCell.Text $mainPattern 'calculation sales rounded only for display'
 
@@ -489,20 +544,20 @@ function Test-FractionDisplay {
     try {
         $dailyColumn.Hidden = $false
         $dailyExpected = if ($main.Cost) { 100.12678 } else { 1.53434235 }
-        $dailyPattern = if ($main.Cost) { '^100[,.]13\s*₸$' } else { '^1[,.]53$' }
+        $dailyPattern = if ($main.Cost) { "^100${decimalPattern}13 ₸$" } else { $qtyPattern }
         Assert-Equal $day.Value2 $dailyExpected 'daily opening amount is not rounded in the workbook'
         Assert-Pattern $day.Text $dailyPattern 'expanded daily detail still displays at most two decimal places'
         $half = $main.Sheet.Cells.Item($secondProduct, $main.Fields['28.09.'])
-        $halfPattern = if ($main.Cost) { '^100[,.]01\s*₸$' } else { '^100[,.]01$' }
+        $halfPattern = if ($main.Cost) { "^100${decimalPattern}01 ₸$" } else { "^100${decimalPattern}01$" }
         Assert-Equal $half.Value2 100.005 'the second product retains its exact half-cent boundary'
         Assert-Pattern $half.Text $halfPattern 'half-cent boundary displays rounded up, not as an integer'
     } finally { $dailyColumn.Hidden = $true }
 
-    $units = @('1[,.]53\s*кг', '(?:^|[·\s])2\s*шт$')
+    $units = @("1${decimalPattern}53\s*кг", '(?:^|[·\s])2\s*шт$')
     $idle = '1 из 3 \(33[,.]33%\)'
     foreach ($layout in @($main, $source)) {
         Assert-Total $layout $layout.Grand $visibleTotal 16000.12678 $idle $units
-        Assert-Pattern $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalCost).Text '^16[\s.,]?000[,.]13\s*₸$' 'sum remains numeric but displays currency to two decimal places'
+        Assert-Pattern $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalCost).Text "^16${groupPattern}000${decimalPattern}13 ₸$" 'sum remains numeric but displays currency to two decimal places'
     }
     Complete-Scenario 'raw source, calculated sales, expanded daily detail and compact sum retain precision while display rounds' -BothSheets
 }
@@ -510,8 +565,7 @@ function Test-FractionDisplay {
 function Test-WideTotals {
     $amount = [double]999999999999999
     $quantity = [double]123456789012.34
-    $moneyPattern = '^999[\s.,]?999[\s.,]?999[\s.,]?999[\s.,]?999[,.]00\s*₸$'
-    $quantityPattern = '123[\s.,]?456[\s.,]?789[\s.,]?012[,.]34'
+    $quantityPattern = "123${textGroupPattern}456${textGroupPattern}789${textGroupPattern}012${decimalPattern}34"
     $zero = @('^0\s*упаковок\n0\s*комплектов$')
     foreach ($layout in @($main, $source)) {
         Assert-ProductCount $layout 4
@@ -525,8 +579,13 @@ function Test-WideTotals {
         Assert-ProductCount $layout 2
         $units = @("^$quantityPattern\s+упаковок\n$quantityPattern\s+комплектов$")
         $money = $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalCost)
-        if ($money.Value2 -is [string]) { Assert-Total $layout $layout.Grand $visibleTotal $moneyPattern '0 из 2 \(0%\)' $units }
-        else { Assert-Total $layout $layout.Grand $visibleTotal $amount '0 из 2 \(0%\)' $units }
+        if ($money.Value2 -is [string]) {
+            $moneyPattern = "^999(?:${textGroupPattern}999){4}${decimalPattern}00${noBreakSpace}₸$"
+            Assert-Total $layout $layout.Grand $visibleTotal $moneyPattern '0 из 2 \(0%\)' $units
+        } else {
+            $moneyPattern = "^999(?:${groupPattern}999){4}${decimalPattern}00 ₸$"
+            Assert-Total $layout $layout.Grand $visibleTotal $amount '0 из 2 \(0%\)' $units
+        }
         Assert-Pattern $money.Text $moneyPattern 'large formatted money remains fully readable, not ####'
         $hidden = $layout.Sheet.Range($layout.Sheet.Cells.Item($layout.Grand, $layout.FilterWidth + 1),
             $layout.Sheet.Cells.Item($layout.Grand, $layout.UsedWidth))
@@ -561,8 +620,11 @@ try {
     $excel.Visible = $false
     $excel.DisplayAlerts = $false
     $excel.AutomationSecurity = 3 # msoAutomationSecurityForceDisable
+    $decimalPattern = [regex]::Escape([string]$excel.International(3)) # xlDecimalSeparator
+    $groupPattern = [regex]::Escape([string]$excel.International(4)) # xlThousandsSeparator
+    $textGroupPattern = [regex]::Escape(([string]$excel.International(4)).Replace(' ', $noBreakSpace))
     $fixtures = @('turnover-end', 'turnover-end-uncertified', 'turnover-end-network', 'turnover-end-exact',
-        'turnover-end-fractions-quantity', 'turnover-end-fractions-money', 'turnover-end-wide')
+        'turnover-end-fractions-quantity', 'turnover-end-fractions-money', 'turnover-end-wide', 'turnover-end-separators')
     foreach ($fixture in $fixtures) {
         $file = Join-Path $fixturePath "$fixture.xlsx"
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing emitted fixture: $file" }
@@ -573,6 +635,7 @@ try {
                 '-exact$' { 'Кофе', 'Чай', 'Без стоимости' }
                 '-(network|uncertified)$' { 'Кофе', 'Чай', 'Чай', 'Возврат', 'Без стоимости' }
                 '-wide$' { 'Продажа', 'Продажа', 'Возврат', 'Возврат' }
+                '-separators$' { 'Кофе' }
                 default { 'Кофе', 'Чай', 'Чай' }
             }
             [void]$excel.CalculateFull()
@@ -588,6 +651,7 @@ try {
                 '-exact$' { Test-ExactFilters }
                 '-fractions-' { Test-FractionDisplay }
                 '-wide$' { Test-WideTotals }
+                '-separators$' { Test-RussianSeparators }
                 default { Test-EdgeFilters }
             }
             Write-Host "PASS: $fixture (2 worksheets)"

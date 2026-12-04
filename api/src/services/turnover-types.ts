@@ -232,6 +232,9 @@ export type TurnoverPreviewRow = Pick<TurnoverRow,
   "stockDays" | "risks" | "daily"
 > & { primaryAction: string | null };
 export type TurnoverPreview = Omit<TurnoverReport, "rows"> & { rows: TurnoverPreviewRow[] };
+/** Fields the standard workbook reads; a full report and a loaded preview both provide them. */
+export type TurnoverStandardRow = Omit<TurnoverPreviewRow, "primaryAction">;
+export type TurnoverStandardReport = Omit<TurnoverReport, "rows"> & { rows: TurnoverStandardRow[] };
 export type TurnoverRowDetail = { row: TurnoverRow; generatedAt: string };
 export type TurnoverOptions = {
   stores: TurnoverOption[];

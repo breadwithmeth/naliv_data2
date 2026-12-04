@@ -4,7 +4,7 @@ import {
 } from "./turnover-decimal.js";
 import type {
   TurnoverChange, TurnoverDailyRow, TurnoverMode, TurnoverNorms, TurnoverPreview, TurnoverRecommendation,
-  TurnoverExact, TurnoverReport, TurnoverRequest, TurnoverRisk, TurnoverRow, TurnoverSales, TurnoverTotal, TurnoverTransfer
+  TurnoverExact, TurnoverReport, TurnoverRequest, TurnoverRisk, TurnoverRow, TurnoverSales, TurnoverStandardReport, TurnoverTotal, TurnoverTransfer
 } from "./turnover-types.js";
 
 export const TURNOVER_COEFFICIENT_THRESHOLDS = { poorStart: 0, mediumStart: 2, goodStart: 3 } as const;
@@ -82,7 +82,7 @@ function unavailableTurnoverTotal(): TurnoverTotal {
  * Preserve authoritative totals when nothing is removed; otherwise withhold them,
  * never sum display rows or retain aggregates for the discarded population.
  */
-export function completeTurnoverReport<T extends TurnoverReport | TurnoverPreview>(report: T): T {
+export function completeTurnoverReport<T extends TurnoverStandardReport>(report: T): T {
   if (report.params.includeIncomplete || report.populationFiltered) return report;
   const mode = populationMode(report.params);
   const included = (row: CalculationRow & Pick<TurnoverRow, "idleStock">) => includeTurnoverRow(row, report.params);

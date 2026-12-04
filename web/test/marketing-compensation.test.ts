@@ -7,6 +7,7 @@ import { api } from "../src/api";
 import type {
   CompensationActivity, CompensationBranch, CompensationRow, CompensationTotals, MarketingCompensationReport
 } from "../src/api";
+import { emptyZip } from "./workbook-fixture";
 
 function totals(compensation: number | null, knownCompensation = compensation ?? 0, incompleteRows = 0): CompensationTotals {
   return { compensation, knownCompensation, incompleteRows };
@@ -293,7 +294,7 @@ test("preview and workbook receive the same calculation mode and preserved filte
     const url = new URL(input, "https://fixture.invalid");
     urls.push(url);
     if (url.pathname.endsWith(".xlsx")) {
-      return new Response("workbook", { headers: { "Content-Disposition": 'attachment; filename="compensation.xlsx"' } });
+      return new Response(emptyZip, { headers: { "Content-Disposition": 'attachment; filename="compensation.xlsx"' } });
     }
     if (url.pathname.endsWith("/activities")) return Response.json({ activities: [] });
     return Response.json({ ...report(), calculationMode: url.searchParams.get("calculationMode") });
@@ -327,8 +328,8 @@ test("preview and Excel count received bytes before the body finishes, without a
   for (const kind of ["report", "workbook"] as const) {
     const transfer = { startedAt: 0, receivedBytes: 0 };
     const end = Promise.withResolvers<void>();
-    const first = new TextEncoder().encode('{"name":"Отчёт",');
-    const last = new TextEncoder().encode('"calculationMode":"purchase-title"}');
+    const first = kind === "report" ? new TextEncoder().encode('{"name":"Отчёт",') : emptyZip.subarray(0, 8);
+    const last = kind === "report" ? new TextEncoder().encode('"calculationMode":"purchase-title"}') : emptyZip.subarray(8);
     const response = new Response(new ReadableStream({
       async start(controller) {
         controller.enqueue(first);
@@ -355,7 +356,7 @@ test("preview and Excel count received bytes before the body finishes, without a
 test("canceled compensation responses and workbook bodies cannot deliver stale results", async (t) => {
   for (const kind of ["report", "workbook"] as const) {
     const waiting = Promise.withResolvers<void>();
-    const response = kind === "report" ? Response.json(report()) : new Response("workbook", {
+    const response = kind === "report" ? Response.json(report()) : new Response(emptyZip, {
       headers: { "Content-Disposition": 'attachment; filename="compensation.xlsx"' }
     });
     const readingBody = Promise.withResolvers<void>();

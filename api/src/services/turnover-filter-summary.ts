@@ -3,14 +3,18 @@ import { D, ZERO_AMOUNT, addTurnoverAmounts, amountNumber, getTurnoverAmount, ty
 import { TurnoverExactFilterAmounts } from "./turnover-exact-filter-amounts.js";
 import { turnoverUnitDisplayName, turnoverUnitLabels } from "./turnover-presentation.js";
 import { previewUnitKey } from "./turnover-scope-totals.js";
-import type { TurnoverReport, TurnoverRow } from "./turnover-types.js";
+import type { TurnoverStandardReport, TurnoverStandardRow } from "./turnover-types.js";
 
+const NBSP = "\u00a0";
+const EXCEL_NBSP = "_xlfn.UNICHAR(160)";
 const NOT_CALCULATED = "Не рассчитано";
 const PARTIAL = "Частично: ";
-const ESTIMATED = " · оценка";
+const ESTIMATE = "оценка";
+const ESTIMATED = ` ·${NBSP}${ESTIMATE}`;
 const EXCLUDED = "—";
 const EMPTY = "Нет позиций";
-const CURRENCY = " ₸";
+const CURRENCY = "₸";
+const MONEY_SUFFIX = `${NBSP}${CURRENCY}`;
 const AMOUNT_FORMAT = '#,##0.00" ₸"';
 
 const productField = { visible: 0, idle: 1, cost: 2, partial: 3, estimated: 4, unit: 5, quantity: 6, priced: 7, category: 8, store: 9 } as const;
@@ -78,6 +82,15 @@ function comma(value: string) {
   return value.replace(".", ",");
 }
 
+function unbreakable(formula: string) {
+  return `SUBSTITUTE(${formula}," ",${EXCEL_NBSP})`;
+}
+
+// Match the Russian cache display without converting the rounded decimal string to a number.
+function russianNumber(value: string) {
+  return value.replace(/\d(?=(?:\d{3})+(?:\.|$))/g, `$&${NBSP}`).replace(".", ",");
+}
+
 function fixedHundredths(value: Decimal) {
   const rounded = value.toFixed(2, D.ROUND_HALF_UP);
   return rounded === "-0.00" ? "0.00" : rounded;
@@ -88,9 +101,15 @@ function ifNonempty(count: string, formula: string, empty = '""') {
 }
 
 function columnCapacity(width: number) {
-  // Column widths are character units; reserve room for the cell margins
-  // and common glyphs wider than the Calibri unit used to set those widths.
-  return Math.max(1, Math.floor(width * 0.9) - 1);
+  // Leave space for cell margins. Excel measures column widths in zero glyphs.
+  return Math.max(1, width - 1);
+}
+
+function glyphWidth(glyph: string) {
+  if (` .,;:·()${NBSP}`.includes(glyph)) return 0.5;
+  if (glyph === "%") return 0.9;
+  if ("жмшщыюЖМШЩЫЮФ".includes(glyph)) return 1.4;
+  return (glyph >= "А" && glyph <= "Я") || glyph === "Ё" || (glyph >= "A" && glyph <= "Z") ? 1.2 : 1;
 }
 
 function wrappedLines(value: CellResult, capacity: number) {
@@ -99,15 +118,25 @@ function wrappedLines(value: CellResult, capacity: number) {
   for (const paragraph of value.split("\n")) {
     lines++;
     let used = 0;
-    for (const word of paragraph.split(/\s+/u)) {
+    for (const word of paragraph.split(/[^\S\u00a0]+/u)) {
       if (!word) continue;
-      if (used && used + 1 + word.length > capacity) {
+      let width = 0;
+      let overflow = 0;
+      for (const glyph of word) {
+        const advance = glyphWidth(glyph);
+        if (width && width + advance > capacity) {
+          // A single unbreakable token wider than the cell must still fit vertically.
+          overflow++;
+          width = 0;
+        }
+        width += advance;
+      }
+      if (used && (overflow || used + 0.5 + width > capacity)) {
         lines++;
         used = 0;
       }
-      const overflow = Math.floor((word.length - 1) / capacity);
       lines += overflow;
-      used = (used ? used + 1 : 0) + word.length - overflow * capacity;
+      used = (used ? used + 0.5 : 0) + width;
     }
   }
   return lines;
@@ -158,7 +187,7 @@ export class TurnoverFilterSummary {
 
   constructor(
     private readonly sheet: ExcelJS.Worksheet,
-    report: TurnoverReport,
+    report: TurnoverStandardReport,
     private readonly firstHelper: number,
     private readonly splitStores: boolean,
     private readonly layout: Layout
@@ -185,7 +214,7 @@ export class TurnoverFilterSummary {
     this.sortIdRange = `${this.sortId}$2:${this.sortId}$${positionLimit}`;
   }
 
-  product(target: ExcelJS.Row, source: TurnoverRow, sale: Sale) {
+  product(target: ExcelJS.Row, source: TurnoverStandardRow, sale: Sale) {
     const original = target.number;
     const key = previewUnitKey(source);
     const id = this.unitIndexes.get(key)!;
@@ -308,7 +337,7 @@ export class TurnoverFilterSummary {
     const { store, category, idle, quantity, money } = this.layout;
     const storeLines = store !== undefined && values.store !== undefined
       ? this.display(row, store, values.store, "left", style) : 0;
-    const lines = Math.max(2, storeLines,
+    const lines = Math.max(style === "header" ? 2 : 1, storeLines,
       this.display(row, category, values.category, "left", style),
       this.display(row, idle, values.idle, "center", style),
       this.display(row, quantity, values.quantity, "right", style),
@@ -357,25 +386,28 @@ export class TurnoverFilterSummary {
       const formula = limb?.raw ?? `SUMIFS(${range},${eligible})/1E${arithmetic.places()}`;
       this.helper(row, summaryField.rawCost, { formula, result: exact });
     }
-    const numeric = `TEXT(${raw},"0.00")`;
-    const fmt = limb ? `IF(ISNUMBER(${raw}),${numeric},${limb.rounded})` : numeric;
-    const labels = `IF(${partial},"${PARTIAL}","")&${fmt}&"${CURRENCY}"&IF(${estimated},"${ESTIMATED}","")`;
-    const capacity = this.capacity(this.layout.money);
-    const numericFits = `LEN(TEXT(${raw},"#,##0.00"))+${CURRENCY.length}<=${capacity}`;
+    const numeric = `FIXED(${raw},2)`;
+    const text = unbreakable(numeric);
+    const fmt = limb ? `IF(ISNUMBER(${raw}),${text},${limb.rounded})` : text;
+    const labels = `IF(${partial},"${PARTIAL}","")&${fmt}&${EXCEL_NBSP}&"${CURRENCY}"&IF(${estimated}," ·"&${EXCEL_NBSP}&"${ESTIMATE}","")`;
+    const width = this.sheet.getColumn(this.layout.money).width ?? 9;
+    const capacity = columnCapacity(width);
+    // Keep the stricter limit for numeric cells: Excel renders #### rather than wrapping them.
+    const numericCapacity = Math.max(1, Math.floor(width * 0.9) - 1);
+    const numericFits = `LEN(${numeric})+${MONEY_SUFFIX.length}<=${numericCapacity}`;
     const needsText = `IF(ISNUMBER(${raw}),OR(${partial},${estimated},NOT(${numericFits})),TRUE)`;
     const usable = `AND(${known}>0,OR(NOT(${partial}),SUMIFS(${this.span(productField.priced, entry)},${eligible})>0))`;
     const formula = ifNonempty(count,
       `IF(${usable},IF(${needsText},${labels},${raw}),"${NOT_CALCULATED}")`, literal(EXCLUDED));
     const isPartial = entry.partial || entry.money.known < entry.count;
     const fixed = fixedHundredths(net);
-    const digits = fixed.length - 3 - Number(fixed.startsWith("-"));
-    const formattedLength = fixed.length + Math.floor((digits - 1) / 3) + CURRENCY.length;
+    const grouped = russianNumber(fixed);
     const value = !entry.money.known || (isPartial && !entry.priced) ? NOT_CALCULATED
-      : isPartial || entry.estimated || typeof exact === "string" || formattedLength > capacity
-        ? `${isPartial ? PARTIAL : ""}${typeof exact === "number" ? comma(fixed) : fixed}${CURRENCY}${entry.estimated ? ESTIMATED : ""}`
+      : isPartial || entry.estimated || typeof exact === "string" || grouped.length + MONEY_SUFFIX.length > numericCapacity
+        ? `${isPartial ? PARTIAL : ""}${typeof exact === "number" ? grouped : fixed}${MONEY_SUFFIX}${entry.estimated ? ESTIMATED : ""}`
         : exact;
     const displayLines = subsetLines(entry.money, capacity, amount =>
-      `${isPartial ? PARTIAL : ""}${amount === net ? fixed : fixedHundredths(amount)}${CURRENCY}${entry.estimated ? ESTIMATED : ""}`);
+      `${isPartial ? PARTIAL : ""}${amount === net ? grouped : russianNumber(fixedHundredths(amount))}${MONEY_SUFFIX}${entry.estimated ? ESTIMATED : ""}`);
     return { formula, value, displayLines };
   }
 
@@ -421,22 +453,22 @@ export class TurnoverFilterSummary {
       if (!limb) this.helper(row, rawField, { formula: `SUMIFS(${quantity},${eligible})/1E${arithmetic.places(slot)}`, result: exact });
       const raw = limb?.raw ?? this.ref(rawField, row.number);
       const rounded = `ROUND(${raw},2)`;
-      const format = `IF(${rounded}=ROUND(${rounded},0),"0",IF(${rounded}=ROUND(${rounded},1),"0.0","0.00"))`;
-      const formatted = `TEXT(${rounded},${format})`;
+      const decimals = `IF(${rounded}=ROUND(${rounded},0),0,IF(${rounded}=ROUND(${rounded},1),1,2))`;
+      const formatted = unbreakable(`FIXED(${rounded},${decimals})`);
       const fmt = limb ? `IF(ISNUMBER(${raw}),${formatted},${limb.rounded})` : formatted;
       const netFixed = fixedHundredths(net);
-      const decimals = netFixed.replace(/\.?0+$/, "");
-      const display = typeof exact === "number" ? comma(decimals) : decimals;
+      const trimmed = netFixed.replace(/\.?0+$/, "");
+      const display = typeof exact === "number" ? russianNumber(trimmed) : trimmed;
       const partial = unit.known < unit.count ? PARTIAL : "";
-      const value = `${partial}${display} ${label}`;
+      const value = `${partial}${display}${NBSP}${label}`;
       const maxLines = subsetLines(unit, capacity, amount => {
         const fixed = amount === net ? netFixed : fixedHundredths(amount);
         const bound = arithmetic.places(slot) ? fixed : fixed.slice(0, -3);
-        return `${partial}${bound} ${label}`;
+        return `${partial}${russianNumber(bound)}${NBSP}${label}`;
       });
       displayLines += Math.max(wrappedLines(value, capacity), unavailableLines, maxLines);
       this.helper(row, field, { formula: ifNonempty(count, ifNonempty(known,
-        `IF(${known}<${count},"${PARTIAL}","")&${fmt}&${literal(` ${label}`)}`, literal(unavailable))), result: value });
+        `IF(${known}<${count},"${PARTIAL}","")&${fmt}&${EXCEL_NBSP}&${literal(label)}`, literal(unavailable))), result: value });
       values.push(value);
     }
     const refs = `${this.ref(first, row.number)}:${this.ref(first + values.length - 1, row.number)}`;

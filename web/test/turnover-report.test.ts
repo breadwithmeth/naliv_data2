@@ -1556,6 +1556,30 @@ test("Excel cancel and error preserve the JSON; a collapsed report still downloa
   assert.equal(workbooks.count, 3);
 });
 
+test("a truncated Excel response shows an error instead of downloading the file", async t => {
+  const app = await session(t);
+  const { page, workbooks } = app;
+  await ready(app, report());
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet("Товары").addRow(["Товар 0", 25]);
+  const body = Buffer.from(await workbook.xlsx.writeBuffer()).subarray(0, 1869);
+  const downloads: string[] = [];
+  page.on("download", file => downloads.push(file.suggestedFilename()));
+  await excelButton(page).click();
+  const request = await workbooks.at(0);
+  const error = page.getByRole("alert").getByText("Excel-файл получен не полностью. Повторите выгрузку.", { exact: true });
+  const outcome = Promise.race([
+    error.waitFor().then(() => "error"),
+    page.waitForEvent("download").then(file => file.suggestedFilename())
+  ]);
+  await request.fulfill({
+    status: 200, contentType: workbookMime, body,
+    headers: { "content-disposition": 'attachment; filename="turnover.xlsx"' }
+  });
+  assert.equal(await outcome, "error");
+  assert.deepEqual(downloads, []);
+});
+
 test("standard Excel download preserves the loaded selection for network and store-split reports", async t => {
   const workbook = new ExcelJS.Workbook();
   workbook.addWorksheet("Продажи за период").addRow(["Товар 0", 25]);

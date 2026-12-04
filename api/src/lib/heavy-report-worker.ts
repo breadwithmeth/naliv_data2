@@ -5,7 +5,8 @@ import { prisma } from '../prisma.js';
 import { compensationQuerySchema, compensationWorkbookQuerySchema, getMarketingCompensationReport } from '../services/marketing-compensation.js';
 import { writeMarketingCompensationWorkbook } from '../services/marketing-compensation-workbook.js';
 import { assertReloadReady } from '../services/reload-readiness.js';
-import { deliverTurnover } from '../services/turnover-delivery.js';
+import { buildTurnoverWorkbookFile, deliverTurnover, prepareTurnoverWorkbookFile } from '../services/turnover-delivery.js';
+import type { TurnoverPreview } from '../services/turnover-types.js';
 import { writeReportJson } from './report-json.js';
 import { ReportUnavailableError } from './http.js';
 import type { HeavyReport, WorkerMessage } from './heavy-reports.js';
@@ -19,7 +20,11 @@ process.once('message', async (job: HeavyReport) => {
   // ExcelJS owns its destination's finish event; process.stdout itself is not an endable file stream.
   const body = new PassThrough();
   body.pipe(process.stdout, {end: false});
+  // The parent ends the HTTP response after exactly these bytes and lets background work continue.
+  let sent = 0;
+  body.on('data', (chunk: Buffer) => { sent += chunk.length; });
   const headers = (values: Record<string, string>) => { send({headers: values}); };
+  let preview: TurnoverPreview | undefined;
   try {
     if (job.kind === 'compensation-xlsx') {
       const {acceptedFrom, acceptedToExclusive, ...query} = compensationWorkbookQuerySchema.parse(job.query);
@@ -33,13 +38,23 @@ process.once('message', async (job: HeavyReport) => {
       const report = await getMarketingCompensationReport(compensationQuerySchema.parse(job.query));
       headers({'Content-Type': 'application/json; charset=utf-8'});
       await writeReportJson(report, body);
+    } else if (job.kind === 'turnover-xlsx') {
+      await assertReloadReady({kind: 'all'});
+      // The workbook is complete on disk before the parent sends a single byte of it.
+      send({file: await buildTurnoverWorkbookFile(job.query)});
     } else {
       await assertReloadReady({kind: 'all'});
-      await deliverTurnover(job.kind, job.query, body, headers);
+      preview = await deliverTurnover(job.kind, job.query, body, headers);
     }
     if (!body.writableEnded) body.end();
     await finished(body);
     await new Promise<void>((resolve, reject) => process.stdout.write('', err => err ? reject(err) : resolve()));
+    if (preview) {
+      send({complete: sent});
+      // Prepare the download of what is on screen while the data is still in memory.
+      // A failure only means the next download is calculated again.
+      try { await prepareTurnoverWorkbookFile(job.query, preview); } catch (cause) { console.error(cause); }
+    }
   } catch (cause) {
     body.destroy();
     const err = cause as Error & {statusCode?: number; code?: string};

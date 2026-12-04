@@ -1005,14 +1005,21 @@ old/new JSON and workbook cell parity was verified on a smaller real monthly sel
 not claimed for that failed full run. These measurements do not certify Linux cgroup usage.
 
 **Deployment requirement for `data2b`:** deploy the updated API before increasing the
-runtime container limit: older versions refuse a cap above 1,000,000,000 bytes. In Coolify
-set Max Memory Limit and Max Swap Limit to `1144m` (1,199,570,944 bytes, no extra swap)
-and redeploy. Without a verifiable cgroup v2 `memory.max` at or below 1,200,000,000 bytes
-the production API refuses heavy reports (503).
-It reserves 100 MB of headroom before starting, bounds worker V8 old space to 256 MiB
-and samples total container `memory.current` every 100 ms, stopping a worker at 900 MB
-or 85% of the container limit, whichever is lower. This is a target, not an instantaneous hard bound.
-A stopped download after headers is interrupted, not marked complete. The DB, frontend,
+runtime container limit: versions before December 2026 refuse a cap above 1,200,000,000 bytes.
+Then in Coolify set Max Memory Limit and Max Swap Limit to `2048m` (no extra swap) and
+redeploy. Without a verifiable cgroup v2 `memory.max` at or below 4 GiB the production API
+refuses heavy reports (503).
+It reserves 100 MB of headroom before starting, bounds worker V8 old space to 768 MiB
+and samples total container `memory.current` every 100 ms, stopping a worker at 85% of the
+container limit. This is a target, not an instantaneous hard bound.
+Measured on the November 2026 store split (14,601 rows; 25,111 with incomplete rows), the
+worker's live heap peaked at 202 MiB (308 MiB with incomplete rows) while writing the workbook.
+Turnover workbooks are written completely to disk before any byte is sent, with
+`Content-Length`, so a failed worker returns an error instead of a truncated file. After a
+standard preview the same worker prepares its workbook in the background; the download of
+that preview (same selection and data generation) is then sent from disk without a new
+calculation. Files are kept for 30 minutes, at most 400 MiB in total, under
+`REPORT_FILE_CACHE_DIR` (default: the OS temporary directory). The DB, frontend,
 build container and other replicas are outside this limit.
 
 Other authenticated report responses have a bounded, per-process cache: by default

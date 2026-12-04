@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { api } from "../src/api";
+import { emptyZip } from "./workbook-fixture";
 
 // Preview and Excel must receive the same opt-in; otherwise exported rows differ from the screen.
 test("incomplete-row selection reaches compensation and turnover preview and Excel", async () => {
@@ -9,7 +10,7 @@ test("incomplete-row selection reaches compensation and turnover preview and Exc
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "https://fixture.invalid");
     urls.push(url);
-    return new Response(url.pathname.endsWith(".xlsx") ? "fixture workbook transport" : "{}", {
+    return new Response(url.pathname.endsWith(".xlsx") ? emptyZip : "{}", {
       headers: { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="fixture.xlsx"' }
     });
   }) as typeof fetch;
@@ -45,4 +46,26 @@ test("a 503 with no public report reason preserves the status without exposing u
       error.message.includes("503") && !error.message.includes("private"));
     fetch.mock.restore();
   }
+});
+
+test("a workbook with a maximum-length ZIP archive comment is accepted", async t => {
+  const body = new Uint8Array(emptyZip.length + 0xffff);
+  body.set(emptyZip);
+  body[20] = body[21] = 0xff;
+  t.mock.method(globalThis, "fetch", async () => new Response(body, { headers: {
+    "Content-Disposition": 'attachment; filename="commented.xlsx"'
+  } }));
+  const { blob, filename } = await api.turnoverWorkbook({ from: "2026-11-01", to: "2026-12-01", mode: "quantity" });
+  assert.equal(filename, "commented.xlsx");
+  assert.equal(blob.size, body.length);
+});
+
+test("a decoded workbook is accepted when the gzip response advertises the encoded length", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response(emptyZip, { headers: {
+    "Content-Disposition": 'attachment; filename="fixture.xlsx"',
+    "Content-Encoding": "gzip",
+    "Content-Length": "26"
+  } }));
+  const { blob } = await api.turnoverWorkbook({ from: "2026-11-01", to: "2026-12-01", mode: "quantity" });
+  assert.equal(blob.size, emptyZip.length);
 });

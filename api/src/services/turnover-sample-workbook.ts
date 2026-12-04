@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { EventEmitter } from "node:events";
 import type { Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
-import type { TurnoverMode, TurnoverReport, TurnoverRow, TurnoverSales, TurnoverTotal } from "./turnover-types.js";
+import type { TurnoverMode, TurnoverRow, TurnoverSales, TurnoverStandardReport, TurnoverStandardRow, TurnoverTotal } from "./turnover-types.js";
 import type { TurnoverStandardColumn, TurnoverStandardMetrics } from "./turnover-presentation.js";
 import { formatTurnoverCoefficientRange, styleTurnoverCoefficient } from "./turnover-coefficient-workbook.js";
 import {
@@ -74,11 +74,11 @@ function columnLetter(index: number): string {
   return result;
 }
 
-function storeLabel(row: TurnoverRow) {
+function storeLabel(row: TurnoverStandardRow) {
   return row.storeKey === null ? "Магазин не определён" : row.storeName || "Магазин без названия";
 }
 
-function groupLabel(row: TurnoverRow) {
+function groupLabel(row: TurnoverStandardRow) {
   return row.rootGroupKey === null ? "Без группы" : row.rootGroupName || "Группа без названия";
 }
 
@@ -279,7 +279,7 @@ function formatWholeQuantity(cell: ExcelJS.Cell) {
       new D(value).toDecimalPlaces(2, D.ROUND_HALF_UP).isInteger()))) cell.numFmt = "#,##0";
 }
 
-async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport, days: string[], basis: Basis, signal: AbortSignal) {
+async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandardReport, days: string[], basis: Basis, signal: AbortSignal) {
   const splitStores = report.params.profile !== "sample";
   const itemColumn = splitStores ? 3 : 2;
   const identity = [...(splitStores ? ["Магазин"] : []), "Группа", "Номенклатура", "Ед. учёта"];
@@ -300,7 +300,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     || (splitStores && storeTotals.some(({ total }) => hasEstimatedSalesCost(total.periodSales)))
     || report.rows.some(row => hasEstimatedSalesCost(row.periodSales) || (row.periodSales.cost === null &&
       row.periodSales.exact?.cost === undefined && row.daily.some(day => day.salesCostEstimated && (day.salesCost !== null || day.exact?.salesCost !== undefined))));
-  const hasVisibleStockSource = (row: TurnoverTotal) =>
+  const hasVisibleStockSource = (row: Pick<TurnoverTotal, "stockCostEstimated" | "averageCost" | "exact" | "daily">) =>
     (row.stockCostEstimated && (numeric(row.averageCost) || row.exact?.averageCost !== undefined)) ||
     row.daily.some(day => day.stockCostEstimated && (numeric(day.stockCost) || day.exact?.stockCost !== undefined));
   const costSource = money && (salesCostSource ||
@@ -318,8 +318,8 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   const measureFormat = money ? MONEY_FORMAT : QUANTITY_FORMAT;
   main.columns = [...identityColumns, ...columns.map((column, index) => {
     if (column.kind === "day") return { width: 11, hidden: true, outlineLevel: 1, style: { numFmt: measureFormat } };
-    const numFmt = column.kind === "periodDays" ? "0" : column.kind === "coefficient" || column.kind === "turnoverDays"
-      ? "0.00" : measureFormat;
+    const numFmt = column.kind === "periodDays" ? "0" : column.kind === "coefficient" ? "0.00"
+      : column.kind === "turnoverDays" ? "#,##0.00" : measureFormat;
     // ExcelJS coalesces adjacent equal-width/style columns without comparing `collapsed`.
     return { width: firstDay + index === firstSummary ? 24 : 19, style: { numFmt } };
   })];
@@ -356,93 +356,93 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   const mainHeader = addHeader(main, mainLabels);
   mainHeader.getCell(refs.coefficient).note = `Коэффициент: Плохо [${poorStart}; ${mediumStart}) · Средне [${mediumStart}; ${goodStart}) · Хорошо ≥ ${goodStart}`;
   mainHeader.commit();
-  addHeader(sales, salesLabels).commit();
   let firstProduct = 0, lastProduct = 1;
-  const addProduct = (entry: RowInput, source: TurnoverRow) => {
-    const alignedDaily = entry.row.daily.length === days.length && entry.row.daily.every((day, index) => day.date === days[index]);
+  const partialNote = (entry: RowInput) => hasEstimatedSalesCost(entry.row.periodSales)
+    ? "Неполная сумма: только по известным стоимостям продаж, в т. ч. расчётная оценка."
+    : "Неполная сумма: только по известным стоимостям продаж.";
+  const prepare = (source: TurnoverStandardRow) => {
+    const alignedDaily = source.daily.length === days.length && source.daily.every((day, index) => day.date === days[index]);
     if (!alignedDaily) throw new Error("Для сводного отчёта нужны дневные остатки за весь период");
     const contribution = knownPeriodSalesCost(source, days);
+    const store = splitStores ? storeLabel(source) : undefined;
+    let entry: RowInput = { row: source, quantity: true, money: true,
+      context: [...(store === undefined ? [] : [store]), groupLabel(source), source.name, turnoverUnitDisplayName(source.unit)] };
     if (contribution.partial && contribution.value !== null) {
       const fields = turnoverAmounts({ cost: contribution.value });
       const periodSales = { ...entry.row.periodSales, ...fields, estimated: contribution.estimated ? true as const : undefined,
         exact: { ...entry.row.periodSales.exact, ...fields.exact } };
       entry = { ...entry, partialSales: true, row: { ...entry.row, periodSales, turnoverCost: null, turnoverCostDays: null } };
     }
-    const { quantity, cost, exact, estimated } = entry.row.periodSales;
-    const salesQty = entry.quantity ? excelTurnoverAmount(quantity, exact?.quantity) : null;
-    const salesCost = entry.money ? excelTurnoverAmount(cost, exact?.cost) : null;
-    const salesValues = [
-      ...entry.context,
-      entry.quantity ? salesQty ?? unavailable : null,
-      entry.money ? salesCost ?? unavailable : null
-    ];
-    if (salesCostSource && estimated && salesCost !== null) salesValues.push(turnoverCostEstimateLabel);
-    const salesRow = sales.addRow(salesValues);
+    const { quantity, cost, exact } = entry.row.periodSales;
+    return { entry, contribution,
+      salesQty: excelTurnoverAmount(quantity, exact?.quantity), salesCost: excelTurnoverAmount(cost, exact?.cost) };
+  };
+  // Both sheets place every product and store separator on the same row number.
+  const writeBody = async (sheet: StreamingSheet, summary: TurnoverFilterSummary, writeProduct: (source: TurnoverStandardRow) => void) => {
+    for (let i = 0; i < report.rows.length; i++) {
+      signal.throwIfAborted();
+      const row = report.rows[i]!;
+      writeProduct(row);
+      const next = report.rows[i + 1];
+      const lastInStore = splitStores && (!next || next.storeKey !== row.storeKey);
+      if (!next || lastInStore || next.rootGroupKey !== row.rootGroupKey) summary.endCategory(groupLabel(row));
+      if (lastInStore) {
+        summary.endStore(storeLabel(row));
+        if (next) sheet.addRow([]).commit();
+      }
+      if ((i + 1) % 1024 === 0) {
+        await setImmediate();
+        if (workbook.stream.writableNeedDrain) await once(workbook.stream, "drain", { signal });
+      }
+    }
+  };
+
+  // ZIP entries are compressed one after another. Filling both sheets at once keeps
+  // the whole second sheet in memory until the first is finished, so write them in turn.
+  await writeBody(main, mainSummary, source => {
+    const { entry, contribution, salesQty, salesCost } = prepare(source);
     const mainRow = main.addRow([]);
-    mainRow.values = mainCellValues(entry, calculation, mainRow.number, salesRow.number, alignedDaily, money ? salesCost : salesQty);
-    formatWholeQuantity(salesRow.getCell(identity.length + 1));
+    mainRow.values = mainCellValues(entry, calculation, mainRow.number, mainRow.number, true, money ? salesCost : salesQty);
     if (!money) mainRow.eachCell(formatWholeQuantity);
     mainRow.getCell(mainId).value = mainRow.number;
-    salesRow.getCell(salesId).value = salesRow.number;
     mainSummary.product(mainRow, source, contribution);
-    salesSummary.product(salesRow, source, contribution);
-    // Excel applies the fourth format section to exact amounts stored as text.
-    if (entry.partialSales) {
-      const note = hasEstimatedSalesCost(entry.row.periodSales)
-        ? "Неполная сумма: только по известным стоимостям продаж, в т. ч. расчётная оценка."
-        : "Неполная сумма: только по известным стоимостям продаж.";
-      const target = salesRow.getCell(identity.length + 2);
-      target.note = note;
-      target.numFmt = PARTIAL_MONEY_FORMAT;
-      if (money) {
-        const linked = mainRow.getCell(refs.sales);
-        linked.note = note;
-        linked.numFmt = target.numFmt;
-      }
+    if (money && entry.partialSales) {
+      const linked = mainRow.getCell(refs.sales);
+      linked.note = partialNote(entry);
+      linked.numFmt = PARTIAL_MONEY_FORMAT;
     }
     if (entry[basis]) styleTurnoverCoefficient(mainRow.getCell(refs.coefficient), money ? entry.row.turnoverCost : entry.row.turnoverQty);
     firstProduct ||= mainRow.number;
     lastProduct = mainRow.number;
     mainRow.commit();
-    salesRow.commit();
-  };
-  for (let i = 0; i < report.rows.length; i++) {
-    signal.throwIfAborted();
-    const row = report.rows[i]!;
-    const store = splitStores ? storeLabel(row) : undefined;
-    const group = groupLabel(row);
-    addProduct({ row, quantity: true, money: true,
-      context: [...(store === undefined ? [] : [store]), group, row.name, turnoverUnitDisplayName(row.unit)] }, row);
-    const next = report.rows[i + 1];
-    const lastInStore = splitStores && (!next || next.storeKey !== row.storeKey);
-    if (!next || lastInStore || next.rootGroupKey !== row.rootGroupKey) {
-      mainSummary.endCategory(group);
-      salesSummary.endCategory(group);
-    }
-    if (lastInStore) {
-      mainSummary.endStore(store!);
-      salesSummary.endStore(store!);
-      if (next) {
-        main.addRow([]).commit();
-        sales.addRow([]).commit();
-      }
-    }
-    if ((i + 1) % 1024 === 0) {
-      await setImmediate();
-      if (workbook.stream.writableNeedDrain) await once(workbook.stream, "drain", { signal });
-    }
-  }
+  });
   main.autoFilter = `A1:${columnLetter(mainId)}${lastProduct}`;
-  sales.autoFilter = `A1:${columnLetter(salesId)}${lastProduct}`;
   if (firstProduct) formatTurnoverCoefficientRange(main, refs.coefficient, firstProduct, lastProduct);
   mainSummary.finish();
-  salesSummary.finish();
-
   await finishSheet(workbook, main, signal);
+
+  addHeader(sales, salesLabels).commit();
+  await writeBody(sales, salesSummary, source => {
+    const { entry, contribution, salesQty, salesCost } = prepare(source);
+    const salesValues = [...entry.context, salesQty ?? unavailable, salesCost ?? unavailable];
+    if (salesCostSource && entry.row.periodSales.estimated && salesCost !== null) salesValues.push(turnoverCostEstimateLabel);
+    const salesRow = sales.addRow(salesValues);
+    formatWholeQuantity(salesRow.getCell(identity.length + 1));
+    salesRow.getCell(salesId).value = salesRow.number;
+    salesSummary.product(salesRow, source, contribution);
+    if (entry.partialSales) {
+      const target = salesRow.getCell(identity.length + 2);
+      target.note = partialNote(entry);
+      target.numFmt = PARTIAL_MONEY_FORMAT;
+    }
+    salesRow.commit();
+  });
+  sales.autoFilter = `A1:${columnLetter(salesId)}${lastProduct}`;
+  salesSummary.finish();
   await finishSheet(workbook, sales, signal);
 }
 
-export async function writeTurnoverSampleWorkbook(report: TurnoverReport, output: Writable): Promise<void> {
+export async function writeTurnoverSampleWorkbook(report: TurnoverStandardReport, output: Writable): Promise<void> {
   report = completeTurnoverReport(report);
   if (output.destroyed) throw new Error("Excel download was closed");
   if (report.params.groupBy !== "sku") throw new Error("Сводный отчёт формируется по товарам (SKU)");

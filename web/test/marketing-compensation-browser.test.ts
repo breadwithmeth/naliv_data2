@@ -5,10 +5,12 @@ import { after, before, test, type TestContext } from "node:test";
 import type { Page, Route } from "playwright";
 import type { CompensationActivityOption, MarketingCompensationReport } from "../src/api";
 import { startTurnoverBrowser, workbookMime, type TurnoverBrowser } from "./turnover-browser";
+import { emptyZip } from "./workbook-fixture";
 
 const reportPath = "/api/marketing/compensations";
 const listPath = `${reportPath}/activities`;
 const excelPath = `${reportPath}.xlsx`;
+const workbookBody = Buffer.from(emptyZip);
 const compensationPath = "/#marketing/compensations";
 const activity = { key: "activity-a", name: "Акция А", number: null, startsOn: "2026-11-01", endsOn: "2026-11-03" } satisfies CompensationActivityOption;
 const loadReport = (page: Page) => page.getByRole("button", { name: "Загрузить отчёт", exact: true });
@@ -129,7 +131,7 @@ test("compensation opens and edits without GETs; report and promo list load and 
   const workbook = await at(2);
   assert.equal(new URL(workbook.request().url()).pathname, excelPath);
   assert.deepEqual(Object.fromEntries(query(workbook)), Object.fromEntries(query(secondReport)));
-  await workbook.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="compensation.xlsx"' }, body: "fixture" });
+  await workbook.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="compensation.xlsx"' }, body: workbookBody });
   assert.equal((await downloaded).suggestedFilename(), "compensation.xlsx");
   assert.equal(await result(page).count(), 0, "Excel does not open the preview");
 
@@ -214,7 +216,7 @@ test("late compensation work cannot reappear after date A → B → A, filter ch
   await mode.uncheck();
   assert.deepEqual((await calls()).slice(4), [{ path: excelPath, aborted: true }, { path: reportPath, aborted: true }]);
   await deliver(page, legacyReport, { json: emptyReport(legacyReport) });
-  await deliver(page, workbook, { contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="stale.xlsx"' }, body: "stale" });
+  await deliver(page, workbook, { contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="stale.xlsx"' }, body: workbookBody });
   assert.deepEqual(downloads, []);
   assert.equal(await result(page).count(), 0);
   assert.equal(await openReport(page).count(), 0);
@@ -336,7 +338,7 @@ test("partial coverage keeps search and drill-down local and pins Excel to the d
   assert.equal(retried.request().url(), workbook.request().url());
   assert.deepEqual(filenames, [], "an unconfirmed range must not download a file");
   const downloaded = page.waitForEvent("download");
-  await retried.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="partial.xlsx"' }, body: "fixture" });
+  await retried.fulfill({ contentType: workbookMime, headers: { "Content-Disposition": 'attachment; filename="partial.xlsx"' }, body: workbookBody });
   assert.equal((await downloaded).suggestedFilename(), "partial.xlsx");
 });
 
