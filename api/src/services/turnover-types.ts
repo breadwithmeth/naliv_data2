@@ -166,6 +166,8 @@ export type TurnoverReport = {
   excludedIncompleteRows?: number;
   /** Server already applied the default eligibility rule to atomic rows before aggregation. */
   populationFiltered?: true;
+  /** Sales, returns and receipts were certified for the whole period; without it a missing idleStock flag proves nothing. */
+  idleStockCertified?: boolean;
   daily: TurnoverDailyRow[];
   /** Actual table population after every filter, independent of display grouping. */
   totals: TurnoverTotals;

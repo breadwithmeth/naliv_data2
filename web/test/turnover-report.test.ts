@@ -1603,3 +1603,142 @@ test("logout in another tab destroys an open dialog, aborts its Excel and resets
   assert.equal(await excelButton(page).count(), 0);
   assert.equal(app.previews.count, 2);
 });
+
+function stockRow(index: number, store: "a" | "b", group: string, idle: boolean): TurnoverPreviewRow {
+  return {
+    ...row(index), storeKey: `store-${store}`, storeName: `Магазин ${store.toUpperCase()}`,
+    rootGroupKey: group, rootGroupName: `Группа ${group}`, closingQty: 4 + index, closingCost: 100 * (index + 1),
+    ...(idle ? { idleStock: true as const, turnoverQty: 0, turnoverQtyDays: null, turnoverCost: 0, turnoverCostDays: null,
+      periodSales: { quantity: 0, cost: 0, revenue: 0, averageDailyQty: 0, averageDailyCost: 0 } } : {})
+  };
+}
+
+function idleReport(): TurnoverPreview {
+  const data = report();
+  data.params.profile = "summary";
+  data.idleStockCertified = true;
+  setRows(data, [
+    stockRow(0, "a", "g1", true), stockRow(1, "a", "g1", false), stockRow(2, "a", "g1", false), stockRow(3, "a", "g2", true),
+    stockRow(4, "b", "g1", false), stockRow(5, "b", "g1", false)
+  ]);
+  return data;
+}
+
+const idleRows = (dialog: Locator) => dialog.locator("tr.turnover-idle-total");
+const idleTexts = (dialog: Locator) => idleRows(dialog).evaluateAll(rows =>
+  rows.map(item => (item as HTMLElement).innerText.replace(/\s+/g, " ").trim()));
+
+test("ТБД is calculated separately for every category, every store and the whole selection", async t => {
+  const data = idleReport();
+  data.excludedIncompleteRows = 3;
+  const { dialog } = await view(t, data);
+  await expandAll(dialog).click();
+  assert.deepEqual(await idleTexts(dialog), [
+    "ТБД по категории ТБД 33,33 % без движения: 1 из 3 SKU остаток: 4 шт 100 ₸",
+    "ТБД по категории ТБД 100 % без движения: 1 из 1 SKU остаток: 7 шт 400 ₸",
+    "ТБД по магазину ТБД 50 % без движения: 2 из 4 SKU остаток: 11 шт 500 ₸",
+    "ТБД по категории ТБД 0 % без движения: 0 из 2 SKU",
+    "ТБД по магазину ТБД 0 % без движения: 0 из 2 SKU",
+    "ТБД по всему отбору ТБД 33,33 % без движения: 2 из 6 позиций (магазин × SKU) остаток: 11 шт 500 ₸"
+  ]);
+  assert.match(await groups(dialog).first().innerText(), /без движения: 1 · ТБД 33,33 %/);
+  const summary = dialog.locator(".turnover-idle-summary");
+  assert.match(await summary.locator("summary").innerText(),
+    /ТБД 33,33 % · без движения 2 из 6 позиций \(магазин × SKU\) · без учёта 3 строк без полного расчёта/);
+  await summary.locator("summary").click();
+  assert.deepEqual(await summary.locator("tbody tr").evaluateAll(rows =>
+    rows.map(item => (item as HTMLElement).innerText.replace(/\s+/g, " ").trim())), ["Магазин A 2 4 50 %", "Магазин B 0 2 0 %"]);
+  await summary.getByRole("button", { name: "Магазин B", exact: true }).click();
+  await dialog.locator("tr[data-turnover-boundary=store]").nth(1).waitFor();
+});
+
+test("a view filter changes the shown rows but not the ТБД of a category header, and «скрыто» counts only visible options", async t => {
+  const data = idleReport();
+  const app = await view(t, data);
+  const { dialog, page } = app;
+  assert.match(await groups(dialog).first().innerText(), /3 · без движения: 1 · ТБД 33,33 %/);
+  await dialog.getByRole("button", { name: /^Фильтры/ }).click();
+  await dialog.getByRole("checkbox", { name: "Без движения", exact: true }).check();
+  assert.match(await groups(dialog).first().innerText(), /1 · без движения: 1 · ТБД 33,33 %/);
+  assert.deepEqual((await idleTexts(dialog)).slice(0, 1), ["ТБД по категории ТБД 33,33 % без движения: 1 из 3 SKU остаток: 4 шт 100 ₸"]);
+
+  await dialog.getByRole("button", { name: /^Итоги/ }).click();
+  await dialog.getByRole("checkbox", { name: "По магазинам", exact: true }).uncheck();
+  assert.equal((await dialog.getByRole("button", { name: /^Итоги/ }).textContent())?.trim(), "Итоги · скрыто 1");
+  await closeButton(dialog).click();
+  data.params.profile = "sample";
+  await page.getByLabel("Разбить по магазинам").uncheck();
+  await ready(app, data);
+  const flat = await open(page);
+  assert.equal((await flat.getByRole("button", { name: /^Итоги/ }).textContent())?.trim(), "Итоги");
+});
+
+test("the ТБД label does not make idle product cells bold", async t => {
+  const { dialog } = await view(t, idleReport());
+  await expandAll(dialog).click();
+  const weight = (locator: Locator) => locator.first().evaluate(element => getComputedStyle(element).fontWeight);
+  assert.notEqual(await weight(dialog.locator("td.turnover-idle-label")), "700");
+  assert.equal(await weight(dialog.locator(".turnover-idle-total-label")), "700");
+});
+
+test("totals hide by level and by kind, the choice survives a page reload and can be reset", async t => {
+  const data = idleReport();
+  const app = await view(t, data);
+  const { dialog, page } = app;
+  await expandAll(dialog).click();
+  const quantity = dialog.locator("tr.turnover-quantity-total");
+  const money = dialog.locator("tr.turnover-money-total");
+  const idle = idleRows(dialog);
+  const counts = async () => [await quantity.count(), await money.count(), await idle.count()];
+  const toggle = dialog.getByRole("button", { name: /^Итоги/ });
+  await toggle.click();
+  const panel = dialog.getByRole("group", { name: "Настройка итогов" });
+  const box = (name: string) => panel.getByRole("checkbox", { name, exact: true });
+  assert.deepEqual(await counts(), [4, 4, 6]);
+
+  await box("Единицы измерения").uncheck();
+  assert.deepEqual(await counts(), [0, 4, 6]);
+  assert.equal((await toggle.textContent())?.trim(), "Итоги · скрыто 1");
+  await box("Деньги, ₸").uncheck();
+  await box("Товары без движения (ТБД)").uncheck();
+  assert.deepEqual(await counts(), [0, 0, 0]);
+  assert.equal(await dialog.locator("tfoot").count(), 0);
+  assert.equal(await dialog.locator(".turnover-idle-summary").count(), 0);
+  await panel.getByRole("button", { name: "Показать все итоги", exact: true }).click();
+  assert.deepEqual(await counts(), [4, 4, 6]);
+  assert.equal((await toggle.textContent())?.trim(), "Итоги");
+
+  await box("По категориям").uncheck();
+  assert.deepEqual(await counts(), [1, 1, 3]);
+  await box("По всему отбору").uncheck();
+  assert.deepEqual(await counts(), [0, 0, 2]);
+  assert.equal(await dialog.locator("tfoot").count(), 0);
+
+  await page.reload();
+  await loadButton(page).waitFor();
+  await setDates(page, data.params.from, "2026-11-03");
+  await page.getByLabel("Разбить по магазинам").check();
+  await ready(app, data);
+  const again = await open(page);
+  assert.equal((await again.getByRole("button", { name: /^Итоги/ }).textContent())?.trim(), "Итоги · скрыто 2");
+  await expandAll(again).click();
+  assert.deepEqual([await again.locator("tr.turnover-quantity-total").count(), await idleRows(again).count()], [0, 2]);
+  await again.getByRole("button", { name: /^Итоги/ }).click();
+  await again.getByRole("button", { name: "Показать все итоги", exact: true }).click();
+  assert.equal(await idleRows(again).count(), 6);
+});
+
+test("ТБД is withheld, never shown as zero, when absence of movement is not certified", async t => {
+  const data = idleReport();
+  data.idleStockCertified = false;
+  setRows(data, data.rows.map(item => { const { idleStock, ...rest } = item; return rest; }));
+  const { dialog } = await view(t, data);
+  await expandAll(dialog).click();
+  assert.equal(await idleRows(dialog).count(), 0);
+  assert.equal(await dialog.locator(".turnover-idle-summary").count(), 0);
+  assert.doesNotMatch(await groups(dialog).first().innerText(), /ТБД/);
+  assert.match(await dialog.getByRole("status").filter({ hasText: "ТБД не рассчитан" }).innerText(), /не подтверждена полная загрузка/);
+  await dialog.getByRole("button", { name: /^Итоги/ }).click();
+  assert.equal(await dialog.getByRole("checkbox", { name: "Товары без движения (ТБД)", exact: true }).isDisabled(), true);
+  assert.ok(await dialog.locator("tr.turnover-quantity-total").count() > 0);
+});

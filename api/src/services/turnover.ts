@@ -1762,7 +1762,7 @@ async function buildTurnoverReport<O extends Output>(
   return {
     params, comparison: { from: params.comparisonFrom, to: params.comparisonTo, days: expectedDates.length }, norms,
     rows: output.rows, daily: retainReportDaily ? [...reportDaily.values()].sort((a, b) => a.date.localeCompare(b.date) || a.unit.localeCompare(b.unit, "ru")) : [], transfers,
-    totals, excludedIncompleteRows, populationFiltered: params.includeIncomplete ? undefined : true,
+    totals, excludedIncompleteRows, populationFiltered: params.includeIncomplete ? undefined : true, idleStockCertified: certifyIdleStock,
     summary: {
       rowCount: params.groupBy === "day" ? reportDaily.size : output.rows.length,
       totalRowCount: allAtoms.length, skuCount: new Set(allAtoms.map((row) => row.sku)).size,

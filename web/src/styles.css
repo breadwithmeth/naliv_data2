@@ -3464,14 +3464,24 @@ select:focus {
   overflow-anchor: none;
 }
 
+/* Totals read as blocks: category < store < whole selection. Units and money keep their own lanes. */
+.turnover-total-category { --total-bg: #f4f8fc; --total-money-bg: #eef6f6; }
+.turnover-total-store { --total-bg: #e4edf7; --total-money-bg: #d9eaec; }
+.turnover-total-overall { --total-bg: #d5e4f3; --total-money-bg: #c9e1e4; }
+
 .turnover-preview-table .turnover-overall-total {
-  background: #eaf1f8;
+  background: var(--total-bg, #eaf1f8);
   color: #253e59;
 }
 
 .turnover-preview-table .turnover-overall-total > * {
   vertical-align: middle;
-  border-top: 1px solid #9cb2c9;
+  border-top: 1px solid #d3dfeb;
+  font-weight: 600;
+}
+
+.turnover-preview-table .turnover-total-store > *,
+.turnover-preview-table .turnover-total-overall > * {
   font-weight: 700;
 }
 
@@ -3483,14 +3493,139 @@ select:focus {
   overflow-wrap: anywhere;
 }
 
+.turnover-preview-table .turnover-money-total {
+  background: var(--total-money-bg, #e3eff0);
+}
+
+/* A lane without data stays plain, so unit rows and the money row never read as one long band. */
+.turnover-preview-table .turnover-overall-total > .turnover-total-gap {
+  background: var(--turnover-paper);
+  border-top-color: #e4e9f0;
+}
+
+.turnover-preview-table .turnover-quantity-total > th { box-shadow: inset 3px 0 #4f81b6; }
+.turnover-preview-table .turnover-money-total > th { box-shadow: inset 3px 0 #2f8f6b; }
+
+.turnover-preview-table .turnover-category-return + .turnover-overall-total > *,
+.turnover-preview-table tbody > .turnover-overall-total:first-child > * {
+  border-top-color: #8da7c0;
+}
+
+.turnover-preview-table tbody > .turnover-overall-total:first-child > * {
+  border-top-width: 2px;
+}
+
 .turnover-preview-table tfoot .turnover-overall-total {
   color: #162f4b;
-  background: #d9e7f4;
 }
 
 .turnover-by-store tfoot > .turnover-overall-total:first-child > * {
   border-top: 12px solid var(--turnover-paper);
   box-shadow: inset 0 2px #627f9f;
+}
+
+.turnover-preview-table .turnover-idle-total {
+  background: #fff6e0;
+  color: #4f3207;
+}
+
+.turnover-preview-table .turnover-idle-total > th {
+  position: static;
+  padding: 0;
+  font-weight: 500;
+  text-align: left;
+  box-shadow: inset 3px 0 #c27a16;
+}
+
+.turnover-idle-content {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  width: min(100%, 100cqi);
+  padding: 6px 10px 6px 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.turnover-idle-total-label {
+  font-weight: 700;
+}
+
+.turnover-idle-share {
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: #f5d58f;
+  color: #3f2600;
+}
+
+.turnover-idle-summary {
+  padding: 6px 10px;
+  border: 1px solid #ecd49b;
+  border-radius: 6px;
+  background: #fff9ec;
+  color: #4f3207;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.turnover-idle-summary > summary {
+  cursor: pointer;
+}
+
+.turnover-idle-summary small {
+  color: #6b4a14;
+  font-size: 12px;
+}
+
+.turnover-idle-table {
+  width: min(100%, 560px);
+  margin-top: 6px;
+  border-collapse: collapse;
+}
+
+.turnover-idle-table th,
+.turnover-idle-table td {
+  padding: 4px 8px;
+  border-top: 1px solid #ecd49b;
+  text-align: right;
+}
+
+.turnover-idle-table td {
+  white-space: nowrap;
+}
+
+.turnover-idle-table th:first-child {
+  text-align: left;
+}
+
+.turnover-idle-jump {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #194185;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.turnover-totals-group {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.turnover-totals-group > legend {
+  padding: 0;
+  color: var(--turnover-muted);
+  font-size: 12px;
 }
 
 .turnover-preview-empty {

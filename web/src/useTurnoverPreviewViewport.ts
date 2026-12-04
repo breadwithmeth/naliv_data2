@@ -21,8 +21,10 @@ function contextAt(boundaries: readonly ContextBoundary[], edge: number, kind: "
   return current?.kind === kind && (boundaries[start]?.top ?? Infinity) >= edge + current.height ? current : undefined;
 }
 
-export function useTurnoverPreviewViewport({ open, rows, expanded, showDays, virtualized }: {
+export function useTurnoverPreviewViewport({ open, rows, expanded, showDays, virtualized, totalsLayout }: {
   open: boolean; rows: readonly TurnoverPreviewRow[]; expanded: ReadonlySet<string>; showDays: boolean; virtualized: boolean;
+  /** Changes whenever totals rows appear or disappear, so sticky boundaries are collected again. */
+  totalsLayout: string;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const table = useRef<HTMLTableElement>(null);
@@ -224,7 +226,7 @@ export function useTurnoverPreviewViewport({ open, rows, expanded, showDays, vir
       scroll.removeEventListener("scroll", onScroll);
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [open, rows, expanded, showDays, virtualized]);
+  }, [open, rows, expanded, showDays, virtualized, totalsLayout]);
 
   return {
     viewport, table, context, visibleBlocks, jumpToStore, jumpToCategory, anchorCategory, releaseAnchor, scrollToStart,

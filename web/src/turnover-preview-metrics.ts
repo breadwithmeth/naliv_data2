@@ -114,3 +114,47 @@ export function categoryPreviewTotals(rows: readonly TurnoverPreviewRow[], start
   return { total: { ...money, unit: null, daily: [], averageQty: null, turnoverQty: null,
     turnoverCost: null, turnoverQtyDays: null, periodSales: { ...money.periodSales, quantity: null } }, byUnit };
 }
+
+export type IdleTotals = {
+  /** Every position of the original group, including the ones that moved. */
+  skus: number;
+  idle: number;
+  /** ТБД, %: idle / (skus / 100). Null for an empty group. */
+  share: number | null;
+  byUnit: { unitKey: string; unit: string; quantity: number }[];
+  /** Idle positions without a confirmed unit are counted but never added to a unit. */
+  unknownUnit: number;
+  stockCost: number | null;
+  partialStockCost: boolean;
+};
+
+export function idleShare(idle: number, skus: number): number | null {
+  return skus > 0 ? idle * 100 / skus : null;
+}
+
+/** Reduce the original rows of one scope; unknown stock values are never turned into zeros. */
+export function previewIdleTotals(rows: readonly TurnoverPreviewRow[], start: number, end: number): IdleTotals {
+  const units = new Map<string, { unit: string; quantity: number }>();
+  let idle = 0, unknownUnit = 0, cost = 0, pricedRows = 0, unpricedRows = 0;
+  for (let index = start; index < end; index++) {
+    const row = rows[index]!;
+    if (row.idleStock !== true) continue;
+    idle++;
+    const unitKey = previewUnitKey(row);
+    if (unitKey === null) unknownUnit++;
+    else {
+      const entry = units.get(unitKey) ?? { unit: unitKey === "unit:pieces" ? "шт" : row.unit, quantity: 0 };
+      if (row.closingQty !== null && Number.isFinite(row.closingQty)) entry.quantity += row.closingQty;
+      units.set(unitKey, entry);
+    }
+    if (row.closingCost !== null && Number.isFinite(row.closingCost)) { cost += row.closingCost; pricedRows++; } else unpricedRows++;
+  }
+  return {
+    skus: Math.max(0, end - start), idle, share: idleShare(idle, end - start),
+    byUnit: [...units].map(([unitKey, { unit, quantity }]) => ({ unitKey, unit, quantity }))
+      .sort((a, b) => a.unit.localeCompare(b.unit, "ru") || a.unitKey.localeCompare(b.unitKey)),
+    unknownUnit,
+    stockCost: pricedRows ? cost : null,
+    partialStockCost: pricedRows > 0 && unpricedRows > 0
+  };
+}
