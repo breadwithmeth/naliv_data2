@@ -6,7 +6,6 @@ export type {
   CompensationRow, CompensationTotals, MarketingCompensationReport, MarketingCompensationRequest
 } from "../../api/src/services/marketing-compensation-types";
 import type { TurnoverOptions, TurnoverPreview, TurnoverRequest, TurnoverRowDetail } from "../../api/src/services/turnover-types";
-import type { TurnoverMonthReport, TurnoverMonthItem } from "../../api/src/services/turnover-month-types";
 export type {
   TurnoverChange, TurnoverDailyRow, TurnoverGroup, TurnoverMode, TurnoverNorms,
   TurnoverOption, TurnoverOptions, TurnoverPolicy, TurnoverPreview, TurnoverPreviewRow,
@@ -1248,7 +1247,7 @@ function turnoverParams(filters: TurnoverRequest): URLSearchParams {
   const params = new URLSearchParams();
   const fields = [
     "from", "to", "comparisonFrom", "comparisonTo", "storeScope", "excludeZero", "includeIncomplete", "warehouse",
-    "brand", "sku", "search", "mode", "groupBy", "horizon", "risk", "sort", "profile", "auditGroup"
+    "brand", "sku", "search", "mode", "groupBy", "horizon", "risk", "sort", "profile", "auditGroup", "generation"
   ] as const;
   for (const field of fields) {
     const value = filters[field];
@@ -1334,15 +1333,11 @@ export const api = {
   turnoverOptions(signal?: AbortSignal): Promise<TurnoverOptions> {
     return request<TurnoverOptions>("/api/reports/turnover/options", { signal, cache: "no-store" });
   },
-  turnoverReport(filters: TurnoverRequest, signal?: AbortSignal, transfer?: ReportTransfer): Promise<TurnoverPreview | TurnoverMonthReport> {
-    return request<TurnoverPreview | TurnoverMonthReport>(`/api/reports/turnover?${turnoverParams(filters)}`, {
+  turnoverReport(filters: TurnoverRequest, signal?: AbortSignal, transfer?: ReportTransfer): Promise<TurnoverPreview> {
+    return request<TurnoverPreview>(`/api/reports/turnover?${turnoverParams(filters)}`, {
       signal,
       cache: "no-store"
     }, transfer);
-  },
-  turnoverMonthItem({ from, to, generation, filters }: Pick<TurnoverMonthReport, "from" | "to" | "generation" | "filters">, sku: string, signal?: AbortSignal): Promise<TurnoverMonthItem> {
-    const params = new URLSearchParams({ from, to, generation, sku, filters: JSON.stringify(filters) });
-    return request<TurnoverMonthItem>(`/api/reports/turnover/month/item?${params}`, { signal, cache: "no-store" });
   },
   async turnoverRow(filters: TurnoverRequest, signal?: AbortSignal): Promise<TurnoverRowDetail> {
     if (!filters.auditGroup?.trim()) throw new Error("Для подробностей строки нужен её точный ключ.");
@@ -1351,10 +1346,8 @@ export const api = {
       cache: "no-store"
     });
   },
-  turnoverWorkbook(filters: TurnoverRequest, signal?: AbortSignal, transfer?: ReportTransfer, generation?: string) {
-    const params = turnoverParams(filters);
-    if (generation) params.set("generation", generation);
-    return downloadWorkbook(`/api/reports/turnover.xlsx?${params}`, signal, transfer);
+  turnoverWorkbook(filters: TurnoverRequest, signal?: AbortSignal, transfer?: ReportTransfer) {
+    return downloadWorkbook(`/api/reports/turnover.xlsx?${turnoverParams(filters)}`, signal, transfer);
   },
   yearComparison(filters: YearComparisonRequest, signal?: AbortSignal) {
     const params = yearComparisonParams(filters);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TurnoverPreviewRow } from "../src/api";
-import { idleShare, previewIdleTotals } from "../src/turnover-preview-metrics";
+import { categoryPreviewTotals, idleShare, previewIdleTotals, previewMoneyTotals } from "../src/turnover-preview-metrics";
 
 function item(changes: Partial<TurnoverPreviewRow> = {}): TurnoverPreviewRow {
   return {
@@ -57,4 +57,32 @@ test("an unknown stock value or unit is reported as unknown, not as zero", () =>
 
   const none = previewIdleTotals([item(), item()], 0, 2);
   assert.deepEqual([none.idle, none.share, none.stockCost, none.byUnit], [0, 0, null, []]);
+});
+
+test("idle value keeps kopecks when a priced balance exceeds the numeric wire precision", () => {
+  const first = item({ idleStock: true, closingQty: 0.1, closingCost: 9007199254740992,
+    exact: { closingCost: "9007199254740992.01" }, closingCostEstimated: true });
+  const second = item({ idleStock: true, closingQty: 0.2, closingCost: 0.01 });
+  const total = previewIdleTotals([first, second], 0, 2);
+  assert.equal(total.exact?.stockCost, "9007199254740992.02");
+  assert.equal(total.stockCostEstimated, true);
+  assert.equal(total.byUnit[0].quantity, 0.3);
+});
+
+test("partial money totals don't discard an exact authoritative sales quantity", () => {
+  const known = item({ periodSales: { ...item().periodSales, cost: 9007199254740992, exact: { cost: "9007199254740993.02" } } });
+  const missing = item({ periodSales: { ...item().periodSales, cost: null } });
+  const complete = { averageCost: 10, periodSales: { quantity: 9007199254740992, exact: { quantity: "9007199254740993" }, cost: null }, turnoverCostDays: null };
+  const subtotal = previewMoneyTotals([known, missing], 0, 2, ["2025-05-01"], complete);
+  assert.equal(subtotal.partialSalesCost, true);
+  assert.deepEqual(subtotal.periodSales.exact, { quantity: "9007199254740993", cost: "9007199254740993.02" });
+});
+
+test("category coefficient stays below its threshold when the exact numerator rounds up as a number", () => {
+  const date = "2025-05-01";
+  const row = item({
+    periodSales: { ...item().periodSales, quantity: 2e16, exact: { quantity: "19999999999999998" } },
+    daily: [{ date, unit: "шт", unitKey: "pieces", quantity: 1e16, stockCost: 1, salesQty: 0, salesCost: 0, revenue: 0, weight: 1 }]
+  });
+  assert.ok(categoryPreviewTotals([row], 0, 1, [date]).byUnit[0].turnoverQty! < 2);
 });

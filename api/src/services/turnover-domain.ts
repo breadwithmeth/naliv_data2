@@ -1,6 +1,10 @@
+import {
+  ZERO_AMOUNT, amountNumber, chronologicalTurnoverStock, decimalAmount, divideTurnoverByCount, getTurnoverAmount,
+  multiplyTurnoverAmounts, subtractTurnoverAmounts, turnoverAmounts, type Decimal
+} from "./turnover-decimal.js";
 import type {
   TurnoverChange, TurnoverDailyRow, TurnoverMode, TurnoverNorms, TurnoverPreview, TurnoverRecommendation,
-  TurnoverReport, TurnoverRequest, TurnoverRisk, TurnoverRow, TurnoverSales, TurnoverTotal, TurnoverTransfer
+  TurnoverExact, TurnoverReport, TurnoverRequest, TurnoverRisk, TurnoverRow, TurnoverSales, TurnoverTotal, TurnoverTransfer
 } from "./turnover-types.js";
 
 export const TURNOVER_COEFFICIENT_THRESHOLDS = { poorStart: 0, mediumStart: 2, goodStart: 3 } as const;
@@ -14,7 +18,7 @@ export function turnoverCoefficientBand(value: number | null): "red" | "orange" 
 
 type CalculationRow = Pick<TurnoverRow,
   "unit" | "openingQty" | "closingQty" | "averageQty" | "openingCost" | "closingCost" | "averageCost" |
-  "periodSales" | "turnoverQty" | "turnoverQtyDays" | "turnoverCost" | "turnoverCostDays"
+  "periodSales" | "turnoverQty" | "turnoverQtyDays" | "turnoverCost" | "turnoverCostDays" | "exact"
 > & { daily?: TurnoverDailyRow[] };
 
 export function hasKnownTurnoverUnit(unit: string | null | undefined): unit is string {
@@ -25,14 +29,18 @@ function finite(value: number | null): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+export function hasTurnoverAmount<K extends string>(fields: Record<NoInfer<K>, number | null> & TurnoverExact<NoInfer<K>>, key: K) {
+  return finite(fields[key]) || getTurnoverAmount(fields, key) !== null;
+}
+
 /** Display detail and optional catalogue identifiers never change calculability. */
 export function isCompleteTurnoverRow(row: CalculationRow, mode: TurnoverMode = "both"): boolean {
   return (mode === "money" || (hasKnownTurnoverUnit(row.unit)
-    && finite(row.openingQty) && finite(row.closingQty) && finite(row.averageQty)
-    && finite(row.periodSales.quantity) && finite(row.periodSales.averageDailyQty)
+    && hasTurnoverAmount(row, "openingQty") && hasTurnoverAmount(row, "closingQty") && hasTurnoverAmount(row, "averageQty")
+    && hasTurnoverAmount(row.periodSales, "quantity") && hasTurnoverAmount(row.periodSales, "averageDailyQty")
     && finite(row.turnoverQty) && finite(row.turnoverQtyDays)))
-    && (mode === "quantity" || (finite(row.openingCost) && finite(row.closingCost) && finite(row.averageCost)
-      && finite(row.periodSales.cost) && finite(row.periodSales.revenue) && finite(row.periodSales.averageDailyCost)
+    && (mode === "quantity" || (hasTurnoverAmount(row, "openingCost") && hasTurnoverAmount(row, "closingCost") && hasTurnoverAmount(row, "averageCost")
+      && hasTurnoverAmount(row.periodSales, "cost") && hasTurnoverAmount(row.periodSales, "revenue") && hasTurnoverAmount(row.periodSales, "averageDailyCost")
       && finite(row.turnoverCost) && finite(row.turnoverCostDays)))
     && (!row.daily || row.daily.every(day => isCompleteTurnoverDailyRow(day, mode)));
 }
@@ -53,8 +61,8 @@ export function includeTurnoverRow(row: CalculationRow & Pick<TurnoverRow, "idle
 }
 
 export function isCompleteTurnoverDailyRow(day: TurnoverDailyRow, mode: TurnoverMode = "both"): boolean {
-  return (mode === "money" || (hasKnownTurnoverUnit(day.unit) && finite(day.quantity) && finite(day.salesQty)))
-    && (mode === "quantity" || (finite(day.stockCost) && finite(day.salesCost) && finite(day.revenue)));
+  return (mode === "money" || (hasKnownTurnoverUnit(day.unit) && hasTurnoverAmount(day, "quantity") && hasTurnoverAmount(day, "salesQty")))
+    && (mode === "quantity" || (hasTurnoverAmount(day, "stockCost") && hasTurnoverAmount(day, "salesCost") && hasTurnoverAmount(day, "revenue")));
 }
 
 function unavailableTurnoverTotal(): TurnoverTotal {
@@ -91,7 +99,7 @@ export function completeTurnoverReport<T extends TurnoverReport | TurnoverPrevie
     summary: {
       ...report.summary, rowCount: report.params.groupBy === "day" ? daily.length : rows.length,
       totalRowCount: rows.length, skuCount: new Set(rows.map(row => row.sku).filter(Boolean)).size,
-      stockCost: null, stockCostFromEntry: undefined, frozen30Cost: null, frozen60Cost: null, frozen90Cost: null, costCoveragePct: null
+      stockCost: null, stockCostEstimated: undefined, frozen30Cost: null, frozen60Cost: null, frozen90Cost: null, costCoveragePct: null
     },
     warnings: [...report.warnings,
       "Итоги исходной выборки не показаны: состав строк изменён, а атомарные данные для пересчёта отсутствуют.",
@@ -101,27 +109,8 @@ export function completeTurnoverReport<T extends TurnoverReport | TurnoverPrevie
 
 /** Half-weight endpoint samples; only positive stock represents time in stock. */
 export function chronologicalStock<T>(values: readonly T[], amount: (value: T) => number | null) {
-  let weighted = 0, time = 0;
-  for (let index = 0; index < values.length; index++) {
-    const stock = amount(values[index]!);
-    if (!finite(stock)) return { weighted: null, average: null };
-    if (stock <= 0) continue;
-    const weight = values.length > 1 && (index === 0 || index === values.length - 1) ? 0.5 : 1;
-    weighted += stock * weight;
-    time += weight;
-  }
-  if (!values.length) return { weighted: null, average: null };
-  if (Number.isFinite(weighted)) return { weighted, average: time ? weighted / time : 0 };
-  // Divide first on overflow so a finite average remains usable.
-  let average = 0;
-  for (let index = 0; index < values.length; index++) {
-    const stock = amount(values[index]!)!;
-    if (stock > 0) average += stock * ((index === 0 || index === values.length - 1 ? 0.5 : 1) / time);
-  }
-  if (!Number.isFinite(average) && values.every(value => amount(value) === amount(values[0]!))) {
-    average = amount(values[0]!)!;
-  }
-  return { weighted: null, average: Number.isFinite(average) ? average : null };
+  const { weighted, average } = chronologicalTurnoverStock(values, value => decimalAmount(amount(value)));
+  return { weighted: amountNumber(weighted), average: amountNumber(average) };
 }
 
 export function chronologicalAverage(values: readonly (number | null)[]): number | null {
@@ -139,9 +128,17 @@ export function salesChange(current: number | null, previous: number | null): Tu
   return Number.isFinite(pct) ? { pct, status: "comparable" } : { pct: null, status: "missing" };
 }
 
-export function turnoverRatios(sales: number | null, average: number | null, days: number): {
-  coefficient: number | null; days: number | null;
-} {
+export function exactSalesChange(current: Decimal | null, previous: Decimal | null): TurnoverChange {
+  if (current === null || previous === null) return { pct: null, status: "missing" };
+  if (previous.lt(0)) return { pct: null, status: "no-base" };
+  if (previous.isZero()) return { pct: null, status: current.gt(0) ? "new" : "no-base" };
+  const pct = amountNumber(multiplyTurnoverAmounts(subtractTurnoverAmounts(current, previous), 100).div(previous));
+  return pct === null ? { pct, status: "missing" } : { pct, status: "comparable" };
+}
+
+type TurnoverRatios = { coefficient: number | null; days: number | null };
+
+export function turnoverRatios(sales: number | null, average: number | null, days: number): TurnoverRatios {
   if (sales === null || average === null || !Number.isFinite(sales) || !Number.isFinite(average)
     || sales < 0 || average <= 0 || !Number.isFinite(days) || days <= 0) {
     return { coefficient: null, days: null };
@@ -152,29 +149,46 @@ export function turnoverRatios(sales: number | null, average: number | null, day
   return { coefficient, days: turnoverDays !== null && Number.isFinite(turnoverDays) ? turnoverDays : null };
 }
 
-export function sumNullable(values: (number | null)[]): number | null {
-  let total = 0;
-  for (const value of values) {
-    if (value === null || !Number.isFinite(value)) return null;
-    total += value;
+export function exactTurnoverRatios(sales: Decimal | null, average: Decimal | null, days: number): TurnoverRatios {
+  if (sales === null || average === null || sales.lt(0) || !average.gt(0) || !(days > 0)) {
+    return { coefficient: null, days: null };
   }
-  return Number.isFinite(total) ? total : null;
+  if (sales.isZero()) return { coefficient: 0, days: null };
+  const coefficient = amountNumber(sales.div(average));
+  return { coefficient: coefficient || null, days: amountNumber(multiplyTurnoverAmounts(average, days).div(sales)) };
 }
 
-export function turnoverSales(quantity: number | null, cost: number | null, revenue: number | null, denominator: number): TurnoverSales {
-  quantity = quantity !== null && Number.isFinite(quantity) ? quantity : null;
-  cost = cost !== null && Number.isFinite(cost) ? cost : null;
-  revenue = revenue !== null && Number.isFinite(revenue) ? revenue : null;
+/** Compensated addition for already-projected advisory values. */
+export function sumNullable(values: (number | null)[]): number | null {
+  let total = 0, compensation = 0;
+  for (const value of values) {
+    if (value === null || !Number.isFinite(value)) return null;
+    const next = total + value;
+    compensation += Math.abs(total) >= Math.abs(value) ? (total - next) + value : (value - next) + total;
+    total = next;
+  }
+  const result = total + compensation;
+  return Number.isFinite(result) ? result : null;
+}
+
+export function turnoverSales(quantity: number | null, cost: number | null, revenue: number | null, denominator: number, estimated = false): TurnoverSales {
+  return exactTurnoverSales(decimalAmount(quantity), decimalAmount(cost), decimalAmount(revenue), denominator, estimated);
+}
+
+export function exactTurnoverSales(quantity: Decimal | null, cost: Decimal | null, revenue: Decimal | null, denominator: number, estimated = false): TurnoverSales {
+  const days = Math.max(1, denominator);
   return {
-    quantity, cost, revenue,
-    averageDailyQty: quantity === null ? null : quantity / Math.max(1, denominator),
-    averageDailyCost: cost === null ? null : cost / Math.max(1, denominator)
+    ...turnoverAmounts({ quantity, cost, revenue,
+      averageDailyQty: divideTurnoverByCount(quantity, days),
+      averageDailyCost: divideTurnoverByCount(cost, days) }),
+    ...(estimated && cost !== null ? { estimated: true as const } : {})
   };
 }
 
 export type TurnoverRiskInput = {
   closingQty: number | null;
   closingCost: number | null;
+  closingCostExact?: Decimal | null;
   stockDays: number | null;
   periodQuantity: number | null;
   recentQuantity: number | null;
@@ -196,6 +210,7 @@ export function evaluateTurnoverRisks(input: TurnoverRiskInput, norms: TurnoverN
   const recommendations: TurnoverRecommendation[] = [];
   const add = (code: string, action: string, reason: string) => recommendations.push({ code, action, reason });
   const stock = input.closingQty;
+  const closingCost = input.closingCostExact === undefined ? decimalAmount(input.closingCost) : input.closingCostExact;
   const hasStock = stock !== null && stock > 0;
   // In the absence of any recorded sale, age is limited by actual observed
   // availability; the age of the store itself cannot age a newly introduced SKU.
@@ -248,9 +263,9 @@ export function evaluateTurnoverRisks(input: TurnoverRiskInput, norms: TurnoverN
     }
   }
   if (hasStock && idleDays !== null && idleDays >= norms.staleDays) recommendedOrderQty = 0;
-  if (norms.highStockCost !== null && input.closingCost !== null && input.closingCost >= norms.highStockCost
+  if (norms.highStockCost !== null && closingCost?.gte(norms.highStockCost)
     && ((input.stockDays !== null && input.stockDays > norms.excessDays) || (idleDays !== null && idleDays >= norms.staleDays)) && hasStock) {
-    add("frozen-money", "Приоритетно проверить замораживание оборотных средств", `Стоимость ${input.closingCost.toFixed(2)} ≥ ${norms.highStockCost}; низкая скорость продаж или отсутствие движения.`);
+    add("frozen-money", "Приоритетно проверить замораживание оборотных средств", `Стоимость ${closingCost.toFixed(2)} ≥ ${norms.highStockCost}; низкая скорость продаж или отсутствие движения.`);
   }
   if (stable && stock !== null && daily !== null && input.minimumStock !== null && stock < input.minimumStock) {
     if (!risks.includes("deficit")) risks.push("deficit");
@@ -275,14 +290,14 @@ export function evaluateTurnoverRisks(input: TurnoverRiskInput, norms: TurnoverN
   }
   if (input.noSalesHistory) add("no-history", "Проверить историю и дату ввода товара в ассортимент", "За всю доступную историю этого магазина положительных продаж SKU не найдено; возвраты не считаются продажей.");
   if (input.recentQuantity !== null && input.recentQuantity < 0) add("net-returns", "Проверить превышение возвратов над продажами", "Нетто-количество отрицательно; скорость спроса, срок запаса и заказ по нему не рассчитываются.");
-  const frozen = (threshold: number): number | null => {
+  const frozen = (threshold: number): Decimal | null => {
     if (stock === null) return null;
-    if (!hasStock || (idleDays !== null && idleDays < threshold)) return 0;
+    if (!hasStock || (idleDays !== null && idleDays < threshold)) return ZERO_AMOUNT;
     if (idleDays === null) return null;
-    return input.closingCost;
+    return closingCost;
   };
   return { risks, recommendations, excessQty, deficitQty, recommendedOrderQty,
-    stagnantCost: { d30: frozen(30), d60: frozen(60), d90: frozen(90) } };
+    stagnantCost: turnoverAmounts({ d30: frozen(30), d60: frozen(60), d90: frozen(90) }) };
 }
 
 export function planTurnoverTransfers(rows: TurnoverRow[]): TurnoverTransfer[] {

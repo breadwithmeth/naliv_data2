@@ -9,18 +9,20 @@ import {
 } from "../src/services/turnover-domain.js";
 import { AtomicTurnoverCalendar } from "../src/services/turnover-history.js";
 import type { TurnoverDailyRow, TurnoverPreviewRow } from "../src/services/turnover-types.js";
+import { verifiedTurnoverPriceSources } from "./turnover-price-source-fixture.js";
 
 // These regressions catch doubled endpoint columns, invented gap balances,
 // division by zero, and percentages against returns-only comparison bases.
 
-test("retained SKU histories preserve source units, fractional returns, independent gaps and daily entry flags", () => {
+test("retained SKU histories preserve source units, fractional returns, independent gaps and estimate provenance", () => {
   const dates = ["2026-11-01", "2026-11-02", "2026-11-03"];
   const calendar = new AtomicTurnoverCalendar(dates);
   const days: TurnoverDailyRow[] = [
     { date: dates[0]!, unit: "л", unitKey: "litre", quantity: 1 / 3, stockCost: null,
       salesQty: -0, salesCost: 0, revenue: 0, weight: 0.5 },
-    { date: dates[1]!, unit: "л", unitKey: "litre", quantity: 1 / 3, stockCost: 3.125, stockCostFromEntry: true,
-      salesQty: -0.125, salesCost: -1.25, revenue: null, weight: 1 },
+    { date: dates[1]!, unit: "л", unitKey: "litre", quantity: 1 / 3, stockCost: 3.125, stockCostEstimated: true,
+      salesQty: -0.125, salesCost: -9007199254740992, salesCostEstimated: true, revenue: null, weight: 1,
+      exact: { salesCost: "-9007199254740992.25" } },
     { date: dates[2]!, unit: "л", unitKey: "litre", quantity: null, stockCost: null,
       salesQty: 0, salesCost: null, revenue: 0, weight: 0.5 }
   ];
@@ -182,6 +184,8 @@ test("default turnover population is filtered before daily, grouping and totals,
   let pieceLabel = "шт";
   let firstItemName = "complete";
   let blockFirstItemByParent = false;
+  type StockPacket = [string, string, string | null, [string, string | null][]];
+  type SalesPacket = [string, string, string | null, [string, string | null, string | null, boolean, boolean][]];
   const source = () => ({
     items: [
       ...["complete", "missing-cost", "zero-sales", "returns"].map(key => ({
@@ -197,11 +201,12 @@ test("default turnover population is filtered before daily, grouping and totals,
     units: [{ key: "litre", name: "л" }, { key: "piece", name: pieceLabel }, { key: "fd33bbe6-8cd3-11e8-840d-3085a9455e10", name: "шт" },
       ...(duplicateLitres ? [{ key: "other-litre", name: "л" }] : [])],
     snapshots: unavailableOpening ? dates.slice(1).concat("2026-11-04") : [...dates, "2026-11-04"],
-    stock: ["complete", "missing-cost", "zero-sales", "returns"].map(sku => ["s", sku, "", [...dates, "2026-11-04"].map(date => [date, 10])]),
-    sales: ["complete", "missing-cost", "zero-sales", "returns"].map(sku => ["s", sku, "", dates.map(date =>
-      [date, sku === "zero-sales" ? 0 : sku === "returns" ? -1 : 2, sku === "zero-sales" ? 0 : sku === "returns" ? -15 : 30, sku !== "returns" && sku !== "zero-sales"])]),
+    stock: ["complete", "missing-cost", "zero-sales", "returns"].map((sku): StockPacket =>
+      ["s", sku, "", [...dates, "2026-11-04"].map(date => [date, "10"])]),
+    sales: ["complete", "missing-cost", "zero-sales", "returns"].map((sku): SalesPacket => ["s", sku, "", dates.map(date =>
+      [`${date}T12:00:00.000000`, sku === "zero-sales" ? "0" : sku === "returns" ? "-1" : "2",
+        sku === "zero-sales" ? "0" : sku === "returns" ? "-15" : "30", sku !== "returns" && sku !== "zero-sales", sku !== "zero-sales"])]),
     costs: ["complete", "zero-sales", "returns"].map(sku => [0, "s", sku, "", "2026-10-01T00:00:00", 10]),
-    stockEntryEvidence: [],
     orders: [], receipts: [], idleStockActivity: [], lastSales: [], firstStock: [], salesDays: dates.map(date => ["s", date]),
     receiptDays: [], barcodes: [], bounds: { firstStock: dates[0], lastStock: "2026-11-04", firstSales: dates[0], lastSales: dates[2] }
   });
@@ -215,8 +220,13 @@ test("default turnover population is filtered before daily, grouping and totals,
   let previousFactRead = true;
   const pageSizes: number[] = [];
   let transferScenario = false;
+  let valuationScenario: "timestamp" | "physical" | "unknown" | "offsets" | "wide" | "overflow" | undefined;
   prisma.$queryRaw = (async (query: TemplateStringsArray | { sql: string; values: unknown[] }) => {
     if (!("sql" in query)) {
+      if (valuationScenario === "physical") return [
+        { key: "s", name: "Первое юрлицо г. Павлодар, Ленина 1" },
+        { key: "r", name: "Второе юрлицо г. Павлодар, Ленина 1" }
+      ];
       const stage = directoryRead++ % 2;
       return transferScenario ? [{ key: "s", name: "Donor" }, { key: "r", name: "Receiver" }]
         : stage === 0 ? [{ key: "s", name: "Shop" }] : [{ key: "s" }];
@@ -229,24 +239,75 @@ test("default turnover population is filtered before daily, grouping and totals,
       const snapshots = [...history, "2026-11-04"];
       data.items = data.items.filter(item => item.key === "complete");
       data.snapshots = snapshots;
-      data.stock = [["s", "complete", "", snapshots.map(date => [date, 100])],
-        ["r", "complete", "", snapshots.map(date => [date, 1])]];
-      data.sales = ["s", "r"].map(store => [store, "complete", "", history.map(date => [date, 1, 15, true])]);
+      data.stock = [["s", "complete", "", snapshots.map(date => [date, "100"])],
+        ["r", "complete", "", snapshots.map(date => [date, "1"])]];
+      data.sales = ["s", "r"].map((store): SalesPacket => [store, "complete", "",
+        history.map(date => [`${date}T12:00:00.000000`, "1", "15", true, true])]);
       data.salesDays = ["s", "r"].flatMap(store => history.map(date => [store, date]));
       data.costs = [[0, "r", "complete", "", "2026-09-01T00:00:00", 10]];
     }
-    const { items, groups, stock, sales, costs, stockEntryEvidence, orders, receipts, lastSales, firstStock, barcodes, ...context } = data;
+    if (valuationScenario) {
+      data.items = data.items.filter(item => item.key === "complete");
+      data.sales = [["s", "complete", "", dates.map(date => [`${date}T12:00:00`, "1", "15", true, true])]];
+      if (valuationScenario === "physical") {
+        data.stock = [
+          ["s", "complete", "", data.snapshots.map(date => [date, "9007199254740992.01"])],
+          ["r", "complete", "", data.snapshots.map(date => [date, "-4503599627370496"])]
+        ];
+        data.costs.push([0, "s", "complete", "", "2026-10-01T00:00:01", 1], [0, "r", "complete", "", "2026-10-01T00:00:00", 2]);
+        data.sales[0]![3][0]![1] = "9007199254740992.01";
+        data.sales.push(["r", "complete", "", dates.map((date, index) =>
+          [`${date}T12:00:00`, index === 0 ? "-9007199254740992.01" : "-1", "-15", false, true])]);
+      } else if (valuationScenario === "timestamp") {
+        data.stock = [["s", "complete", "", data.snapshots.map(date => [date, "0.25"])]];
+        data.sales = [["s", "complete", "", [
+          ["2026-11-01T09:00:00", "0.25", "2.50", true, true],
+          ["2026-11-01T12:00:00.123456", "-0.25", "-2.50", false, true],
+          ["2026-11-02T00:00:00.000000", "0.5", "12.50", true, true],
+          ["2026-11-03T12:00:00", "0.75", "20", true, true]
+        ]]];
+        data.costs.push([0, "s", "complete", "", "2026-11-01T12:00:00.123456", 12.4],
+          [0, "s", "complete", "", "2026-11-02T00:00:00", 20],
+          [0, "s", "complete", "", "2026-11-04T00:00:00", 200]);
+      } else if (valuationScenario === "offsets") {
+        data.stock = [];
+        data.sales = [["s", "complete", "", [
+          ["2026-11-01T09:00:00", "1", "15", true, true],
+          ["2026-11-01T12:00:00", "-1", "-15", false, true]
+        ]]];
+      } else if (valuationScenario === "wide") {
+        data.sales = [["s", "complete", "", [
+          ["2026-11-01T12:00:00", `1${"0".repeat(63)}1`, "15", true, true],
+          ["2026-11-02T12:00:00", "1", "15", true, true],
+          ["2026-11-03T12:00:00", "-1e64", "-15", false, true]
+        ]]];
+      } else if (valuationScenario === "overflow") {
+        data.stock = [["s", "complete", "", data.snapshots.map(date =>
+          [date, date === "2026-11-03" ? `1${"0".repeat(309)}1` : "1e310"])]];
+        data.sales = [["s", "complete", "", dates.map(date => [`${date}T12:00:00`, "1e310", "15", true, true])]];
+      } else {
+        data.stock = [["s", "complete", null, data.snapshots.map(date => [date, date === "2026-11-01" ? "0" : "1"])]];
+        data.sales = [["s", "complete", null, dates.map(date => [`${date}T12:00:00`, "1", "15", true, true])]];
+      }
+    }
+    const { items, groups, stock, sales, costs, orders, receipts, lastSales, firstStock, barcodes, ...context } = data;
     if (query.sql.includes("item_cards as")) return [{ data: { items, groups: groups.map(group => ({ ...group, parent: null, folder: true })) } }];
     if (query.sql.includes("'batchSkus'")) {
       return [{ data: { ...context, batchSkus: [...items.map(item => item.key), ...extraSkus] } }];
     }
-    const keys = query.values.find(Array.isArray) as string[];
+    if (query.sql.includes("'kinds', coalesce")) return [{ data: { stores: [], kinds: [] } }];
+    const keys = query.values.find(Array.isArray) as string[] | undefined;
+    if (query.sql.includes("'recounts', coalesce")) {
+      const batch = query.values.filter(Array.isArray).at(-1) as string[];
+      return [{ data: { recounts: [], prices: costs.filter(row => batch.includes(String(row[2]))).map(([priority, store, sku, variant, at, price]) => ({
+        sku, variant, store, priority, at: String(at).replace("T", " "), price: String(price), source: "accounting-register", document: null, line: null })) } }];
+    }
     assert.ok(keys?.length, "fact reads must bind a nonempty SKU partition");
     assert.ok(previousFactRead, "process the previous fact packet before fetching another");
-    for (const key of keys) if (extraSkus.includes(key)) stock.push(["s", key, "", [["2026-11-04", 1]]]);
+    for (const key of keys) if (extraSkus.includes(key)) stock.push(["s", key, "", [["2026-11-04", "1"]]]);
     const page = {
       stock: stock.filter(row => keys.includes(String(row[1]))), sales: sales.filter(row => keys.includes(String(row[1]))),
-      costs: costs.filter(row => keys.includes(String(row[2]))), stockEntryEvidence, orders, receipts, lastSales, firstStock, barcodes
+      orders, receipts, lastSales, firstStock, barcodes
     };
     if (extraSkus.length) {
       pageSizes.push(keys.length);
@@ -258,9 +319,99 @@ test("default turnover population is filtered before daily, grouping and totals,
   }) as typeof prisma.$queryRaw;
   const reloadReader = async () => ({
     status: "needs_preparation" as const, from: "2026-06-01", toExclusive: null, completedJobs: 0, totalJobs: 0,
-    sources: [], databaseBytes: 0, pauseAtBytes: 9_000_000_000, binding: "test-unverified", returnPriceIntervals: [], coverageSources: []
+    sources: [], databaseBytes: 0, pauseAtBytes: 9_000_000_000, binding: "test-unverified", returnPriceIntervals: [], coverageSources: [],
+    priceSourceEvidence: verifiedTurnoverPriceSources("2026-06-01", "2026-12-15")
   });
   try {
+    await t.test("sales take the price at the effective retail timestamp; closing snapshots exclude prices at midnight", async () => {
+      valuationScenario = "timestamp";
+      try {
+        const report = await getTurnoverPreview({ ...request, profile: "summary", sort: "name", mode: "quantity" }, reloadReader);
+        const [item] = report.rows;
+        assert.ok(item);
+        assert.equal(item.openingCost, 2.5);
+        assert.equal(item.closingCost, 5);
+        assert.equal(item.averageCost, 4.525);
+        assert.deepEqual(item.daily.map(day => day.stockCost), [3.1, 5, 5]);
+        assert.deepEqual(item.daily.map(day => day.salesCost), [-0.6, 10, 15]);
+        assert.equal(item.periodSales.cost, 24.4);
+        assert.equal(report.totals.overall.periodSales.cost, 24.4);
+      } finally { valuationScenario = undefined; }
+    });
+    await t.test("raw legal entities keep their own prices until stock and signed retail amounts reach the physical outlet", async () => {
+      valuationScenario = "physical";
+      try {
+        const report = await getTurnoverPreview({ ...request, profile: "summary", sort: "name", mode: "quantity", includeIncomplete: true }, reloadReader);
+        assert.equal(report.rows.length, 1);
+        const item = report.rows[0]!;
+        assert.equal(item.exact?.closingQty, "4503599627370496.01");
+        assert.equal(item.daily[0]?.exact?.quantity, "4503599627370496.01");
+        assert.equal(report.totals.overall.exact?.closingQty, "4503599627370496.01");
+        assert.equal(item.openingCost, 0.01);
+        assert.equal(item.closingCost, 0.01);
+        assert.equal(item.averageCost, 0.01);
+        assert.equal(item.periodSales.quantity, 0);
+        assert.equal(item.daily[0]?.exact?.salesCost, "-9007199254740992.01");
+        assert.equal(item.periodSales.exact?.cost, "-9007199254740994.01");
+        assert.equal(report.totals.byStore[0]?.total.periodSales.exact?.cost, "-9007199254740994.01");
+        assert.equal(report.totals.overall.averageCost, 0.01);
+      } finally { valuationScenario = undefined; }
+    });
+    await t.test("an unknown variant cannot borrow a base price; its known zero remains zero", async () => {
+      valuationScenario = "unknown";
+      try {
+        const selection = { ...request, mode: "money" as const, excludeZero: true, sku: "complete" };
+        const complete = await getTurnoverReport(selection, reloadReader);
+        assert.equal(complete.rows.length, 0);
+        assert.equal(complete.excludedIncompleteRows, 1);
+        const report = await getTurnoverReport({ ...selection, includeIncomplete: true }, reloadReader);
+        const item = report.rows[0]!;
+        assert.equal(item.openingCost, 0);
+        assert.equal(item.closingQty, 1);
+        assert.equal(item.closingCost, null);
+        assert.equal(item.periodSales.cost, null);
+        assert.equal(item.periodSales.revenue, 45);
+      } finally { valuationScenario = undefined; }
+    });
+    await t.test("excludeZero does not hide recorded sales and returns that cancel", async () => {
+      valuationScenario = "offsets";
+      try {
+        const report = await getTurnoverReport({ ...request, profile: "summary", sort: "name", mode: "quantity",
+          excludeZero: true, includeIncomplete: true }, reloadReader);
+        assert.equal(report.rows.length, 1);
+        const item = report.rows[0]!;
+        assert.equal(item.closingQty, 0);
+        assert.equal(item.periodSales.cost, 0);
+        assert.equal(item.periodSales.quantity, 0);
+        assert.equal(item.periodSales.revenue, 0);
+        assert.equal(item.idleStock, undefined);
+      } finally { valuationScenario = undefined; }
+    });
+    await t.test("signed period totals preserve digits beyond the decimal division precision", async () => {
+      valuationScenario = "wide";
+      try {
+        const report = await getTurnoverPreview({ ...request, profile: "summary", sort: "name" }, reloadReader);
+        const item = report.rows[0]!;
+        assert.equal(item.daily[0]?.exact?.salesCost, `1${"0".repeat(63)}10`);
+        assert.equal(item.periodSales.quantity, 2);
+        assert.equal(item.periodSales.cost, 20);
+        assert.equal(report.totals.overall.periodSales.cost, 20);
+      } finally { valuationScenario = undefined; }
+    });
+    await t.test("known amounts outside the numeric projection still participate in averages and eligibility", async () => {
+      valuationScenario = "overflow";
+      try {
+        const report = await getTurnoverPreview({ ...request, profile: "summary", sort: "name" }, reloadReader);
+        assert.equal(report.rows.length, 1);
+        assert.equal(report.excludedIncompleteRows, 0);
+        const item = report.rows[0]!;
+        assert.equal(item.averageCost, null);
+        assert.equal(item.exact?.averageCost, `1${"0".repeat(310)}5`);
+        assert.equal(item.periodSales.exact?.cost, `3${"0".repeat(311)}`);
+        assert.equal(item.turnoverCost, 3);
+        assert.equal(report.totals.overall.exact?.averageCost, item.exact?.averageCost);
+      } finally { valuationScenario = undefined; }
+    });
     await t.test("each all-store SKU partition is consumed before the next read; unknown units still veto totals", async () => {
       extraSkus = Array.from({ length: 65 }, (_, n) => `source-only-${n}`);
       try {
@@ -279,7 +430,7 @@ test("default turnover population is filtered before daily, grouping and totals,
         let metadata: Record<string, string> | undefined;
         const [bytes] = await Promise.all([
           buffer(output),
-          deliverTurnover(kind, query, output, values => { metadata = values; })
+          deliverTurnover(kind, query, output, values => { metadata = values; }, reloadReader)
         ]);
         assert.ok(metadata);
         return { bytes, metadata };
@@ -287,11 +438,15 @@ test("default turnover population is filtered before daily, grouping and totals,
       const preview = JSON.parse((await download("turnover-preview", request)).bytes.toString());
       assert.equal(preview.summary.rowCount, 1);
       assert.equal(preview.rows[0].periodSales.cost, 60);
-      const detail = JSON.parse((await download("turnover-row", { ...request, auditGroup: preview.rows[0].key })).bytes.toString());
+      assert.equal(typeof preview.generation, "string");
+      const pinned = { ...preview.params, generation: preview.generation };
+      const detail = JSON.parse((await download("turnover-row", { ...pinned, auditGroup: preview.rows[0].key })).bytes.toString());
       assert.equal(detail.row.sku, "complete");
       assert.equal(detail.row.periodSales.cost, 60);
 
-      const { bytes, metadata } = await download("turnover-xlsx", request);
+      await assert.rejects(deliverTurnover("turnover-xlsx", { ...pinned, includeIncomplete: true }, new PassThrough(), () => {}, reloadReader),
+        { statusCode: 409 });
+      const { bytes, metadata } = await download("turnover-xlsx", pinned);
       assert.equal(metadata["X-Report-Rows"], "1");
       assert.equal(metadata["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       assert.match(metadata["Content-Disposition"], /filename="turnover_2026-11-01_2026-11-04\.xlsx"/);
@@ -342,7 +497,7 @@ test("default turnover population is filtered before daily, grouping and totals,
     mixedUnits = true;
     const mixed = await getTurnoverReport({ ...request, mode: "quantity", profile: "sample" }, reloadReader);
     assert.equal(mixed.rows.find(row => row.sku === "complete")!.periodSales.cost, 60);
-    assert.equal(mixed.rows.find(row => row.sku === "complete")!.turnoverCost, null);
+    assert.equal(mixed.rows.find(row => row.sku === "complete")!.turnoverCost, 0.6);
     assert.equal(mixed.rows.find(row => row.sku === "missing-cost")!.unit, "шт");
     assert.equal(mixed.rows.find(row => row.sku === "missing-cost")!.periodSales.cost, null);
     assert.equal(mixed.totals.overall.periodSales.quantity, null);
@@ -365,7 +520,7 @@ test("default turnover population is filtered before daily, grouping and totals,
           assert.equal(item.averageCost, 100);
           assert.equal(item.periodSales.cost, 60);
           assert.equal(item.turnoverCostDays, 5);
-          assert.equal(workbook.rows[0]!.averageCost, null);
+          assert.equal(workbook.rows[0]!.averageCost, 100);
           assert.equal(workbook.rows[0]!.periodSales.cost, 60);
           const scopes = [preview.totals.overall];
           if (profile === "summary") scopes.push(preview.totals.byStore.find(({ storeKey }) => storeKey === "key:s")!.total);
@@ -447,7 +602,7 @@ test("default turnover population is filtered before daily, grouping and totals,
           assert.equal(preview.rows.some(row => row.sku === "complete"), false, name);
           assert.equal(preview.totals.overall.closingQty, 30, name);
           const output = new PassThrough();
-          const [bytes] = await Promise.all([buffer(output), deliverTurnover("turnover-xlsx", selection, output, () => {})]);
+          const [bytes] = await Promise.all([buffer(output), deliverTurnover("turnover-xlsx", selection, output, () => {}, reloadReader)]);
           const book = new ExcelJS.Workbook();
           await book.xlsx.load(bytes);
           const names = new Set<ExcelJS.CellValue>();
@@ -468,7 +623,7 @@ test("default turnover population is filtered before daily, grouping and totals,
         assert.deepEqual(preview.options.categories.map(({ key }) => key).sort(), ["__unknown__", "group"]);
         assert.deepEqual((await getTurnoverReport({ ...selection, sku: "complete", category: "group" }, reloadReader)).rows, []);
         const output = new PassThrough();
-        const [bytes] = await Promise.all([buffer(output), deliverTurnover("turnover-xlsx", selection, output, () => {})]);
+        const [bytes] = await Promise.all([buffer(output), deliverTurnover("turnover-xlsx", selection, output, () => {}, reloadReader)]);
         const book = new ExcelJS.Workbook();
         await book.xlsx.load(bytes);
         const values = new Set<ExcelJS.CellValue>();

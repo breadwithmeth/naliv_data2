@@ -7,6 +7,7 @@ import { writeMarketingCompensationWorkbook } from '../services/marketing-compen
 import { assertReloadReady } from '../services/reload-readiness.js';
 import { deliverTurnover } from '../services/turnover-delivery.js';
 import { writeReportJson } from './report-json.js';
+import { ReportUnavailableError } from './http.js';
 import type { HeavyReport, WorkerMessage } from './heavy-reports.js';
 
 // stdout is exclusively the response body; application and Prisma diagnostics go to stderr.
@@ -34,7 +35,7 @@ process.once('message', async (job: HeavyReport) => {
       await writeReportJson(report, body);
     } else {
       await assertReloadReady({kind: 'all'});
-      await deliverTurnover(job.kind, job.query, body, headers, { customNorms: job.customNorms, expectedGeneration: job.expectedGeneration });
+      await deliverTurnover(job.kind, job.query, body, headers);
     }
     if (!body.writableEnded) body.end();
     await finished(body);
@@ -46,7 +47,7 @@ process.once('message', async (job: HeavyReport) => {
     const statusCode = err.statusCode ?? 500;
     if (statusCode === 500) console.error(cause);
     send({error: statusCode === 500 ? 'Не удалось сформировать отчёт.' : err.message, statusCode,
-      ...(err.code === 'ANALYTICS_RELOAD_INCOMPLETE' ? {code: err.code} : {})});
+      ...(err instanceof ReportUnavailableError || err.code === 'ANALYTICS_RELOAD_INCOMPLETE' ? {code: err.code} : {})});
     process.exitCode = 1;
   } finally {
     await prisma.$disconnect();

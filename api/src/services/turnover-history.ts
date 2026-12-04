@@ -3,8 +3,8 @@ import type { TurnoverDailyRow } from "./turnover-types.js";
 type Amount = "quantity" | "stockCost" | "salesQty" | "salesCost" | "revenue";
 type Column = number | null | Float64Array;
 
-// Atomic facts have already passed numberOrNull / sumNullable. A NaN slot
-// therefore denotes only null; every financial number remains an IEEE double.
+// A NaN slot denotes only null. Exact text is sparse and stored separately
+// when the number column cannot represent the source decimal.
 function column(days: readonly TurnoverDailyRow[], field: Amount): Column {
   const first = days[0]![field];
   for (let i = 1; i < days.length; i++) {
@@ -23,7 +23,8 @@ function at(values: Column, index: number) {
   return Number.isNaN(value) ? null : value;
 }
 
-type History = Record<Amount, Column> & { unit: string; unitKey?: string; entries: Uint8Array | undefined };
+type History = Record<Amount, Column> & { unit: string; unitKey?: string;
+  estimates?: Uint8Array; exact?: Map<number, NonNullable<TurnoverDailyRow["exact"]>> };
 
 function replaceDaily(this: { daily: TurnoverDailyRow[] }, value: TurnoverDailyRow[]) {
   Object.defineProperty(this, "daily", { configurable: true, enumerable: true, writable: true, value });
@@ -36,12 +37,16 @@ export class AtomicTurnoverCalendar {
   constructor(private readonly dates: readonly string[]) {}
 
   retain(row: { daily: TurnoverDailyRow[] }, days: readonly TurnoverDailyRow[]) {
-    let entries: Uint8Array | undefined;
+    let estimates: Uint8Array | undefined;
+    let exact: History["exact"];
     for (let i = 0; i < days.length; i++) {
-      if (days[i]!.stockCostFromEntry) (entries ??= new Uint8Array(days.length))[i] = 1;
+      const day = days[i]!;
+      const flags = (day.stockCostEstimated ? 1 : 0) | (day.salesCostEstimated ? 2 : 0);
+      if (flags) (estimates ??= new Uint8Array(days.length))[i] = flags;
+      if (day.exact) (exact ??= new Map()).set(i, day.exact);
     }
     const history: History = {
-      unit: days[0]!.unit, unitKey: days[0]!.unitKey, entries,
+      unit: days[0]!.unit, unitKey: days[0]!.unitKey, estimates, exact,
       quantity: column(days, "quantity"), stockCost: column(days, "stockCost"), salesQty: column(days, "salesQty"),
       salesCost: column(days, "salesCost"), revenue: column(days, "revenue")
     };
@@ -54,12 +59,18 @@ export class AtomicTurnoverCalendar {
   private expand(history: History): TurnoverDailyRow[] {
     // XLSX reads several columns of one row; never cache the whole report.
     if (this.last?.history === history) return this.last.days;
-    const days = this.dates.map((date, i) => ({
-      date, unit: history.unit, unitKey: history.unitKey, quantity: at(history.quantity, i), stockCost: at(history.stockCost, i),
-      ...(history.entries?.[i] ? { stockCostFromEntry: true } : {}),
-      salesQty: at(history.salesQty, i), salesCost: at(history.salesCost, i), revenue: at(history.revenue, i),
-      weight: this.dates.length > 1 && (i === 0 || i === this.dates.length - 1) ? 0.5 : 1
-    }));
+    const days = this.dates.map((date, i) => {
+      const flags = history.estimates?.[i] ?? 0;
+      const exact = history.exact?.get(i);
+      return {
+        date, unit: history.unit, unitKey: history.unitKey, quantity: at(history.quantity, i), stockCost: at(history.stockCost, i),
+        ...(flags & 1 ? { stockCostEstimated: true } : {}),
+        ...(flags & 2 ? { salesCostEstimated: true } : {}),
+        ...(exact ? { exact } : {}),
+        salesQty: at(history.salesQty, i), salesCost: at(history.salesCost, i), revenue: at(history.revenue, i),
+        weight: this.dates.length > 1 && (i === 0 || i === this.dates.length - 1) ? 0.5 : 1
+      };
+    });
     this.last = { history, days };
     return days;
   }

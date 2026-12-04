@@ -7,10 +7,10 @@ import {
   completeTurnoverReport, hasKnownTurnoverUnit, includeTurnoverRow, turnoverCoefficientBand
 } from "../../api/src/services/turnover-domain";
 import {
-  TURNOVER_IDLE_LABEL, turnoverStandardColumns, turnoverStandardDates, turnoverStandardValue,
+  TURNOVER_IDLE_LABEL, turnoverStandardColumns, turnoverStandardDates, turnoverStandardDisplayValue,
   turnoverUnitDisplayName, turnoverUnitLabels
 } from "../../api/src/services/turnover-presentation";
-import type { TurnoverStandardColumn } from "../../api/src/services/turnover-presentation";
+import type { TurnoverStandardColumn, TurnoverStandardMetrics } from "../../api/src/services/turnover-presentation";
 import {
   categoryPreviewTotals, previewIdleTotals, previewMoneyTotals, previewUnitKey, type IdleTotals, type PreviewMoney
 } from "./turnover-preview-metrics";
@@ -22,16 +22,18 @@ const STOCK_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 20 
 const IDLE_STOCK_NOTE = "Есть остаток на конец периода; за период не зарегистрированы продажи, возвраты покупателей и поступления от поставщиков.";
 const IDLE_SHARE_NOTE = "ТБД — товары без движения: количество товаров без движения / (всего SKU / 100). Без движения: остаток на конец периода есть, а продаж, возвратов покупателей и поступлений за период нет.";
 const IDLE_UNCERTIFIED_NOTE = "ТБД не рассчитан: за выбранный период не подтверждена полная загрузка розничных отчётов, чеков или поступлений, поэтому отсутствие движения доказать нельзя.";
-const STOCK_SUM_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
+// Intl formats decimal strings without first casting them to binary floats.
+const formatMetric = METRIC_FORMAT.format as (value: number | string) => string;
+const formatQuantity = STOCK_FORMAT.format as (value: number | string) => string;
 const VIRTUAL_CELL_LIMIT = 20_000;
 const PRODUCT_BLOCK_SIZE = 32;
 const EMPTY_EXPANSION: ReadonlySet<string> = new Set();
-type StandardMetrics = Parameters<typeof turnoverStandardValue>[0] & Pick<TurnoverPreviewRow, "idleStock" | "stockCostFromEntry">
+type StandardMetrics = TurnoverStandardMetrics & Pick<TurnoverPreviewRow, "idleStock" | "stockCostEstimated">
   & Pick<PreviewMoney, "partialStockCost" | "partialSalesCost">;
 type DisplayTotal = StandardMetrics & { unit: string | null; daily: readonly { unitKey?: string; date: string; quantity: number | null; stockCost: number | null }[] };
 const COST_COLUMNS = [
   { kind: "average", label: "Средний запас, ₸", title: "Средняя стоимость товарного запаса за период" },
-  { kind: "sales", label: "Себестоимость продаж, ₸", title: "Проданное количество по учётным ценам, не розничная выручка" },
+  { kind: "sales", label: "Себестоимость продаж, ₸", title: "Стоимость продаж и возвратов, не розничная выручка" },
   { kind: "turnoverDays", label: "Дни оборота по себестоимости", title: "Длительность периода × средняя стоимость запаса / себестоимость продаж" }
 ] as const;
 const FIXED_COLUMNS = turnoverStandardColumns([]).length + COST_COLUMNS.length;
@@ -136,9 +138,9 @@ function previewDate(value: string): string {
     ? new Date(number - 86_400_000).toISOString().slice(0, 10).split("-").reverse().join(".") : value;
 }
 
-function PreviewNumber({ value }: { value: number | null }) {
-  return value !== null && Number.isFinite(value)
-    ? <>{METRIC_FORMAT.format(value)}</>
+function PreviewNumber({ value, rawQuantity = false }: { value: number | string | null; rawQuantity?: boolean }) {
+  return value !== null && (typeof value === "string" || Number.isFinite(value))
+    ? <>{(rawQuantity ? formatQuantity : formatMetric)(value)}</>
     : <span aria-label="Показатель не рассчитан" title="Показатель не рассчитан"><span aria-hidden="true">—</span><span className="turnover-visually-hidden">Показатель не рассчитан</span></span>;
 }
 
@@ -160,18 +162,18 @@ function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, only }:
     const { column, basis, key, id } = columns[index];
     const headers = `${rowHeaders} ${id}`;
     const isMoney = basis === "money";
-    const value = turnoverStandardValue(metrics, column, basis, periodDays);
+    const value = turnoverStandardDisplayValue(metrics, column, basis, periodDays);
     if (!isMoney && column.kind === "turnoverDays" && value === null && metrics.idleStock) {
       cells.push(<td key={key} headers={headers} className="turnover-idle-label" title={IDLE_STOCK_NOTE}>{TURNOVER_IDLE_LABEL}</td>);
     } else {
       cells.push(column.kind === "coefficient"
-        ? <CoefficientCell key={key} value={value} headers={headers} />
+        ? <CoefficientCell key={key} value={typeof value === "number" ? value : null} headers={headers} />
         : <td key={key} headers={headers} className={`turnover-numeric${isMoney ? " turnover-money" : column.kind === "day" ? " turnover-preview-day" : ""}`}>
-          <PreviewNumber value={value} />
+          <PreviewNumber value={value} rawQuantity={!isMoney && (column.kind === "day" || column.kind === "sales" || column.kind === "weighted")} />
           {isMoney && (column.kind === "average" ? metrics.partialStockCost : column.kind === "sales" && metrics.partialSalesCost) &&
             <span className="turnover-stock-note" title="Только по известным стоимостям. Пропуски не считаются нулями; дни оборота не рассчитаны."> Неполная сумма</span>}
-          {isMoney && column.kind === "average" && value !== null && metrics.stockCostFromEntry &&
-            <span className="turnover-stock-note" title="В стоимости запаса учтена цена проведённого оприходования. Она не используется для оценки продаж.">по оприходованию</span>}
+          {isMoney && value !== null && (column.kind === "average" ? metrics.stockCostEstimated : column.kind === "sales" && metrics.periodSales.estimated) &&
+            <span className="turnover-stock-note" title="Учётная цена недоступна. Для расчёта использованы закупочные цены или данные пересчёта; это не бухгалтерская себестоимость."> расчётная оценка</span>}
         </td>);
     }
   }
@@ -195,7 +197,7 @@ const ProductRows = memo(function ProductRows({ rows, start, end, columns, perio
       <th id={rowId} headers={sectionHeaders} scope="row" className="turnover-preview-product">{row.name}
         {unit && <span className="turnover-preview-unit">{unit}</span>}
         {row.idleStock && <span className="turnover-stock-note" title={IDLE_STOCK_NOTE}>
-          {TURNOVER_IDLE_LABEL}{row.closingQty !== null && ` · остаток ${STOCK_FORMAT.format(row.closingQty)}${unit ? ` ${unit}` : ""}`}
+          {TURNOVER_IDLE_LABEL}{row.closingQty !== null && ` · остаток ${formatQuantity(row.exact?.closingQty ?? row.closingQty)}${unit ? ` ${unit}` : ""}`}
         </span>}
       </th>
       <StandardMetricCells metrics={row} columns={columns} periodDays={periodDays} rowHeaders={`${sectionHeaders} ${rowId}`} />
@@ -208,8 +210,11 @@ const IdleTotalRow = memo(function IdleTotalRow({ id, label, noun, totals, colum
   id: string; label: string; noun: string; totals: IdleTotals; columnCount: number;
   unitLabels: ReadonlyMap<string, string>; parentHeaders?: string; boundary?: boolean;
 }) {
-  const stock = totals.byUnit.map(({ unitKey, unit, quantity }) =>
-    `${STOCK_SUM_FORMAT.format(quantity)} ${unitLabels.get(unitKey) ?? turnoverUnitDisplayName(unit, unitKey)}`);
+  const stock = totals.byUnit.map(({ unitKey, unit, quantity, exact }) => {
+    const value = exact?.quantity ?? quantity;
+    return `${value === null ? "—" : formatQuantity(value)} ${unitLabels.get(unitKey) ?? turnoverUnitDisplayName(unit, unitKey)}`;
+  });
+  const idleCost = totals.exact?.stockCost ?? totals.stockCost;
   if (totals.unknownUnit) stock.push(`${formatNumber(totals.unknownUnit)} без единицы`);
   return <tr className="turnover-overall-total turnover-idle-total" data-turnover-boundary={boundary ? "subtotal" : undefined}>
     <th id={id} headers={parentHeaders} scope="row" colSpan={columnCount}>
@@ -218,8 +223,9 @@ const IdleTotalRow = memo(function IdleTotalRow({ id, label, noun, totals, colum
         <strong className="turnover-idle-share">ТБД {percent(totals.share)}</strong>
         <span>без движения: {formatNumber(totals.idle)} из {formatNumber(totals.skus)} {noun}</span>
         {stock.length ? <span>остаток: {stock.join(" · ")}</span> : null}
-        {totals.stockCost !== null
-          ? <span>{METRIC_FORMAT.format(totals.stockCost)} ₸{totals.partialStockCost ? <small className="turnover-stock-note"> Неполная сумма</small> : null}</span>
+        {idleCost !== null
+          ? <span>{formatMetric(idleCost)} ₸{totals.partialStockCost ? <small className="turnover-stock-note"> Неполная сумма</small> : null}
+            {totals.stockCostEstimated ? <small className="turnover-stock-note"> расчётная оценка</small> : null}</span>
           : totals.idle ? <span>стоимость не рассчитана</span> : null}
       </div>
     </th>
@@ -303,12 +309,12 @@ function previewNotices(report: TurnoverPreview) {
 
 export function TurnoverPreviewTable({ report: source, open = true }: { report: TurnoverPreview; open?: boolean }) {
   const report = useMemo(() => completeTurnoverReport(source), [source]);
-  const [view, setView] = useState<TableView>({ report, expanded: EMPTY_EXPANSION, showDays: false, filters: EMPTY_FILTERS });
+  const [view, setView] = useState<TableView>({ report, expanded: null, showDays: false, filters: EMPTY_FILTERS });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [totalsView, setTotalsView] = useState(readTotalsView);
   const [totalsOpen, setTotalsOpen] = useState(false);
   const [totalsStyle, setTotalsStyle] = useState(readTotalsStyle);
-  if (view.report !== report) setView({ report, expanded: EMPTY_EXPANSION, showDays: false, filters: EMPTY_FILTERS });
+  if (view.report !== report) setView({ report, expanded: null, showDays: false, filters: EMPTY_FILTERS });
   const { showDays, filters } = view;
   const filterCount = countFilters(filters);
   const tableId = useId();
@@ -442,7 +448,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   }
 
   function setFilters(next: PreviewFilters) {
-    setView({ ...view, filters: next, expanded: countFilters(next) ? null : EMPTY_EXPANSION });
+    setView({ ...view, filters: next, expanded: null });
   }
 
   function expandAll() {

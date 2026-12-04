@@ -9,8 +9,6 @@ import type {
 } from "./api";
 import { formatNumber } from "./format";
 import { TurnoverPreviewTable } from "./TurnoverPreviewTable";
-import { TurnoverMonthView } from "./TurnoverMonthView";
-import type { TurnoverMonthReport } from "../../api/src/services/turnover-month-types";
 
 const DAY_MS = 86_400_000;
 type ReportFormat = "sample" | "stores";
@@ -33,7 +31,7 @@ type ReportState =
   | { status: "idle" }
   | { status: "loading"; requestKey: string; transfer: ReportTransfer }
   | { status: "error"; requestKey: string; message: string }
-  | { status: "ready"; requestKey: string; request: TurnoverRequest; report: TurnoverPreview | TurnoverMonthReport };
+  | { status: "ready"; requestKey: string; request: TurnoverRequest; report: TurnoverPreview };
 
 function dateNumber(value: string | undefined): number | null {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -166,7 +164,7 @@ function previewDate(value: string, exclusive = false): string {
 }
 
 function ReportDialog({ report, period, open, onClose, opener }: {
-  report: TurnoverPreview | TurnoverMonthReport; period: string; open: boolean;
+  report: TurnoverPreview; period: string; open: boolean;
   onClose: () => void; opener: RefObject<HTMLButtonElement | null>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -200,7 +198,7 @@ function ReportDialog({ report, period, open, onClose, opener }: {
       </div>
       <button ref={closeButton} type="button" className="turnover-button" onClick={onClose}>Закрыть</button>
     </header>
-    {"kind" in report ? <TurnoverMonthView report={report} /> : <TurnoverPreviewTable report={report} open={open} />}
+    <TurnoverPreviewTable report={report} open={open} />
   </dialog>;
 }
 
@@ -323,7 +321,7 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
     const transfer = new ReportTransfer();
     setExcel({ status: "loading", transfer });
     try {
-      const result = await api.turnoverWorkbook(ready.request, requestController.signal, transfer, "kind" in ready.report ? ready.report.generation : undefined);
+      const result = await api.turnoverWorkbook({ ...ready.request, generation: ready.report.generation }, requestController.signal, transfer);
       if (!isCurrent()) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
@@ -336,6 +334,12 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
       setExcel({ status: "success", message: `Файл ${result.filename} скачан.` });
     } catch (caught) {
       if (isCurrent()) {
+        if (caught instanceof Error && "statusCode" in caught && caught.statusCode === 409) {
+          setView("unopened");
+          setState({ status: "error", requestKey: ready.requestKey, message: caught.message });
+          setExcel({ status: "idle" });
+          return;
+        }
         setExcel({ status: "error", message: caught instanceof Error ? caught.message : "Не удалось сформировать Excel. Повторите выгрузку." });
       }
     } finally {
@@ -355,7 +359,7 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
     setExcel({ status: "idle" });
   }
 
-  const actual = ready ? "kind" in ready.report ? ready.report : ready.report.params : null;
+  const actual = ready ? ready.report.params : null;
   const period = actual ? `${previewDate(actual.from)} — ${previewDate(actual.to, true)}` : "";
 
   return <section className="reports-section turnover-workspace" aria-labelledby={headingId}>
@@ -444,9 +448,7 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
             <Download size={17} aria-hidden="true" />{downloading ? "Формируем Excel…" : "Скачать Excel"}
           </button>
           {downloading && <button type="button" className="turnover-button" onClick={cancelExcel}>Отменить</button>}
-          <p className="turnover-note" role="status">{period} · {"kind" in ready.report
-            ? `строк: ${formatNumber(ready.report.filters.splitByStore ? ready.report.storeSkus.length : ready.report.skus.length)}`
-            : `строк: ${formatNumber(ready.report.rows.length)}`}</p>
+          <p className="turnover-note" role="status">{period} · строк: {formatNumber(ready.report.rows.length)}</p>
           {excel.status === "loading" && <ReportProgress transfer={excel.transfer} excel />}
         </> : current?.status === "loading" ? <>
           <ReportProgress transfer={current.transfer} />

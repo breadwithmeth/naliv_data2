@@ -43,15 +43,21 @@ export type TurnoverRequest = {
   norms?: TurnoverPolicy;
   /** Opaque returned row key for an exact, on-demand daily drilldown. */
   auditGroup?: string;
+  /** Pin a follow-up read to the data, price cutoff and filters of its preview. */
+  generation?: string;
 };
 export type TurnoverChange = { pct: number | null; status: "comparable" | "new" | "no-base" | "missing" };
+/** Canonical decimal text when the companion JSON number would lose digits. */
+export type TurnoverExact<Key extends string> = { exact?: Partial<Record<Key, string>> };
 export type TurnoverSales = {
   quantity: number | null;
   cost: number | null;
   revenue: number | null;
   averageDailyQty: number | null;
   averageDailyCost: number | null;
-};
+  /** The cost uses an estimated purchase price instead of an accounting cost. */
+  estimated?: true;
+} & TurnoverExact<"quantity" | "cost" | "revenue" | "averageDailyQty" | "averageDailyCost">;
 export type TurnoverWindow = {
   days: 7 | 14 | 30;
   current: { from: string; to: string };
@@ -68,13 +74,16 @@ export type TurnoverDailyRow = {
   unitKey?: string;
   quantity: number | null;
   stockCost: number | null;
-  /** This closing snapshot includes stock valued from a capitalization document. */
-  stockCostFromEntry?: boolean;
+  /** This closing snapshot includes stock valued at an estimated price. */
+  stockCostEstimated?: boolean;
   salesQty: number | null;
   salesCost: number | null;
+  /** A contributing retail movement used an estimated price. */
+  salesCostEstimated?: boolean;
   revenue: number | null;
   weight: number;
-};
+} & TurnoverExact<"quantity" | "stockCost" | "salesQty" | "salesCost" | "revenue">;
+type AgeBucket = "d30" | "d60" | "d90";
 export type TurnoverRow = {
   key: string;
   name: string;
@@ -99,9 +108,9 @@ export type TurnoverRow = {
   closingCost: number | null;
   averageCost: number | null;
   /** The available weighted average includes an estimated positive daily closing. */
-  stockCostFromEntry?: boolean;
-  openingCostFromEntry?: boolean;
-  closingCostFromEntry?: boolean;
+  stockCostEstimated?: boolean;
+  openingCostEstimated?: boolean;
+  closingCostEstimated?: boolean;
   periodSales: TurnoverSales;
   comparisonSales: TurnoverSales;
   quantityChange: TurnoverChange;
@@ -126,14 +135,15 @@ export type TurnoverRow = {
   recommendedOrderQty: number | null;
   openOrderQty: number | null;
   nextDeliveryDate: string | null;
-  stagnantCost: { d30: number | null; d60: number | null; d90: number | null };
+  stagnantCost: Record<AgeBucket, number | null> & TurnoverExact<AgeBucket>;
   risks: Exclude<TurnoverRisk, "all">[];
   recommendations: TurnoverRecommendation[];
   daily: TurnoverDailyRow[];
-};
+} & TurnoverExact<"openingQty" | "closingQty" | "averageQty" | "openingCost" | "closingCost" | "averageCost" | "openOrderQty">;
 export type TurnoverTotalMetrics = Pick<TurnoverRow,
-  "openingQty" | "closingQty" | "averageQty" | "openingCost" | "closingCost" | "averageCost" | "stockCostFromEntry" |
-  "openingCostFromEntry" | "closingCostFromEntry" |
+  "openingQty" | "closingQty" | "averageQty" | "openingCost" | "closingCost" | "averageCost" | "stockCostEstimated" |
+  "openingCostEstimated" | "closingCostEstimated" |
+  "exact" |
   "periodSales" | "comparisonSales" | "quantityChange" | "costChange" |
   "turnoverQty" | "turnoverQtyDays" | "turnoverCost" | "turnoverCostDays" |
   "stockDays" | "excessQty" | "deficitQty" | "recommendedOrderQty" | "openOrderQty" | "stagnantCost"
@@ -159,6 +169,7 @@ export type TurnoverTransfer = {
 };
 export type TurnoverReport = {
   params: TurnoverRequest;
+  generation?: string;
   comparison: { from: string; to: string; days: number };
   norms: TurnoverPolicy;
   rows: TurnoverRow[];
@@ -178,7 +189,7 @@ export type TurnoverReport = {
     stagnantCount: number;
     skuCount: number;
     stockCost: number | null;
-    stockCostFromEntry?: boolean;
+    stockCostEstimated?: boolean;
     noSalesCount: number;
     overstockCount: number;
     deficitCount: number;
@@ -187,7 +198,7 @@ export type TurnoverReport = {
     frozen90Cost: number | null;
     costCoveragePct: number | null;
     stockCoveragePct: number;
-  };
+  } & TurnoverExact<"stockCost" | "frozen30Cost" | "frozen60Cost" | "frozen90Cost">;
   options: {
     stores: TurnoverOption[];
     warehouses: (TurnoverOption & { storeKey: string | null })[];
@@ -214,8 +225,9 @@ export type TurnoverReport = {
 export type TurnoverPreviewRow = Pick<TurnoverRow,
   "key" | "name" | "sku" | "article" | "storeKey" | "storeName" | "categoryName" | "rootGroupKey" | "rootGroupName" | "unit" |
   "noSalesHistory" | "idleStock" | "openingQty" | "closingQty" | "averageQty" |
-  "openingCost" | "closingCost" | "averageCost" | "stockCostFromEntry" | "periodSales" |
-  "openingCostFromEntry" | "closingCostFromEntry" |
+  "openingCost" | "closingCost" | "averageCost" | "stockCostEstimated" | "periodSales" |
+  "openingCostEstimated" | "closingCostEstimated" |
+  "exact" |
   "turnoverQty" | "turnoverQtyDays" | "turnoverCost" | "turnoverCostDays" |
   "stockDays" | "risks" | "daily"
 > & { primaryAction: string | null };

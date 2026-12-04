@@ -2,42 +2,18 @@ import type { Writable } from "node:stream";
 import { writeReportJson } from "../lib/report-json.js";
 import { getTurnoverPreview, getTurnoverReport, getTurnoverRow, turnoverQuerySchema } from "./turnover.js";
 import { writeTurnoverWorkbook } from "./turnover-workbook.js";
-import { createTurnoverMonthReader, turnoverMonthItemQuery } from "./turnover-month.js";
-import { readPostgresMonth } from "./turnover-month-source.js";
-
-const month = createTurnoverMonthReader({ read: readPostgresMonth });
+import { getReloadReadiness } from "./reload-readiness.js";
 
 export async function deliverTurnover(
-  kind: "turnover-preview" | "turnover-row" | "turnover-xlsx" | "turnover-month-item",
+  kind: "turnover-preview" | "turnover-row" | "turnover-xlsx",
   query: unknown,
   output: Writable,
   headers: (values: Record<string, string>) => void,
-  options: { customNorms?: boolean; expectedGeneration?: string } = {}
+  reloadReader = getReloadReadiness
 ): Promise<void> {
-  if (kind === "turnover-month-item") {
-    const detail = await month.item(turnoverMonthItemQuery.parse(query));
-    headers({ "Content-Type": "application/json; charset=utf-8" });
-    await writeReportJson(detail, output);
-    return;
-  }
   const params = turnoverQuerySchema.parse(query);
-  if (kind === "turnover-preview") {
-    const prepared = await month.summary(params, options.customNorms);
-    if (prepared) {
-      headers({ "Content-Type": "application/json; charset=utf-8" });
-      await writeReportJson(prepared, output);
-      return;
-    }
-  }
   if (kind === "turnover-xlsx") {
-    const prepared = await month.workbook(params, options.customNorms, options.expectedGeneration);
-    if (prepared) {
-      headers({ "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": 'attachment; filename="turnover-2026-11.xlsx"' });
-      output.end(prepared);
-      return;
-    }
-    const report = await getTurnoverReport(params);
+    const report = await getTurnoverReport(params, reloadReader);
     const filename = `turnover_${params.from}_${report.params.to}.xlsx`;
     headers({
       "X-Report-Rows": String(report.summary.rowCount),
@@ -49,7 +25,7 @@ export async function deliverTurnover(
     return;
   }
 
-  const report = kind === "turnover-preview" ? await getTurnoverPreview(params) : await getTurnoverRow(params);
+  const report = kind === "turnover-preview" ? await getTurnoverPreview(params, reloadReader) : await getTurnoverRow(params, reloadReader);
   headers({});
   await writeReportJson(report, output);
 }

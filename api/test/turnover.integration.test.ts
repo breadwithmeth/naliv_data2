@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { verifyReloadConsumer } from "./reload-consumer-fixture.js";
+import { verifiedTurnoverPriceSources } from "./turnover-price-source-fixture.js";
+import type { ReloadReadinessState } from "../src/services/reload-readiness.js";
 import { chronologicalAverage, evaluateTurnoverRisks, planTurnoverTransfers, salesChange, turnoverRatios } from "../src/services/turnover-domain.js";
 import type { TurnoverNorms, TurnoverRow } from "../src/services/turnover-types.js";
 
@@ -126,10 +128,19 @@ test("transfers cap both ends and never cross stores or recorded units", () => {
   assert.ok(transfers.filter((transfer) => transfer.toStoreKey === "b").reduce((sum, transfer) => sum + transfer.quantity, 0) <= 4);
 });
 
+function localFixtureDatabaseUrl(): string {
+  const value = process.env.ANALYTICS_TEST_DATABASE_URL!;
+  const url = new URL(value);
+  assert.ok(url.protocol === "postgresql:" && url.hostname === "127.0.0.1"
+    && url.port !== "" && url.port !== "5432" && url.pathname === "/nalivdata" && url.search === "",
+    "Set ANALYTICS_TEST_DATABASE_URL to the isolated loopback nalivdata fixture on a nondefault port");
+  return value;
+}
+
 test("turnover source boundaries retain historical daily cost, returns, gaps, units and net transit", {
   skip: !process.env.ANALYTICS_TEST_DATABASE_URL
 }, async (t) => {
-  process.env.DATABASE_URL = process.env.ANALYTICS_TEST_DATABASE_URL;
+  process.env.DATABASE_URL = localFixtureDatabaseUrl();
   process.env.PGSCHEMA = "pg_temp";
   process.env.APP_ADMIN_EMAIL ??= "admin@test.local";
   process.env.APP_ADMIN_PASSWORD ??= "admin-test-password";
@@ -140,7 +151,26 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
   // client captures DATABASE_URL on first module evaluation.
   const { prisma } = await import("../src/prisma.js");
   const { config } = await import("../src/config.js");
-  const { getTurnoverOptions, getTurnoverPreview, getTurnoverReport, getTurnoverRow, turnoverQuerySchema } = await import("../src/services/turnover.js");
+  const turnover = await import("../src/services/turnover.js");
+  const { getTurnoverOptions, turnoverQuerySchema } = turnover;
+  const priceSourceEvidence = verifiedTurnoverPriceSources("2000-01-01", "2100-01-01");
+  const readFixture = async (): Promise<ReloadReadinessState> => ({
+    status: "needs_preparation", from: null, toExclusive: null, totalJobs: 0, completedJobs: 0,
+    databaseBytes: 1, pauseAtBytes: 12_000_000_000, binding: "fixture:turnover",
+    sources: [], coverageSources: [], returnPriceIntervals: [], priceSourceEvidence
+  });
+  // Price certification is independent of the warehouse/retail coverage supplied by individual cases.
+  type Reader = typeof readFixture;
+  const withPriceEvidence = (reader: Reader): Reader => async () => {
+    const state = await reader();
+    return { ...state, priceSourceEvidence: state.priceSourceEvidence ?? priceSourceEvidence };
+  };
+  const getTurnoverReport = (request: Parameters<typeof turnover.getTurnoverReport>[0], read = readFixture) =>
+    turnover.getTurnoverReport(request, withPriceEvidence(read));
+  const getTurnoverPreview = (request: Parameters<typeof turnover.getTurnoverPreview>[0], read = readFixture) =>
+    turnover.getTurnoverPreview(request, withPriceEvidence(read));
+  const getTurnoverRow = (request: Parameters<typeof turnover.getTurnoverRow>[0], read = readFixture) =>
+    turnover.getTurnoverRow(request, withPriceEvidence(read));
   const originalQuery = prisma.$queryRaw;
   const originalTransaction = prisma.$transaction;
   const originalUnsafeQuery = prisma.$queryRawUnsafe;
@@ -151,7 +181,8 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
       const [target] = await tx.$queryRaw<Array<{ name: string }>>`select current_database() as name`;
       assert.equal(target.name, "nalivdata", "Temporary turnover fixtures are authorized only in nalivdata");
       const definitions = [
-        "catalog_magaziny (ref_key text, description text, deletion_mark boolean default false)",
+        "catalog_magaziny (ref_key text, description text, deletion_mark boolean default false, vid_tsen_zakupa_key text)",
+        "catalog_vidy_tsen (ref_key text, description text, deletion_mark boolean default false, is_folder boolean default false)",
         "catalog_sklady (ref_key text, description text, magazin_key text, deletion_mark boolean default false)",
         "catalog_marki (ref_key text, description text)",
         "catalog_tovarnye_gruppy (ref_key text, description text, parent_key text)",
@@ -161,9 +192,13 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
         "document_otchet_o_roznichnyh_prodazhah (ref_key text, date timestamp, magazin_key text, deletion_mark boolean, posted boolean)",
         "document_otchet_o_roznichnyh_prodazhah_tovary (\"_parent_ref_key\" text, nomenklatura_key text, harakteristika_key text, sklad_key text, kolichestvo numeric, summa numeric)",
         "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary (\"_parent_ref_key\" text, nomenklatura_key text, harakteristika_key text, sklad_key text, kolichestvo numeric, summa numeric)",
-        "information_register_sebestoimost_nomenklatury_record_type (period timestamp, active boolean, magazin_key text, nomenklatura_key text, harakteristika_key text, tsena numeric, line_number bigint)",
+        "information_register_sebestoimost_nomenklatury_record_type (period timestamp, active boolean, magazin_key text, nomenklatura_key text, harakteristika_key text, tsena numeric, line_number bigint, recorder text)",
         "document_ustanovka_sebestoimosti (ref_key text, date timestamp, magazin_key text, deletion_mark boolean, posted boolean)",
-        "document_ustanovka_sebestoimosti_tovary (\"_parent_ref_key\" text, \"_parent_line_index\" bigint, nomenklatura_key text, harakteristika_key text, tsena numeric)",
+        "document_ustanovka_sebestoimosti_tovary (\"_parent_ref_key\" text, \"_parent_line_index\" bigint, nomenklatura_key text, harakteristika_key text, tsena numeric, ref_key text, line_number bigint)",
+        "document_ustanovka_tsen_nomenklatury (ref_key text, date timestamp, deletion_mark boolean, posted boolean, valyuta text)",
+        "document_ustanovka_tsen_nomenklatury_tovary (\"_parent_ref_key\" text, \"_parent_line_index\" bigint, nomenklatura_key text, harakteristika_key text, vid_tseny_key text, upakovka_key text, tsena numeric, ref_key text, line_number bigint, valyuta text)",
+        "document_pereschet_tovarov (ref_key text, date timestamp, magazin_key text, deletion_mark boolean, posted boolean)",
+        "document_pereschet_tovarov_tovary (\"_parent_ref_key\" text, \"_parent_line_index\" bigint, nomenklatura_key text, harakteristika_key text, upakovka_key text, tsena numeric, kolichestvo numeric, kolichestvo_fakt numeric, summa numeric, summa_fakt numeric, ref_key text, line_number bigint)",
         "document_oprihodovanie_tovarov (ref_key text, date timestamp, magazin_key text, deletion_mark boolean, posted boolean)",
         "document_oprihodovanie_tovarov_tovary (\"_parent_ref_key\" text, nomenklatura_key text, harakteristika_key text, kolichestvo numeric, tsena numeric, ref_key text)",
         "document_zakaz_postavschiku (ref_key text, date timestamp, magazin_key text, sklad_key text, deletion_mark boolean, posted boolean, zakryt boolean, data_postupleniya timestamp)",
@@ -221,10 +256,34 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
         ('r1','i1',3), ('future-receipt','i1',7)`);
       await tx.$executeRawUnsafe("insert into document_chek_kkm values ('c1','2026-08-01',false,true,'s1','rr-s1-2026-08-01')");
       await tx.$executeRawUnsafe("insert into document_chek_kkm_tovary values ('c1','i1','460123')");
-      prisma.$queryRaw = tx.$queryRaw.bind(tx) as typeof prisma.$queryRaw;
+      let queryCounts: { movements: number; priceDirectory: number; prices: number } | undefined;
+      const rawSource = tx.$queryRaw.bind(tx);
+      function querySource<T>(query: Parameters<typeof tx.$queryRaw>[0], ...values: unknown[]) {
+        if (queryCounts) {
+          const sql = "sql" in query ? query.sql : query.join(" ");
+          if (sql.includes("'stock', coalesce")) queryCounts.movements++;
+          if (sql.includes('"catalog_vidy_tsen"')) queryCounts.priceDirectory++;
+          if (["information_register_sebestoimost_nomenklatury_record_type", "document_ustanovka_sebestoimosti",
+            "document_ustanovka_tsen_nomenklatury", "document_pereschet_tovarov"].some(table => sql.includes(`"${table}"`))) {
+            queryCounts.prices++;
+          }
+        }
+        return rawSource<T>(query, ...values);
+      }
+      async function recordQueries<T>(run: () => Promise<T>) {
+        const counts = { movements: 0, priceDirectory: 0, prices: 0 };
+        queryCounts = counts;
+        try {
+          return { result: await run(), counts };
+        } finally {
+          queryCounts = undefined;
+        }
+      }
+      prisma.$queryRaw = querySource;
       prisma.$queryRawUnsafe = tx.$queryRawUnsafe.bind(tx) as typeof prisma.$queryRawUnsafe;
       // The fixture already owns the snapshot and the session-local tables.
-      prisma.$transaction = (async (run: (client: typeof tx) => Promise<unknown>) => run(tx)) as typeof originalTransaction;
+      const sourceDb = { ...tx, $queryRaw: querySource };
+      prisma.$transaction = (async (run: (client: typeof tx) => Promise<unknown>) => run(sourceDb)) as typeof originalTransaction;
       const params = { from: "2026-08-01", to: "2026-08-04", store: ["s1"], includeIncomplete: true };
       const report = await getTurnoverReport(params);
       const item = report.rows.find((row) => row.sku === "i1")!;
@@ -247,14 +306,20 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
       assert.equal(report.totals.overall.periodSales.revenue, 300);
       assert.deepEqual(report.totals.byUnit.map((total) => [total.unit, total.closingQty]), [["л", 7], ["шт", 21]]);
       assert.deepEqual(report.totals.overall.daily, []);
-      await t.test("source-only stock and returns survive SKU batch boundaries in network and daily totals", async () => {
+      await t.test("source-only facts survive batch boundaries without per-SKU price queries", async () => {
         await tx.$executeRawUnsafe("savepoint batch_boundary");
         try {
           await tx.$executeRawUnsafe(`insert into accumulation_register_tovary_na_skladah_balance
             select '2026-08-04'::timestamp, 'w2', 'orphan-' || i, '', 1 from generate_series(1,65) i`);
           await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary
             values ('rr-s1-2026-08-02','orphan-65','','w1',2,30)`);
-          const network = await getTurnoverReport({ ...params, store: [], profile: "sample" });
+          await tx.$executeRawUnsafe(`insert into information_register_sebestoimost_nomenklatury_record_type values
+            ('2026-07-01',true,'s2','orphan-64','',11,1)`);
+          const { result: network, counts } = await recordQueries(() =>
+            getTurnoverReport({ ...params, store: [], profile: "sample" }));
+          assert.equal(counts.priceDirectory, 1);
+          assert.ok(counts.movements > 1 && counts.movements <= 3, JSON.stringify(counts));
+          assert.equal(counts.prices, counts.movements, "one bounded price packet per movement batch");
           const unknown = network.rows.filter(row => row.sku?.startsWith("orphan-"));
           assert.equal(unknown.length, 65);
           const combined = unknown.find(row => row.sku === "orphan-65")!;
@@ -262,6 +327,7 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
           assert.equal(combined.periodSales.quantity, -2);
           assert.equal(combined.periodSales.revenue, -30);
           assert.equal(combined.closingCost, null);
+          assert.equal(unknown.find(row => row.sku === "orphan-64")!.closingCost, 11);
           assert.equal(network.totals.overall.periodSales.revenue, 270);
           assert.equal(network.totals.overall.closingQty, null);
         } finally {
@@ -269,34 +335,43 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
           await tx.$executeRawUnsafe("release savepoint batch_boundary");
         }
       });
-      await t.test("standard preview values stock before the closing midnight and signed sales as of the opening midnight", async () => {
+      await t.test("standard preview prices stock before midnight and signed sales at each retail report timestamp", async () => {
         const selection = { ...params, sku: "i1", profile: "summary" as const, sort: "name" as const, mode: "quantity" as const, includeIncomplete: false };
-        const preview = await getTurnoverPreview(selection);
-        const row = preview.rows[0]!;
-        assert.deepEqual(row.daily.map(day => [day.stockCost, day.salesCost]), [[120, 20], [160, 30], [320, -40]]);
-        assert.equal(row.averageCost, 190);
-        assert.equal(row.periodSales.cost, 10);
-        assert.equal(row.periodSales.revenue, 300);
-        assert.equal(row.turnoverCostDays, 57);
-        const detail = await getTurnoverRow({ ...selection, auditGroup: row.key });
-        assert.equal(detail.row.averageCost, row.averageCost);
-        assert.equal(detail.row.turnoverCostDays, row.turnoverCostDays);
-        assert.deepEqual(detail.row.daily, row.daily);
-        assert.ok(!preview.warnings.some(warning => warning.startsWith("Часть денежных показателей недоступна")));
-        await tx.$executeRawUnsafe("savepoint preview_missing_price");
+        await tx.$executeRawUnsafe("savepoint preview_sale_time");
         try {
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah values
+            ('before-price','2026-08-02 11:59:59.999999','s1',false,true),
+            ('at-price','2026-08-02 12:00','s1',false,true),
+            ('after-price','2026-08-02 16:00','s1',false,true)`);
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
+            ('before-price','i1','','w1',0.25,25), ('at-price','i1','','w1',0.5,50)`);
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary values
+            ('after-price','i1','','w1',0.125,12.5)`);
+          const preview = await getTurnoverPreview(selection);
+          const row = preview.rows[0]!;
+          assert.deepEqual(row.daily.map(day => [day.stockCost, day.salesCost]), [[120, 20], [160, 40], [320, -40]]);
+          assert.equal(row.averageCost, 190);
+          assert.equal(row.periodSales.quantity, 3.625);
+          assert.equal(row.periodSales.cost, 20);
+          assert.equal(row.periodSales.revenue, 362.5);
+          assert.equal(row.turnoverCostDays, 28.5);
+          const detail = await getTurnoverRow({ ...selection, auditGroup: row.key });
+          assert.equal(detail.row.averageCost, row.averageCost);
+          assert.equal(detail.row.turnoverCostDays, row.turnoverCostDays);
+          assert.deepEqual(detail.row.daily, row.daily);
+          assert.ok(!preview.warnings.some(warning => warning.startsWith("Часть денежных показателей недоступна")));
           await tx.$executeRawUnsafe(`insert into information_register_sebestoimost_nomenklatury_record_type values
             ('2026-08-03',true,'s1','i1','',0,4)`);
           const incomplete = await getTurnoverPreview(selection);
           assert.equal(incomplete.rows[0]!.key, row.key, "an invalid latest price does not remove a physical row");
-          assert.deepEqual(incomplete.rows[0]!.daily.map(day => [day.stockCost, day.salesCost]), [[120, 20], [160, 30], [null, null]]);
+          assert.deepEqual(incomplete.rows[0]!.daily.map(day => [day.stockCost, day.salesCost]), [[120, 20], [160, 40], [null, null]]);
           assert.equal(incomplete.totals.byStore[0]!.total.averageQty, 11);
           assert.equal(incomplete.totals.byStore[0]!.total.averageCost, null);
           assert.equal(incomplete.totals.overall.periodSales.cost, null);
           assert.ok(incomplete.warnings.some(warning => warning.startsWith("Часть денежных показателей недоступна")));
         } finally {
-          await tx.$executeRawUnsafe("rollback to savepoint preview_missing_price");
-          await tx.$executeRawUnsafe("release savepoint preview_missing_price");
+          await tx.$executeRawUnsafe("rollback to savepoint preview_sale_time");
+          await tx.$executeRawUnsafe("release savepoint preview_sale_time");
         }
       });
       const itemDetail = await getTurnoverRow({ ...params, auditGroup: item.key });
@@ -329,267 +404,225 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
       assert.equal(byDay.summary.totalRowCount, report.summary.totalRowCount);
       assert.equal(byDay.summary.noSalesCount, report.summary.noSalesCount);
       assert.deepEqual(byDay.totals, report.totals);
-      await t.test("capitalization supports only contiguous stock of the same raw store, SKU and characteristic", async () => {
-        await tx.$executeRawUnsafe("savepoint stock_entry");
+      await t.test("generalized sources preserve price priority, retail donors, variants and unavailable totals", async () => {
+        await tx.$executeRawUnsafe("savepoint generalized_prices");
         try {
-          // Use the retained line identities on the proof path. Earlier positional
-          // inserts and other scenarios keep the smaller fixture shapes.
-          for (const table of ["document_otchet_o_roznichnyh_prodazhah_tovary",
-            "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary",
-            "document_postuplenie_tovarov_tovary", "document_chek_kkm_tovary"]) {
-            await tx.$executeRawUnsafe(`alter table ${table} add column ref_key text`);
-          }
-          await tx.$executeRawUnsafe("alter table document_chek_kkm add column vid_operatsii text");
-          await tx.$executeRawUnsafe("alter table document_chek_kkm_tovary add column kolichestvo numeric");
-          await tx.$executeRawUnsafe(`update catalog_magaziny set description = 'Shop, г. Тест, 1' where ref_key = 's1'`);
-          await tx.$executeRawUnsafe(`insert into catalog_magaziny values ('s1-alias','Other legal entity, г. Тест, 1')`);
-          await tx.$executeRawUnsafe(`insert into catalog_sklady values
-            ('w1-extra','Other warehouse','s1'), ('w1-alias','Other legal entity warehouse','s1-alias')`);
+          await tx.$executeRawUnsafe(`update catalog_magaziny set
+            description = case ref_key when 's1' then 'Shop г.Тест ул.Мира 1' else 'Other shop г.Тест ул.Мира 2' end,
+            vid_tsen_zakupa_key = case ref_key when 's1' then 'own' else 'city' end`);
+          await tx.$executeRawUnsafe(`insert into catalog_magaziny values
+            ('network','Network shop г.Другой ул.Мира 3',false,'network'),
+            ('office','Офис г.Тест ул.Мира 4',false,'office')`);
+          await tx.$executeRawUnsafe(`insert into catalog_vidy_tsen values
+            ('own','Own price'), ('city','City price'), ('network','Network price'), ('office','Office price')`);
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah values
+            ('rr-network','2026-08-01','network',false,true)`);
+          await tx.$executeRawUnsafe("insert into catalog_sklady values ('w1-extra','Other warehouse','s1')");
           await tx.$executeRawUnsafe(`insert into catalog_nomenklatura
-            select sku, sku, 'folder', false, null, null, null, null, case when sku = 'entry-good' then 'u3' else 'u1' end
-            from unnest(array['entry-good','entry-official','entry-invalid-official','entry-ambiguous','entry-invalid',
-              'entry-other-characteristic','entry-other-raw-store','entry-oversized','entry-unlinked','entry-growth',
-              'entry-net-zero','entry-signed','entry-reset','entry-no-reset','entry-gap','entry-only',
-              'entry-same-day-conflict','entry-generic-official','entry-supplier','entry-return',
-              'entry-negative-sale','entry-sold','entry-anchor-sold','entry-cash-unlinked','entry-cash-return',
-              'entry-cash-incomplete','entry-null-characteristic','entry-null-balance','entry-null-inflow']) as items(sku)`);
-          await tx.$executeRawUnsafe(`insert into document_oprihodovanie_tovarov values
-            ('first','2026-08-01 12:00','s1',false,true),
-            ('second','2026-08-02 00:00','s1',false,true),
-            ('third','2026-08-03 12:00','s1',false,true),
-            ('cutoff','2026-08-04 00:00','s1',false,true),
-            ('deleted','2026-08-03 12:00','s1',true,true),
-            ('unposted','2026-08-03 12:00','s1',false,false),
-            ('alias','2026-08-01 12:00','s1-alias',false,true)`);
-          await tx.$executeRawUnsafe(`insert into document_oprihodovanie_tovarov_tovary
-            ("_parent_ref_key", nomenklatura_key, harakteristika_key, kolichestvo, tsena) values
-            ('first','entry-good','v',5,12), ('first','entry-good','v',2,12.00),
-            ('second','entry-good','v',2,12), ('cutoff','entry-good','v',10,900),
-            ('deleted','entry-good','v',3,90), ('unposted','entry-good','v',3,99),
-            ('first','entry-official','v',4,12), ('first','entry-invalid-official','v',4,12),
-            ('first','entry-ambiguous','v',5,12), ('second','entry-ambiguous','v',1,13),
-            ('first','entry-invalid','v',5,12), ('second','entry-invalid','v',1,0),
-            ('first','entry-other-characteristic','wrong',5,12),
-            ('alias','entry-other-raw-store','v',5,12),
-            ('first','entry-oversized','v',5,12), ('first','entry-unlinked','v',5,12),
-            ('first','entry-growth','v',5,12), ('first','entry-net-zero','v',5,12),
-            ('third','entry-net-zero','v',2,13), ('first','entry-signed','v',5,12),
-            ('first','entry-reset','v',5,12), ('third','entry-reset','v',2,13),
-            ('first','entry-no-reset','v',5,12), ('first','entry-gap','v',5,12),
-            ('first','entry-only','v',5,12), ('first','entry-generic-official','v',4,12),
-            ('first','entry-supplier','v',5,12), ('first','entry-return','v',5,12), ('first','entry-negative-sale','v',5,12),
-            ('first','entry-same-day-conflict','v',2,12), ('first','entry-same-day-conflict','v',3,13),
-            ('first','entry-sold','v',5,12), ('first','entry-anchor-sold','v',5,12),
-            ('first','entry-cash-unlinked','v',5,12), ('first','entry-cash-return','v',5,12), ('first','entry-cash-incomplete','v',5,12),
-            ('first','entry-null-characteristic',null,5,12), ('first','entry-null-balance','',5,12),
-            ('first','entry-null-inflow','v',5,12)`);
-          await tx.$executeRawUnsafe(`update document_oprihodovanie_tovarov_tovary
-            set ref_key = "_parent_ref_key", "_parent_ref_key" = null where nomenklatura_key = 'entry-good'`);
+            select sku, sku, 'folder', false, null, null, null, null, case when sku = 'price-own' then 'u3' else 'u1' end
+            from unnest(array['price-own','price-register','price-store-document','price-global-document','price-invalid-register',
+              'price-ambiguous','price-invalid-recount','price-wrong-variant','price-wrong-store','price-null-variant','price-null-stock',
+              'price-base','price-city','price-network','price-office','price-signed','price-zero','price-gap','price-only']) as items(sku)`);
           await tx.$executeRawUnsafe(`insert into accumulation_register_tovary_na_skladah_balance
-            select snapshot.day::timestamp, 'w1', sku, 'v', qty
+            select day,'w1',sku,variant,qty
             from (values
-              ('entry-good',null,7,9,8), ('entry-official',null,4,4,4), ('entry-invalid-official',null,4,4,4),
-              ('entry-ambiguous',null,5,6,5), ('entry-invalid',null,5,5,4),
-              ('entry-other-characteristic',null,5,5,5), ('entry-other-raw-store',null,5,5,5),
-              ('entry-oversized',null,6,4,4), ('entry-unlinked',3,5,4,4), ('entry-growth',null,5,6,4),
-              ('entry-net-zero',null,5,1,2), ('entry-signed',null,6,6,6),
-              ('entry-reset',null,5,null,2), ('entry-no-reset',null,5,null,2), ('entry-gap',null,5,5,5),
-              ('entry-same-day-conflict',null,5,5,5), ('entry-generic-official',null,4,4,4),
-              ('entry-supplier',null,5,5,4), ('entry-return',null,5,5,4), ('entry-negative-sale',null,5,5,4),
-              ('entry-sold',null,5,5,4), ('entry-anchor-sold',null,3,3,2),
-              ('entry-cash-incomplete',null,5,1,1),
-              ('entry-cash-unlinked',null,5,5,4), ('entry-cash-return',null,5,5,4), ('entry-null-inflow',null,5,5,4)
-            ) s(sku,d1,d2,d3,d4)
-            cross join lateral (values ('2026-08-01',d1), ('2026-08-02',d2), ('2026-08-03',d3), ('2026-08-04',d4)) snapshot(day,qty)
-            where qty is not null`);
+              ('price-own','v',7,9,8), ('price-register','v',4,4,4), ('price-store-document','v',4,4,4),
+              ('price-global-document','v',4,4,4), ('price-invalid-register','v',4,4,4),
+              ('price-ambiguous','v',5,6,5), ('price-invalid-recount','v',5,5,4),
+              ('price-wrong-variant','v',5,5,5), ('price-wrong-store','v',5,5,5),
+              ('price-null-variant',null,5,5,5), ('price-null-stock','',5,5,null),
+              ('price-base','',1,1,1), ('price-base','00000000-0000-0000-0000-000000000000',2,2,2),
+              ('price-city','v',2,2,2), ('price-network','v',2,2,2), ('price-office','v',2,2,2),
+              ('price-signed','v',6,6,6), ('price-zero','v',1,1,1), ('price-gap','v',5,5,5)
+            ) s(sku,variant,d2,d3,d4)
+            cross join lateral (values ('2026-08-02'::timestamp,d2), ('2026-08-03'::timestamp,d3), ('2026-08-04'::timestamp,d4)) snapshot(day,qty)`);
           await tx.$executeRawUnsafe(`insert into accumulation_register_tovary_na_skladah_balance values
-            ('2026-08-03','w1-extra','entry-net-zero','v',-1),
-            ('2026-08-02','w1-extra','entry-signed','v',-1), ('2026-08-03','w1-extra','entry-signed','v',-1),
-            ('2026-08-04','w1-extra','entry-signed','v',-1),
-            ('2026-08-06','w1','entry-gap','v',4),
-            ('2026-08-04','w2','entry-good','v',3),
-            ('2026-08-02','w1','entry-null-characteristic','00000000-0000-0000-0000-000000000000',5),
-            ('2026-08-02','w1','entry-null-balance',null,5)`);
-          await tx.$executeRawUnsafe(`insert into document_postuplenie_tovarov
-            (ref_key,date,deletion_mark,posted,magazin_key,sklad_key) values
-            ('supplier-entry','2026-08-02 10:00',false,true,'s1-alias','w1')`);
-          await tx.$executeRawUnsafe(`insert into document_postuplenie_tovarov_tovary
-            (ref_key,nomenklatura_key,kolichestvo) values ('supplier-entry','entry-supplier',1)`);
+            ('2026-08-02','w1-extra','price-signed','v',-1), ('2026-08-03','w1-extra','price-signed','v',-1),
+            ('2026-08-04','w1-extra','price-signed','v',-1), ('2026-08-04','w1-extra','price-zero','v',-1),
+            ('2026-08-06','w1','price-gap','v',4), ('2026-08-04','w2','price-own','v',3)`);
           await tx.$executeRawUnsafe(`insert into information_register_sebestoimost_nomenklatury_record_type values
-            ('2026-07-01',true,'s2','entry-good','v',10,1),
-            ('2026-07-01',true,'s1','entry-official','v',30,1),
-            ('2026-07-01',true,'s1','entry-invalid-official','v',30,1),
-            ('2026-08-02 12:00',true,'s1','entry-invalid-official','v',0,2)`);
+            ('2026-07-01',true,'s2','price-own','v',10,1),
+            ('2026-07-01',true,'s1','price-register','v',30,1),
+            ('2026-07-01',true,'s1','price-invalid-register','v',30,1),
+            ('2026-08-02 12:00',true,'s1','price-invalid-register','v',0,2)`);
           await tx.$executeRawUnsafe(`insert into document_ustanovka_sebestoimosti values
-            ('global-entry-official','2026-08-02 00:00',null,false,true)`);
+            ('local-accounting','2026-07-31','s1',false,true), ('other-accounting','2026-07-31','s2',false,true),
+            ('global-accounting','2026-07-31',null,false,true), ('global-from-midnight','2026-08-02',null,false,true)`);
           await tx.$executeRawUnsafe(`insert into document_ustanovka_sebestoimosti_tovary values
-            ('global-entry-official',1,'entry-generic-official','v',40)`);
-          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary
-            ("_parent_ref_key",nomenklatura_key,harakteristika_key,sklad_key,kolichestvo,summa) values
-            ('rr-s1-2026-08-03','entry-good','v','w1',1,10),
-            ('rr-s1-2026-08-02','entry-return','v','w1',2,20),
-            ('rr-s1-2026-08-02','entry-negative-sale','v','w1',-1,-10),
-            ('rr-s1-2026-08-03','entry-official','v','w1',1,20),
-            ('rr-s1-2026-08-01','entry-anchor-sold','v','w1',2,20),
-            ('rr-s1-2026-08-02','entry-cash-incomplete','v','w1',4,40)`);
-          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary
-            (ref_key,nomenklatura_key,harakteristika_key,sklad_key,kolichestvo,summa)
-            values ('rr-s1-2026-08-02','entry-sold','v','w1',5,50)`);
-          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary
-            ("_parent_ref_key",nomenklatura_key,harakteristika_key,sklad_key,kolichestvo,summa)
-            values ('rr-s1-2026-08-02','entry-return','v','w1',1,10)`);
-          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary
-            (ref_key,nomenklatura_key,harakteristika_key,sklad_key,kolichestvo,summa)
-            values ('rr-s1-2026-08-02','entry-null-inflow',null,'w1',1,10)`);
-          await tx.$executeRawUnsafe(`insert into document_chek_kkm values
-            ('mapped-sale','2026-08-03 12:00',false,true,'s1','rr-s1-2026-08-03','Продажа'),
-            ('unmapped-sale','2026-08-02 12:00',false,true,'s1',null,'Продажа'),
-            ('mapped-return','2026-08-02 12:00',false,true,'s1','rr-s1-2026-08-02','Возврат'),
-            ('partial-shift-a','2026-08-02 12:00',false,true,'s1','rr-s1-2026-08-02','Продажа'),
-            ('partial-shift-b','2026-08-02 13:00',false,true,'s1','rr-s1-2026-08-02','Продажа')`);
-          await tx.$executeRawUnsafe(`insert into document_chek_kkm_tovary (ref_key,nomenklatura_key,kolichestvo) values
-            ('mapped-sale','entry-good',1), ('unmapped-sale','entry-cash-unlinked',1), ('mapped-return','entry-cash-return',1),
-            ('partial-shift-a','entry-cash-incomplete',3), ('partial-shift-b','entry-cash-incomplete',2)`);
+            ('local-accounting',1,'price-register','v',80), ('local-accounting',2,'price-store-document','v',18),
+            ('other-accounting',1,'price-wrong-store','v',90), ('global-accounting',1,'price-store-document','v',22),
+            ('global-from-midnight',1,'price-global-document','v',40)`);
+          await tx.$executeRawUnsafe(`insert into document_ustanovka_tsen_nomenklatury values
+            ('previous','2026-07-31',false,true,'KZT'), ('own-latest','2026-08-05',false,true,'KZT'),
+            ('city-latest','2026-08-06',false,true,'KZT'), ('network-latest','2026-08-07',false,true,'KZT'),
+            ('office-latest','2026-08-08',false,true,'KZT'), ('cutoff','9999-01-01',false,true,'KZT'),
+            ('deleted','2026-08-09',true,true,'KZT'), ('unposted','2026-08-10',false,false,'KZT')`);
+          await tx.$executeRawUnsafe(`insert into document_ustanovka_tsen_nomenklatury_tovary values
+            ('previous',1,'price-own','v','own','',11),
+            ('previous',2,'price-register','v','own','',12), ('previous',3,'price-store-document','v','own','',12),
+            ('previous',4,'price-wrong-variant','','own','',12), ('previous',5,'price-null-variant','','own','',12),
+            ('previous',6,'price-base','','own','',8.25), ('previous',7,'price-null-stock','','own','',12),
+            ('own-latest',1,'price-own','v','own','',12.125),
+            ('own-latest',2,'price-ambiguous','v','own','',12), ('own-latest',3,'price-ambiguous','v','own','',13),
+            ('city-latest',1,'price-city','v','city','',13), ('city-latest',2,'price-own','v','city','',21),
+            ('own-latest',4,'price-only','v','own','',12),
+            ('city-latest',3,'price-own','v','own','',0),
+            ('network-latest',1,'price-city','v','network','',17), ('network-latest',2,'price-network','v','network','',17),
+            ('network-latest',3,'price-ambiguous','v','network','',17),
+            ('office-latest',1,'price-office','v','office','',900), ('office-latest',2,'price-city','v','office','',900),
+            ('cutoff',1,'price-own','v','own','',900), ('deleted',1,'price-own','v','own','',90), ('unposted',1,'price-own','v','own','',99)`);
+          await tx.$executeRawUnsafe(`insert into document_pereschet_tovarov values
+            ('recount','2026-07-31','s1',false,true), ('after-close','2026-08-04','s1',false,true)`);
+          await tx.$executeRawUnsafe(`insert into document_pereschet_tovarov_tovary values
+            ('recount',1,'price-global-document','v','',12,4,4,48,48),
+            ('recount',2,'price-signed','v','',7,6,5,42,35),
+            ('recount',3,'price-invalid-recount','v','',6,5,4,30,25),
+            ('recount',4,'price-gap','v','',6,5,5,30,30),
+            ('after-close',1,'price-signed','v','',99,5,5,495,495)`);
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
+            ('rr-s1-2026-08-03','price-own','v','w1',1.25,12.5),
+            ('rr-s1-2026-08-03','price-register','v','w1',1,20),
+            ('rr-s1-2026-08-03','price-null-variant',null,'w1',1,10),
+            ('rr-s1-2026-08-03','price-base','00000000-0000-0000-0000-000000000000','w1',0.5,10)`);
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary values
+            ('rr-s1-2026-08-03','price-own','v','w1',0.25,2.5)`);
+          // Capitalization must neither manufacture population nor override an unknown variant price.
+          await tx.$executeRawUnsafe("insert into document_oprihodovanie_tovarov values ('retired','2026-08-01','s1',false,true)");
+          await tx.$executeRawUnsafe(`insert into document_oprihodovanie_tovarov_tovary values
+            ('retired','price-only','v',5,900), ('retired','price-wrong-variant','v',5,900)`);
 
-          const readStockEntry = async () => ({
-            status: "ready" as const, from: null, toExclusive: null, totalJobs: 0, completedJobs: 0,
-            sources: [], databaseBytes: 0, pauseAtBytes: 12_000_000_000, binding: "fixture:stock-entry",
-            returnPriceIntervals: [], stockEntryCostAvailable: true, stockEntryCostBackfillVerified: true,
-            coverageSources: [
-              { key: "stock", entity: "AccumulationRegister_ТоварыНаСкладах", kind: "balance" as const,
-                tables: ["accumulation_register_tovary_na_skladah_balance"] },
-              { key: "retail", entity: "Document_ОтчетОРозничныхПродажах", kind: "dated" as const,
-                tables: ["document_otchet_o_roznichnyh_prodazhah","document_otchet_o_roznichnyh_prodazhah_tovary",
-                  "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary"] },
-              { key: "receipts", entity: "Document_ЧекККМ", kind: "dated" as const,
-                tables: ["document_chek_kkm","document_chek_kkm_tovary"] },
-              { key: "document_postuplenie_tovarov", entity: "Document_ПоступлениеТоваров", kind: "dated" as const,
-                tables: ["document_postuplenie_tovarov","document_postuplenie_tovarov_tovary"] }
-            ].map(source => ({ source: { ...source, floor: "2026-08-01", required: true },
-              intervals: [{ from: "2026-08-01", to: "2026-08-07" }] }))
+          const selection = { ...params, category: ["folder"], search: "price-", profile: "summary" as const, sort: "name" as const };
+          const split = await getTurnoverReport(selection);
+          const row = (sku: string) => split.rows.find(row => row.sku === `price-${sku}`)!;
+          const points = (sku: string) => row(sku).daily.map(day => [day.quantity, day.stockCost, day.stockCostEstimated ?? false]);
+          assert.deepEqual(points("own"), [[7,84.875,true],[9,109.125,true],[8,97,true]]);
+          assert.equal(row("own").averageCost, 100.03125);
+          assert.equal(row("own").closingCost, 97);
+          assert.deepEqual(row("own").periodSales, {
+            quantity: 1, cost: 12.125, revenue: 10, averageDailyQty: 0.5, averageDailyCost: 6.0625, estimated: true
           });
-          const selection = { ...params, search: "entry-", profile: "summary" as const, sort: "name" as const };
-          const split = await getTurnoverReport(selection, readStockEntry);
-          const row = (sku: string) => split.rows.find((row) => row.sku === `entry-${sku}`)!;
-          const points = (sku: string) => row(sku).daily.map(day => [day.quantity, day.stockCost, day.stockCostFromEntry ?? false]);
-          assert.deepEqual(points("good"), [[7,84,true],[9,108,true],[8,96,true]]);
-          assert.equal(row("good").closingCost, 96);
-          assert.equal(row("good").averageCost, 99);
-          assert.equal(row("good").periodSales.quantity, 1);
-          assert.equal(row("good").periodSales.revenue, 10);
-          assert.equal(row("good").periodSales.cost, null, "the entry price must never price a sale");
-          assert.equal(row("good").stockCostFromEntry, true);
-          assert.deepEqual(points("anchor-sold"), [[3,36,true],[3,36,true],[2,24,true]]);
-          assert.deepEqual(points("cash-incomplete"), [[5,60,true],[1,null,false],[1,null,false]]);
-          for (const sku of ["supplier", "return", "negative-sale", "sold", "cash-unlinked", "cash-return", "null-inflow"]) {
-            assert.deepEqual(points(sku), [[5,60,true],[5,null,false],[4,null,false]], sku);
+          assert.equal(row("own").stockCostEstimated, true);
+          assert.deepEqual(points("register"), [[4,120,false],[4,120,false],[4,120,false]]);
+          assert.equal(row("register").periodSales.cost, 30);
+          assert.equal(row("register").periodSales.estimated, undefined);
+          assert.deepEqual(points("store-document"), [[4,72,false],[4,72,false],[4,72,false]]);
+          assert.deepEqual(points("global-document"), [[4,48,true],[4,160,false],[4,160,false]]);
+          assert.deepEqual(points("invalid-register"), [[4,120,false],[4,null,false],[4,null,false]]);
+          assert.deepEqual(points("base"), [[3,24.75,true],[3,24.75,true],[3,24.75,true]]);
+          assert.equal(row("base").periodSales.cost, 4.125);
+          assert.equal(row("null-variant").periodSales.quantity, 1);
+          assert.equal(row("null-variant").periodSales.revenue, 10);
+          assert.equal(row("null-variant").periodSales.cost, null);
+          assert.deepEqual(points("null-stock"), [[5,60,true],[5,60,true],[null,null,false]]);
+          assert.equal(row("city").closingCost, 26, "the same-city retail donor wins over a later network price");
+          assert.equal(row("network").closingCost, 34, "SKU and outlet filters must not exclude valid donors");
+          for (const sku of ["ambiguous", "invalid-recount", "wrong-variant", "wrong-store", "null-variant", "office"]) {
+            const missing = row(sku);
+            assert.ok(missing.closingQty! > 0, sku);
+            assert.equal(missing.closingCost, null, sku);
+            assert.equal(missing.stockCostEstimated, undefined, sku);
           }
-          assert.equal(row("return").periodSales.quantity, 1);
-          assert.equal(row("return").periodSales.revenue, 10);
-          assert.equal(row("return").periodSales.cost, null, "the entry must not price net sales on a return day");
-          assert.equal(row("negative-sale").periodSales.quantity, -1);
-          assert.equal(row("negative-sale").periodSales.cost, null);
-          assert.deepEqual(points("official"), [[4,120,false],[4,120,false],[4,120,false]]);
-          assert.equal(row("official").periodSales.cost, 30);
-          assert.deepEqual(points("invalid-official"), [[4,120,false],[4,null,false],[4,null,false]]);
-          assert.deepEqual(points("ambiguous"), [[5,60,true],[6,null,false],[5,null,false]]);
-          assert.deepEqual(points("invalid"), [[5,60,true],[5,null,false],[4,null,false]]);
-          assert.deepEqual(points("generic-official"), [[4,48,true],[4,160,false],[4,160,false]]);
-          assert.deepEqual(points("growth"), [[5,60,true],[6,null,false],[4,null,false]]);
-          assert.deepEqual(points("net-zero"), [[5,60,true],[0,0,false],[2,null,false]]);
-          assert.deepEqual(points("reset"), [[5,60,true],[0,0,false],[2,26,true]]);
-          assert.deepEqual(points("no-reset"), [[5,60,true],[0,0,false],[2,null,false]]);
-          assert.deepEqual(points("null-characteristic"), [[5,null,false],[0,0,false],[0,0,false]]);
-          assert.deepEqual(points("null-balance"), [[5,null,false],[0,0,false],[0,0,false]]);
-          for (const sku of ["other-characteristic","other-raw-store","oversized","unlinked","signed","same-day-conflict"]) {
-            assert.equal(row(sku).closingCost, null, sku);
-            assert.equal(row(sku).stockCostFromEntry, undefined, sku);
-          }
-          assert.equal(split.rows.some(row => row.sku === "entry-only"), false, "entry documents must not populate the report");
-          assert.equal(split.totals.overall.stockCostFromEntry, undefined, "no flag on an unavailable average");
-          assert.equal(split.totals.byUnit.find(total => total.unit === "л")!.stockCostFromEntry, true);
-          assert.equal(split.totals.byStore[0]!.total.stockCostFromEntry, undefined);
-          assert.equal(split.summary.stockCostFromEntry, undefined, "no flag on an unavailable closing sum");
-          const good = { ...params, sku: "entry-good" };
-          const sample = await getTurnoverReport({ ...good, store: ["s1", "s2"], profile: "sample", mode: "money" }, readStockEntry);
+          assert.deepEqual(points("signed"), [[5,35,true],[5,35,true],[5,35,true]]);
+          assert.equal(row("zero").closingQty, 0);
+          assert.equal(row("zero").closingCost, 0, "zero net stock does not require a unit price");
+          assert.equal(row("zero").closingCostEstimated, undefined);
+          assert.equal(split.rows.some(row => row.sku === "price-only"), false, "price facts must not populate the report");
+          assert.equal(split.totals.overall.averageCost, null);
+          assert.equal(split.totals.overall.stockCostEstimated, undefined);
+          assert.equal(split.totals.byUnit.find(total => total.unit === "л")!.stockCostEstimated, true);
+          assert.equal(split.totals.byStore[0]!.total.stockCostEstimated, undefined);
+          assert.equal(split.summary.stockCostEstimated, undefined);
+
+          const good = { ...params, sku: "price-own" };
+          const sample = await getTurnoverReport({ ...good, store: ["s1", "s2"], profile: "sample", mode: "money" });
           assert.equal(sample.rows[0]!.closingQty, 11);
-          assert.equal(sample.rows[0]!.closingCost, 126);
-          assert.equal(sample.summary.stockCostFromEntry, true);
-          assert.equal(sample.rows[0]!.stockCostFromEntry, true);
-          assert.equal(sample.totals.overall.daily.at(-1)!.stockCostFromEntry, true);
-          const preview = await getTurnoverPreview({ ...good, profile: "sample", mode: "quantity" }, readStockEntry);
-          assert.equal(preview.rows[0]!.stockCostFromEntry, true);
-          assert.equal(preview.totals.overall.stockCostFromEntry, true);
-          const quantityWorkbook = await getTurnoverReport({ ...good, profile: "sample", mode: "quantity" }, readStockEntry);
-          assert.equal(quantityWorkbook.rows[0]!.stockCostFromEntry, undefined);
-          const detail = await getTurnoverRow({ ...good, auditGroup: row("good").key }, readStockEntry);
-          assert.equal(detail.row.stockCostFromEntry, true);
-          assert.equal(detail.row.daily.at(-1)!.stockCostFromEntry, true);
-          const byDay = await getTurnoverReport({ ...good, groupBy: "day" }, readStockEntry);
-          assert.equal(byDay.daily.at(-1)!.stockCostFromEntry, true);
-          const warehouse = await getTurnoverReport({ ...params, warehouse: "w1", sku: "entry-signed" }, readStockEntry);
+          assert.equal(sample.rows[0]!.closingCost, 127);
+          assert.equal(sample.summary.stockCostEstimated, true);
+          assert.equal(sample.rows[0]!.stockCostEstimated, true);
+          assert.equal(sample.totals.overall.daily.at(-1)!.stockCostEstimated, true);
+          assert.equal(sample.totals.overall.periodSales.estimated, true);
+          const quantitySelection = { ...good, profile: "sample" as const, mode: "quantity" as const };
+          const preview = await getTurnoverPreview(quantitySelection);
+          const quantityWorkbook = await getTurnoverReport(quantitySelection);
+          assert.equal(preview.rows[0]!.stockCostEstimated, true);
+          assert.equal(preview.totals.overall.stockCostEstimated, true);
+          assert.equal(quantityWorkbook.rows[0]!.closingCost, 97);
+          assert.equal(quantityWorkbook.rows[0]!.stockCostEstimated, true);
+          assert.deepEqual(quantityWorkbook.rows[0]!.periodSales, preview.rows[0]!.periodSales);
+          const detail = await getTurnoverRow({ ...good, auditGroup: row("own").key });
+          assert.deepEqual(detail.row.periodSales, row("own").periodSales);
+          assert.equal(detail.row.stockCostEstimated, true);
+          assert.equal(detail.row.daily.at(-1)!.stockCostEstimated, true);
+          const byDay = await getTurnoverReport({ ...good, groupBy: "day" });
+          assert.equal(byDay.daily.at(-1)!.stockCostEstimated, true);
+          const warehouse = await getTurnoverReport({ ...params, warehouse: "w1", sku: "price-signed" });
           assert.equal(warehouse.rows[0]!.closingQty, 6);
-          assert.equal(warehouse.rows[0]!.closingCost, null, "one warehouse cannot hide offsetting signed stock");
-          const gap = await getTurnoverReport({ ...params, from: "2026-08-02", to: "2026-08-06", sku: "entry-gap" }, readStockEntry);
-          assert.equal(gap.rows[0]!.openingCost, 60, "prior opening snapshot uses only already recorded entry evidence");
-          assert.deepEqual(gap.rows[0]!.daily.map(day => [day.quantity, day.stockCost]), [[5,60],[5,60],[null,null],[4,null]]);
-          assert.equal(gap.rows[0]!.openingCostFromEntry, true);
-          assert.equal(gap.rows[0]!.closingCostFromEntry, undefined);
-          assert.equal(gap.rows[0]!.stockCostFromEntry, undefined, "an unavailable average has no provenance");
-          const openingOnly = await getTurnoverReport({ ...params, from: "2026-08-02", sku: "entry-generic-official" }, readStockEntry);
-          assert.equal(openingOnly.rows[0]!.openingCostFromEntry, true);
-          assert.equal(openingOnly.rows[0]!.closingCostFromEntry, undefined);
+          assert.equal(warehouse.rows[0]!.closingCost, 42);
+          const gap = await getTurnoverReport({ ...params, from: "2026-08-02", to: "2026-08-06", sku: "price-gap" });
+          assert.equal(gap.rows[0]!.openingCost, 30);
+          assert.deepEqual(gap.rows[0]!.daily.map(day => [day.quantity, day.stockCost]), [[5,30],[5,30],[null,null],[4,24]]);
+          assert.equal(gap.rows[0]!.openingCostEstimated, true);
+          assert.equal(gap.rows[0]!.closingCostEstimated, true);
+          assert.equal(gap.rows[0]!.stockCostEstimated, undefined, "an unavailable average has no provenance");
+          const openingOnly = await getTurnoverReport({ ...params, from: "2026-08-02", sku: "price-global-document" });
+          assert.equal(openingOnly.rows[0]!.openingCostEstimated, true);
+          assert.equal(openingOnly.rows[0]!.closingCostEstimated, undefined);
           assert.equal(openingOnly.rows[0]!.averageCost, 160);
-          assert.equal(openingOnly.rows[0]!.stockCostFromEntry, undefined);
-          assert.equal(openingOnly.totals.overall.stockCostFromEntry, undefined);
-          for (const key of ["stock", "retail", "receipts", "document_postuplenie_tovarov"]) {
-            const readGap = async () => {
-              const state = await readStockEntry();
-              return { ...state, coverageSources: state.coverageSources.map(entry => entry.source.key === key
-                ? { ...entry, intervals: [{ from: "2026-08-01", to: "2026-08-02" }, { from: "2026-08-03", to: "2026-08-07" }] } : entry) };
-            };
-            const uncertified = await getTurnoverReport(good, readGap);
-            assert.equal(uncertified.rows[0]!.closingCost, null, key);
-            assert.ok(uncertified.warnings.some(warning => warning.includes("Оценка по оприходованию ограничена")), key);
-          }
-          const readHistorical = async () => {
-            const state = await readStockEntry();
-            return { ...state, coverageSources: state.coverageSources.map(entry => entry.source.key === "document_postuplenie_tovarov"
-              ? { ...entry, source: { ...entry.source, floor: "2026-08-03" }, intervals: [{ from: "2026-08-03", to: "2026-08-07" }] } : entry),
-              stockEntryHistoricalReceiptCoverage: [{ sku: "entry-good", from: "2026-08-01", toExclusive: "2026-08-03" }] };
-          };
-          assert.equal((await getTurnoverReport(good, readHistorical)).rows[0]!.closingCost, 96);
-          assert.equal((await getTurnoverReport({ ...params, sku: "entry-anchor-sold" }, readHistorical)).rows[0]!.closingCost, null,
-            "historical proof must not certify other SKUs");
-          const readNative = async () => ({
-            ...await readStockEntry(), stockEntryCostCoverage: { from: "2026-08-01", toExclusive: "2026-08-03" }
-          });
-          const native = await getTurnoverReport(good, readNative);
-          assert.deepEqual(native.rows[0]!.daily.map(day => day.stockCost), [84, 108, null]);
-          const readNativeAfterAnchor = async () => ({
-            ...await readStockEntry(), stockEntryCostCoverage: { from: "2026-08-02", toExclusive: "2026-08-04" }
-          });
-          const excludedAnchor = await getTurnoverReport(good, readNativeAfterAnchor);
-          assert.equal(excludedAnchor.rows[0]!.stockCostFromEntry, undefined);
+          assert.equal(openingOnly.rows[0]!.stockCostEstimated, undefined);
+          assert.equal(openingOnly.totals.overall.stockCostEstimated, undefined);
           let generationRead = 0;
           await assert.rejects(getTurnoverReport(good, async () => ({
-            ...await readNative(), binding: generationRead++ === 0 ? "fixture:worker-before" : "fixture:worker-after"
+            ...await readFixture(), binding: generationRead++ === 0 ? "fixture:worker-before" : "fixture:worker-after"
           })), { statusCode: 409 });
-          const readUnverified = async () => ({ ...await readStockEntry(), stockEntryCostBackfillVerified: false });
-          const unverified = await getTurnoverReport(good, readUnverified);
-          assert.equal(unverified.rows[0]!.closingQty, 8);
-          assert.equal(unverified.rows[0]!.closingCost, null);
-          assert.equal(unverified.rows[0]!.stockCostFromEntry, undefined);
-          await tx.$executeRawUnsafe(`alter table document_oprihodovanie_tovarov_tovary
-            drop column nomenklatura_key, drop column harakteristika_key, drop column kolichestvo, drop column tsena`);
-          const readPredecessor = async () => ({ ...await readStockEntry(), stockEntryCostAvailable: false });
-          const legacy = await getTurnoverReport(good, readPredecessor);
-          assert.equal(legacy.rows[0]!.closingQty, 8);
-          assert.equal(legacy.rows[0]!.closingCost, null);
-          assert.equal(legacy.rows[0]!.stockCostFromEntry, undefined);
         } finally {
-          await tx.$executeRawUnsafe("rollback to savepoint stock_entry");
-          await tx.$executeRawUnsafe("release savepoint stock_entry");
+          await tx.$executeRawUnsafe("rollback to savepoint generalized_prices");
+          await tx.$executeRawUnsafe("release savepoint generalized_prices");
+        }
+      });
+      await t.test("a comparison before the certified valuation history keeps quantities but never borrows a later price", async () => {
+        const historical = async () => ({ ...await readFixture(),
+          priceSourceEvidence: verifiedTurnoverPriceSources("2026-08-01", "2026-08-04") });
+        await tx.$executeRawUnsafe("savepoint previous_price_coverage");
+        try {
+          await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
+            ('rr-s1-2026-07-02','i1','','w1',1,100)`);
+          const report = await getTurnoverReport({ ...params, sku: "i1", comparisonFrom: "2026-07-01", comparisonTo: "2026-07-04" }, historical);
+          assert.equal(report.rows[0]!.comparisonSales.quantity, 1);
+          assert.equal(report.rows[0]!.comparisonSales.cost, null);
+          assert.equal(report.rows[0]!.daily[2]!.salesCost, -40);
+          assert.equal(report.rows[0]!.costChange.status, "missing");
+        } finally {
+          await tx.$executeRawUnsafe("rollback to savepoint previous_price_coverage");
+          await tx.$executeRawUnsafe("release savepoint previous_price_coverage");
+        }
+      });
+      await t.test("unverified price sources block valued output but do not block quantity-only analysis", async () => {
+        const unverified = async () => ({
+          ...await readFixture(),
+          priceSourceEvidence: priceSourceEvidence.map(source => source.tables.includes("document_ustanovka_tsen_nomenklatury")
+            ? { ...source, jobs: source.jobs.map(job => ({ ...job, verification: null })) } : source)
+        });
+        const selection = { ...params, sku: "i1", profile: "summary" as const, mode: "quantity" as const };
+        const { counts } = await recordQueries(async () => {
+          await assert.rejects(getTurnoverPreview({ ...selection, sort: "name" }, unverified), { statusCode: 503 });
+          await assert.rejects(getTurnoverReport({ ...selection, sort: "name" }, unverified), { statusCode: 503 });
+          const quantityOnly = await getTurnoverReport(selection, unverified);
+          assert.equal(quantityOnly.rows[0]!.closingQty, 16);
+          assert.equal(quantityOnly.rows[0]!.periodSales.quantity, 3);
+          assert.equal(quantityOnly.rows[0]!.closingCost, null);
+          assert.equal(quantityOnly.rows[0]!.periodSales.cost, null);
+        });
+        assert.equal(counts.priceDirectory, 0, "do not load price sources before certification or for quantity-only analysis");
+        assert.equal(counts.prices, 0);
+      });
+      await t.test("a certified but structurally unavailable price source is a 503, not empty price history", async () => {
+        await tx.$executeRawUnsafe("savepoint price_structure");
+        try {
+          await tx.$executeRawUnsafe("alter table pg_temp.document_pereschet_tovarov_tovary drop column nomenklatura_key");
+          await assert.rejects(getTurnoverReport({ ...params, sku: "i1" }), { statusCode: 503 });
+        } finally {
+          await tx.$executeRawUnsafe("rollback to savepoint price_structure");
+          await tx.$executeRawUnsafe("release savepoint price_structure");
         }
       });
       await t.test("shop and network totals average the daily sum, not separate in-stock averages", async () => {
@@ -1270,7 +1303,10 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
         assert.ok(sample.rows.length > 0);
         assert.equal(sample.rows.every((row) => row.daily.length === 3), true);
         assert.equal(sample.rows.every((row) => row.barcodes.length === 0), true);
-        assert.equal(sample.rows.every((row) => row.openingCost === null && row.closingCost === null), true);
+        const valued = sample.rows.find(row => row.sku === "i1")!;
+        assert.equal(valued.openingCost, 100);
+        assert.equal(valued.closingCost, 320);
+        assert.equal(valued.periodSales.cost, 10);
         assert.equal(sample.daily.length, 0);
         assert.equal(turnoverQuerySchema.safeParse({ ...params, profile: "sample", groupBy: "store" }).success, false);
         assert.equal(turnoverQuerySchema.safeParse({ ...params, profile: "sample", to: "2026-08-02" }).success, false);
@@ -1309,7 +1345,7 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
           await tx.$executeRawUnsafe(`insert into document_otchet_o_roznichnyh_prodazhah_tovary values
             ('rr-s1-2026-08-01','i2','','w1',100,1000), ('rr-s2-2026-08-01','i2','','w2',100,1000)`);
           for (const profile of ["sample", "summary", "full"] as const) {
-            const request = { from: params.from, to: params.to, mode: "quantity" as const, profile, search: "Сортировка", includeIncomplete: true };
+            const request = { from: params.from, to: params.to, mode: "both" as const, profile, search: "Сортировка", includeIncomplete: true };
             const metrics = await getTurnoverReport(request);
             const ordered = await getTurnoverReport({ ...request, sort: "name" });
             if (profile === "summary") {
@@ -1518,5 +1554,6 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
 });
 
 test("reload readiness refuses uncached turnover JSON and workbook before computation", { skip: !process.env.ANALYTICS_TEST_DATABASE_URL }, async () => {
+  localFixtureDatabaseUrl();
   await verifyReloadConsumer("/turnover", "all", "uncached");
 });

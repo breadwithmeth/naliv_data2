@@ -9,6 +9,7 @@ import {
   STOCK_ENTRY_COLUMNS, STOCK_ENTRY_EFFECTIVE_CONTRACT_SHA256, STOCK_ENTRY_PARENT, STOCK_ENTRY_SOURCE_ENTITY, STOCK_ENTRY_TABLE,
   parseStockEntryReceiptProofs, reloadContractBinding, stockEntryEvidenceBinding, type StockEntryHistoricalReceiptCoverage
 } from "./stock-entry-upgrade.js";
+import { turnoverPriceSourceParent, type PriceSourceEvidence } from "./turnover-price-proof.js";
 export { validReturnPriceUpgrade } from "./return-price-upgrade.js";
 export { businessToday } from "../lib/business-day.js";
 
@@ -41,6 +42,8 @@ export type ReloadReadinessState = ReloadReadiness & {
   readonly binding: string;
   readonly coverageSources: Array<{ source: Source; intervals: Array<{ from: string; to: string }> }>;
   readonly returnPriceIntervals: Array<{ from: string; to: string }>;
+  /** Validated ledger evidence for price queries, independent of unrelated source readiness. */
+  readonly priceSourceEvidence?: PriceSourceEvidence[];
   readonly stockEntryCostAvailable?: boolean;
   readonly stockEntryCostBackfillVerified?: boolean;
   /** Half-open movement dates, independent of ordinary supplier receipt coverage. */
@@ -57,9 +60,10 @@ function canonicalJson(value: unknown): string {
 }
 function state(value: ReloadReadiness, binding: string, coverageSources: ReloadReadinessState["coverageSources"] = [], returnPriceIntervals: ReloadReadinessState["returnPriceIntervals"] = [], stockEntry?: {
   verified: boolean; coverage?: ReloadReadinessState["stockEntryCostCoverage"]; historicalReceiptCoverage?: StockEntryHistoricalReceiptCoverage;
-}): ReloadReadinessState {
+}, priceSources?: PriceSourceEvidence[]): ReloadReadinessState {
   return Object.defineProperties(value, {
     binding: { value: binding }, coverageSources: { value: coverageSources }, returnPriceIntervals: { value: returnPriceIntervals },
+    priceSourceEvidence: { value: priceSources },
     stockEntryCostAvailable: { value: stockEntry?.verified ?? false },
     stockEntryCostBackfillVerified: { value: stockEntry?.verified ?? false },
     stockEntryCostCoverage: { value: stockEntry?.coverage },
@@ -122,6 +126,15 @@ export async function readReloadReadiness(executor: Executor = prisma, metadataS
     const sources = new Map(manifest.sources.map(source => [source.key, source]));
     if (byKey.size !== jobs.length || descriptors.size !== expected.length || jobs.length !== expected.length || sources.size !== manifest.sources.length) throw new Error("Job set mismatch");
     const evidenceByKey = new Map<string, z.infer<typeof evidenceSchema>>();
+    const priceSources = new Map<string, { parent: string; proof: PriceSourceEvidence }>();
+    for (const source of sources.values()) {
+      const { kind, tables } = source;
+      const parent = turnoverPriceSourceParent(tables);
+      if (parent && !source.unavailable && (kind === "reference" || kind === "dated" || kind === "records") &&
+          tables.every(table => identity!.tables.includes(table))) {
+        priceSources.set(source.key, { parent, proof: { kind, tables, floor: source.floor ?? null, jobs: [] } });
+      }
+    }
     for (const descriptor of expected) {
       const job = byKey.get(descriptor.jobKey), source = sources.get(descriptor.source);
       if (source && (descriptor.required !== source.required || new Set(source.tables).size !== source.tables.length || canonicalJson([...source.tables].sort()) !== canonicalJson([descriptor.parentTable, ...descriptor.childTables].sort()))) throw new Error("Incomplete retained source mapping");
@@ -133,6 +146,21 @@ export async function readReloadReadiness(executor: Executor = prisma, metadataS
         // job.source_sha256 is the complete-source data digest, not the worker code hash.
         // Only non-replacing reference scopes may report retained target-only rows.
         if (!job.verified_at || job.source_rows === null || job.written_rows === null || !sha.safeParse(job.business_sha256).success || !sha.safeParse(job.source_sha256).success || evidence.sourceSha256 !== job.source_sha256 || evidence.jobKey !== job.job_key || evidence.scope.kind !== source.kind || evidence.scope.rangeStart !== descriptor.rangeStart || evidence.scope.rangeEndExclusive !== descriptor.rangeEndExclusive || evidence.scope.balancePeriod !== descriptor.balancePeriod || Object.keys(evidence.tables).length !== tables.length || tables.some(table => !evidence.tables[table] || (source.kind !== "reference" && evidence.tables[table].targetOnlyRows !== 0))) throw new Error("Incomplete verification evidence");
+      }
+      const priceSource = priceSources.get(descriptor.source);
+      if (priceSource) {
+        const { cycleId, rangeStart: from, rangeEndExclusive: to } = descriptor;
+        const scheduledAt = manifest.routineCycles[cycleId]?.createdAt ?? null;
+        const verifiedAt = typeof job.verified_at === "string" ? new Date(job.verified_at) : job.verified_at;
+        const evidence = evidenceByKey.get(job.job_key);
+        priceSource.proof.jobs.push({
+          key: job.job_key, from, to, scheduledAt,
+          invalidScope: descriptor.parentTable !== priceSource.parent || descriptor.balancePeriod !== null,
+          verification: evidence && verifiedAt && Number.isFinite(verifiedAt.getTime()) &&
+              createHash("sha256").update(canonicalJson(evidence.tables)).digest("hex") === job.business_sha256
+            ? { at: verifiedAt.toISOString(), sourceSha256: evidence.sourceSha256, businessSha256: job.business_sha256! }
+            : null
+        });
       }
     }
     if (upgrade) {
@@ -244,7 +272,7 @@ export async function readReloadReadiness(executor: Executor = prisma, metadataS
     return state(current, `${binding}:${current.status}${stockEntryEvidenceBinding(contractBound, receiptProofs)}`, coverageSources, returnPriceIntervals, {
       verified: stockEntryVerified, coverage: stockEntryCoverage,
       historicalReceiptCoverage: stockEntryVerified ? receiptProofs?.coverage : undefined
-    });
+    }, Array.from(priceSources.values(), ({ proof }) => proof));
   } catch {
     return state({ ...current, status: "blocked" }, "blocked:unreadable");
   }

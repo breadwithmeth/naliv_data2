@@ -197,7 +197,6 @@ test("preview filters show matching rows but keep the full category's daily subt
   assert.equal(await products(dialog).count(), 0);
   assert.equal((await quantityCells(quantityTotals(overallTotals(dialog))))[1], "10");
   await dialog.getByRole("button", { name: "Сбросить фильтры" }).click();
-  await expandAll(dialog).click();
   assert.deepEqual(await names(dialog), ["Товар 0", "Бар Лед весовой", "Товар 2"]);
   assert.equal(previews.count, 1);
   assert.equal(workbooks.count, 0);
@@ -250,7 +249,6 @@ test("a category jump from the top lands below the store heading that becomes st
   setRows(data, Array.from({ length: 70 }, (_, index) => index < 35 ? row(index)
     : { ...row(index), rootGroupKey: "next", rootGroupName: "Следующая категория" }));
   const { dialog } = await view(t, data);
-  await expandAll(dialog).click();
   assert.equal(await sticky(dialog).locator(".turnover-preview-store").count(), 0);
   await dialog.getByRole("button", { name: "К концу категории", exact: true }).first().press("Enter");
   const store = sticky(dialog).locator(".turnover-preview-store");
@@ -266,7 +264,6 @@ test("desktop report fits without horizontal scrolling until daily columns are o
   await setDates(app.page);
   await ready(app, report());
   const dialog = await open(app.page);
-  await expandAll(dialog).click();
   await dialog.getByRole("button", { name: "Фильтры", exact: true }).click();
   const overflow = () => viewport(dialog).evaluate(el => el.scrollWidth - el.clientWidth);
   assert.ok(await overflow() <= 1, "category controls and totals must fit the desktop table");
@@ -293,7 +290,6 @@ test("shop and report show signed known sales and stock without claiming a compl
   const expected = ["100 Неполная сумма", "40 Неполная сумма", "—"];
   assert.deepEqual(await moneyCells(financialTotal(storeTotals(dialog))), expected);
   assert.deepEqual(await moneyCells(financialTotal(overallTotals(dialog))), expected);
-  await expandAll(dialog).click();
   const category = dialog.getByRole("rowheader", { name: "ИТОГО по категории, ₸", exact: true }).locator("..");
   assert.deepEqual(await moneyCells(category), expected);
   assert.deepEqual((await moneyCells(productRow(dialog, 1))).slice(0, 2), ["—", "—"]);
@@ -467,6 +463,8 @@ test("one category starts closed; original quantities precede the three stored c
     "Дней в периоде", "Продажи за период", "Дни оборота",
     "Средний запас, ₸", "Себестоимость продаж, ₸", "Дни оборота по себестоимости"
   ]);
+  assert.deepEqual(await names(dialog), ["Товар 0"]);
+  await collapseAll(dialog).click();
   assert.equal(await products(dialog).count(), 0);
   assert.equal(await groups(dialog).count(), 1);
   assert.match(await groups(dialog).textContent() ?? "", /Верхняя группа.*1/s);
@@ -508,7 +506,6 @@ test("default quantity selection keeps confirmed idle stock and active rows with
   setRows(data, [idle, active]);
   const { dialog } = await view(t, data);
   assert.match(await groups(dialog).innerText(), /без движения: 1/i);
-  await expandAll(dialog).click();
   const item = products(dialog).nth(0);
   assert.match(await item.innerText(), /Без движения · остаток 12 шт/);
   assert.doesNotMatch(await products(dialog).nth(1).innerText(), /Без движения/);
@@ -517,19 +514,36 @@ test("default quantity selection keeps confirmed idle stock and active rows with
   assert.doesNotMatch(await productRow(dialog, 1).textContent() ?? "", /Без движения/);
 });
 
-test("inventory-entry provenance is visible on the estimated stock and its monetary total, never on sales", async t => {
+test("stock and sales estimates are identified independently on the list and the authoritative total", async t => {
   const data = report();
-  const stock = { ...row(0), averageCost: 4411, stockCostFromEntry: true };
-  setRows(data, [stock, row(1)]);
-  Object.assign(data.totals.overall, { averageCost: 4511, stockCostFromEntry: true });
+  const stock = { ...row(0), averageCost: 4411, stockCostEstimated: true };
+  const sale = { ...row(1), periodSales: { ...row(1).periodSales, estimated: true as const } };
+  setRows(data, [stock, sale]);
+  Object.assign(data.totals.overall, { averageCost: 4511, stockCostEstimated: true,
+    periodSales: { ...sale.periodSales, cost: 500 } });
   const { dialog } = await view(t, data);
-  await expandAll(dialog).click();
   const financial = productRow(dialog, 0).locator("td.turnover-money");
-  assert.match(await financial.nth(0).innerText(), /4\s411\s+по оприходованию/i);
-  assert.doesNotMatch(await financial.nth(1).innerText(), /оприходованию/i);
-  assert.doesNotMatch(await productRow(dialog, 1).innerText(), /оприходованию/i);
-  assert.match(await dialog.locator("tfoot .turnover-money-total").innerText(), /4\s511\s+по оприходованию/i);
+  assert.match(await financial.nth(0).innerText(), /4\s411\s+расчётная оценка/i);
+  assert.doesNotMatch(await financial.nth(1).innerText(), /расчётная оценка/i);
+  assert.deepEqual((await moneyCells(productRow(dialog, 1))).slice(0, 2), ["100", "250 расчётная оценка"]);
+  assert.deepEqual((await moneyCells(financialTotal(overallTotals(dialog)))).slice(0, 2),
+    ["4 511 расчётная оценка", "500 расчётная оценка"]);
 });
+
+for (const [from, to] of [["2026-11-01", "2026-12-01"], ["2026-10-28", "2026-11-04"]]) {
+  test(`the ordinary product list opens for ${from}..${to} and preserves exact money`, async t => {
+    const data = report();
+    Object.assign(data.params, { from, to });
+    const value = "9007199254740993.01";
+    Object.assign(data.rows[0], { averageCost: Number(value), exact: { averageCost: value } });
+    const { dialog } = await view(t, data);
+    const table = dialog.locator("table.turnover-preview-table");
+    assert.equal(await table.count(), 1);
+    assert.equal(await table.evaluate(node => node.classList.contains("turnover-totals-blocks")), false);
+    assert.deepEqual(await names(dialog), ["Товар 0"]);
+    assert.equal((await moneyCells(productRow(dialog, 0)))[0], "9 007 199 254 740 993,01");
+  });
+}
 
 test("known zero and signed returns stay numeric; missing quantity and cost use accessible dashes", async t => {
   const data = report();
@@ -546,7 +560,6 @@ test("known zero and signed returns stay numeric; missing quantity and cost use 
   };
   setRows(data, [missing, returned]);
   const { dialog } = await view(t, data);
-  await expandAll(dialog).click();
   assert.equal(await productRow(dialog, 0).locator('[aria-label="Показатель не рассчитан"]').count(), 5);
   assert.equal((await cells(productRow(dialog, 0)))[4], "0");
   assert.equal((await cells(productRow(dialog, 1)))[4], "-3");
@@ -567,7 +580,6 @@ test("coefficient bands depend on raw thresholds, never the rounded display", as
   setRows(data, [-1, 0, 1, 1.999, 2, 2.999, 3, 3.01, null, NaN, Infinity]
     .map((value, index) => ({ ...row(index), turnoverQty: value })));
   const { dialog } = await view(t, data);
-  await expandAll(dialog).click();
   const body = dialog.locator("tbody");
   for (const [band, label, count] of [["red", "Плохо", 3], ["orange", "Средне", 2], ["green", "Хорошо", 2]] as const) {
     const selected = body.locator(`.turnover-coefficient-${band}`);
@@ -599,7 +611,6 @@ test("two-day selection keeps both half-endpoints and uses authoritative overall
   });
   const { dialog } = await view(t, data);
   await dialog.getByRole("button", { name: "Показать дни (2)" }).waitFor();
-  await expandAll(dialog).click();
   assert.deepEqual(await cells(productRow(dialog, 0)), ["150", "777", "4", "2", "25", "0,5", "100", "250", "1,2"]);
   const footer = overallTotals(dialog);
   assert.deepEqual(await quantityCells(quantityTotals(footer)), ["100", "50", "7", "2", "350", "0,43"]);
@@ -640,7 +651,6 @@ test("incomplete selection hides ineligible quantity rows and withholds totals f
     { ...row(3), name: "Nonfinite cost ignored in quantity", averageCost: Infinity }
   ]);
   const { page, dialog, ...app } = await view(t, data);
-  await expandAll(dialog).click();
   assert.deepEqual(await names(dialog), ["Complete missing identity", "Nonfinite cost ignored in quantity"]);
   assert.equal(await dialog.locator('tbody td:not(.turnover-money) [aria-label="Показатель не рассчитан"]').count(), 0);
   assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["—", "250", "1,2"]);
@@ -656,9 +666,7 @@ test("incomplete selection hides ineligible quantity rows and withholds totals f
   data.params.includeIncomplete = true;
   await ready({ page, ...app }, data);
   const optedIn = await open(page);
-  assert.equal(await products(optedIn).count(), 0);
   assert.equal(await optedIn.getByRole("button", { name: "Показать дни (3)" }).getAttribute("aria-expanded"), "false");
-  await expandAll(optedIn).click();
   assert.deepEqual(await names(optedIn), data.rows.map(item => item.name));
   assert.ok(await optedIn.locator('tbody [aria-label="Показатель не рассчитан"]').count() > 0);
 });
@@ -672,7 +680,6 @@ test("missing identifiers and units stay neutral and do not add quantitative col
   data.totals.overall.unit = null;
   data.totals.byStore = [{ storeKey: null, total: data.totals.overall, byUnit: [] }];
   const { dialog } = await view(t, data);
-  await expandAll(dialog).click();
   assert.match(await dialog.textContent() ?? "", /Магазин не определён.*Группа без названия/s);
   assert.doesNotMatch(await dialog.textContent() ?? "", /SKU:|Артикул:|n\/a|Stale store name/);
   assert.equal(await dialog.getByRole("columnheader", { name: /^(Магазин|Единица)$/ }).count(), 0);
@@ -761,6 +768,7 @@ test("every keyed unit has its own quantity total and every scope has one indepe
   const subtotals = storeTotals(dialog);
   const firstStore = subtotals.nth(0);
   const secondStore = subtotals.nth(1);
+  await collapseAll(dialog).click();
   assert.equal(await products(dialog).count(), 0);
   assert.equal(await subtotals.count(), 2);
   assert.equal(await dialog.getByRole("combobox").count(), 1);
@@ -878,6 +886,8 @@ test("148 paired rows stay in server order, independently disclose keyed groups,
   assert.equal(page.url(), initialUrl);
   assert.equal(await page.evaluate(() => history.length), initialHistory);
   assert.match(await dialog.textContent() ?? "", /строк: 148/);
+  assert.deepEqual(await names(dialog), data.rows.map(item => item.name));
+  await collapseAll(dialog).click();
   assert.equal(await products(dialog).count(), 0);
   assert.equal(await expandAll(dialog).isEnabled(), true);
   assert.equal(await collapseAll(dialog).isEnabled(), false);
@@ -952,6 +962,7 @@ test("same-named stores retain independent subtotals and accessible cell headers
     if (row.matches(".turnover-money-total")) return `₸ ${row.querySelectorAll("td.turnover-money")[1].textContent}`;
     return row.getAttribute("data-turnover-boundary") ?? row.querySelector("th")?.firstChild?.textContent;
   }));
+  await collapseAll(dialog).click();
   assert.deepEqual(await sectionSequence(), ["store", "group", "12", "₸ 100", "store", "group", "13", "₸ 101"]);
   await groups(dialog).nth(1).click();
   assert.deepEqual(await names(dialog), ["Товар 1"]);
@@ -989,6 +1000,7 @@ test("split-view store jump reaches keyed homonymous headings without recalculat
   await searchFilter.fill("Товар");
   await ready(app, data);
   const dialog = await open(page);
+  await collapseAll(dialog).click();
   const storeHeadings = dialog.locator('tr[data-turnover-boundary="store"] th');
   assert.deepEqual(await storeHeadings.allTextContents(), ["Магазин-тёзка", "Магазин-тёзка", "Другой магазин"]);
   const ids = await storeHeadings.evaluateAll(headings => headings.map(heading => heading.id));
@@ -1056,7 +1068,6 @@ test("sticky context follows store and subtotal boundaries; the final financial 
   const { page, dialog } = await view(t, data);
   const head = dialog.locator("thead");
   const scroll = viewport(dialog);
-  await expandAll(dialog).click();
   await scrollToRow(dialog, productRow(dialog, 35), 0.3);
   await sticky(dialog).getByText("Магазин А", { exact: true }).waitFor();
   await sticky(dialog).getByRole("button", { name: /Первая группа/ }).waitFor();
@@ -1095,6 +1106,7 @@ test("source and pinned categories respond across both scroll axes and return ke
   })));
   data.totals.byStore = ["store-a", "store-b"].map(storeKey => ({ storeKey, total: data.totals.overall, byUnit: [] }));
   const { page, dialog } = await view(t, data);
+  await collapseAll(dialog).click();
   const scroll = viewport(dialog);
   const source = groups(dialog).nth(1);
   const pinned = pinnedGroup(dialog);
@@ -1180,7 +1192,6 @@ test("focus follows a pinned category across a scroll and returns to the viewpor
     ...row(i), rootGroupKey: `g${Math.floor(i / 60)}`, rootGroupName: `Раздел ${Math.floor(i / 60)}`
   })));
   const { dialog, page } = await view(t, data);
-  await expandAll(dialog).click();
   const scroll = viewport(dialog), pinned = pinnedGroup(dialog);
   await scrollToRow(dialog, productRow(dialog, 30), 0.4);
   await pinned.focus();
@@ -1232,7 +1243,6 @@ test("375 px mobile dialog scrolls both axes independently from the dashboard an
     overflow: element.scrollWidth > element.clientWidth + 1
   }));
   assert.ok(wrapped.height > wrapped.line * 2 && !wrapped.overflow);
-  await expandAll(dialog).click();
   await dialog.getByRole("button", { name: "Показать дни (3)" }).click();
   await viewport(dialog).hover();
   await page.mouse.wheel(320, 440);
@@ -1280,8 +1290,6 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   data.totals.overall.periodSales.cost = 280_123.25;
   const { dialog, page, previews } = await view(t, data);
   assert.match(await dialog.textContent() ?? "", /строк: 5[\s\u00a0\u202f]000/);
-  assert.equal(await products(dialog).count(), 0);
-  await expandAll(dialog).click();
   await dialog.getByRole("button", { name: "Показать дни (31)" }).click();
   assert.equal(await dialog.locator("thead .turnover-preview-date").count(), 33);
   const blocks = dialog.locator("tbody[data-turnover-block]");
@@ -1412,7 +1420,6 @@ test("A → B → A ignores late results even when older transports still delive
     }
   }
   const dialog = await open(page);
-  await expandAll(dialog).click();
   assert.deepEqual(await names(dialog), ["Current A"]);
   assert.equal(workbooks.count, 0);
 });
@@ -1497,9 +1504,9 @@ test("Excel cancel and error preserve the JSON; a collapsed report still downloa
   await page.getByLabel("Разбить по магазинам").check();
   const data = report();
   data.params.profile = "summary";
+  data.generation = "a".repeat(64);
   const preview = await ready(app, data);
   const dialog = await open(page);
-  await expandAll(dialog).click();
   await collapseAll(dialog).click();
   assert.equal(await products(dialog).count(), 0);
   await closeButton(dialog).click();
@@ -1524,7 +1531,9 @@ test("Excel cancel and error preserve the JSON; a collapsed report still downloa
   await excelButton(page).click();
   const request = await workbooks.at(2);
   for (const workbook of [cancelled, failed, request]) {
-    assert.equal(query(workbook).toString(), query(preview).toString());
+    const expected = query(preview);
+    expected.set("generation", data.generation);
+    assert.deepEqual([...query(workbook)].sort(), [...expected].sort());
     assert.equal(workbook.request().headers().accept, workbookMime);
   }
   const workbook = new ExcelJS.Workbook();
@@ -1544,6 +1553,19 @@ test("Excel cancel and error preserve the JSON; a collapsed report still downloa
   assert.deepEqual(downloads, [filename]);
   assert.equal(previews.count, 1);
   assert.equal(workbooks.count, 3);
+});
+
+test("a changed report revision offers a fresh preview instead of retrying a stale download", async t => {
+  const app = await session(t);
+  const data = { ...report(), generation: "b".repeat(64) };
+  await ready(app, data);
+  await excelButton(app.page).click();
+  const download = await app.workbooks.at(0);
+  assert.equal(query(download).get("generation"), data.generation);
+  await download.fulfill({ status: 409, json: { error: "Изменились данные. Загрузите отчёт заново." } });
+  await app.page.getByRole("alert").filter({ hasText: "Изменились данные" }).waitFor();
+  await ready(app, { ...data, generation: "c".repeat(64) });
+  assert.equal(await openButton(app.page).isEnabled(), true);
 });
 
 test("a legacy bookmark replaces the old query and cannot open a report without a signed-in session", async t => {
@@ -1579,7 +1601,6 @@ test("logout in another tab destroys an open dialog, aborts its Excel and resets
   const pending = await workbooks.at(0);
   const background = await backgroundPosition(page);
   const dialog = await open(page);
-  await expandAll(dialog).click();
   const secondTab = await context.newPage();
   await traceTransport(secondTab);
   await secondTab.goto("/#stock/turnover");
@@ -1632,7 +1653,6 @@ test("ТБД is calculated separately for every category, every store and the wh
   const data = idleReport();
   data.excludedIncompleteRows = 3;
   const { dialog } = await view(t, data);
-  await expandAll(dialog).click();
   assert.deepEqual(await idleTexts(dialog), [
     "ТБД по категории ТБД 33,33 % без движения: 1 из 3 SKU остаток: 4 шт 100 ₸",
     "ТБД по категории ТБД 100 % без движения: 1 из 1 SKU остаток: 7 шт 400 ₸",
@@ -1675,7 +1695,6 @@ test("a view filter changes the shown rows but not the ТБД of a category head
 
 test("the ТБД label does not make idle product cells bold", async t => {
   const { dialog } = await view(t, idleReport());
-  await expandAll(dialog).click();
   const weight = (locator: Locator) => locator.first().evaluate(element => getComputedStyle(element).fontWeight);
   assert.notEqual(await weight(dialog.locator("td.turnover-idle-label")), "700");
   assert.equal(await weight(dialog.locator(".turnover-idle-total-label")), "700");
@@ -1689,7 +1708,6 @@ test("totals open as the familiar list; the block view is opt-in and survives a 
   const isBlocks = (scope: Locator) => scope.evaluate(element => element.classList.contains("turnover-totals-blocks"));
   const background = (locator: Locator) => locator.first().evaluate(element => getComputedStyle(element).backgroundColor);
   assert.equal(await isBlocks(table), false);
-  await expandAll(dialog).click();
   const categoryRow = dialog.locator("tr.turnover-total-category.turnover-quantity-total");
   const listBackground = await background(categoryRow);
   await dialog.getByRole("button", { name: /^Итоги/ }).click();
@@ -1712,7 +1730,6 @@ test("totals hide by level and by kind, the choice survives a page reload and ca
   const data = idleReport();
   const app = await view(t, data);
   const { dialog, page } = app;
-  await expandAll(dialog).click();
   const quantity = dialog.locator("tr.turnover-quantity-total");
   const money = dialog.locator("tr.turnover-money-total");
   const idle = idleRows(dialog);
@@ -1748,7 +1765,6 @@ test("totals hide by level and by kind, the choice survives a page reload and ca
   await ready(app, data);
   const again = await open(page);
   assert.equal((await again.getByRole("button", { name: /^Итоги/ }).textContent())?.trim(), "Итоги · скрыто 2");
-  await expandAll(again).click();
   assert.deepEqual([await again.locator("tr.turnover-quantity-total").count(), await idleRows(again).count()], [0, 2]);
   await again.getByRole("button", { name: /^Итоги/ }).click();
   await again.getByRole("button", { name: "Показать все итоги", exact: true }).click();
@@ -1760,7 +1776,6 @@ test("ТБД is withheld, never shown as zero, when absence of movement is not c
   data.idleStockCertified = false;
   setRows(data, data.rows.map(item => { const { idleStock, ...rest } = item; return rest; }));
   const { dialog } = await view(t, data);
-  await expandAll(dialog).click();
   assert.equal(await idleRows(dialog).count(), 0);
   assert.equal(await dialog.locator(".turnover-idle-summary").count(), 0);
   assert.doesNotMatch(await groups(dialog).first().innerText(), /ТБД/);

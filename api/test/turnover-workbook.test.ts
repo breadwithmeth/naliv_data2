@@ -85,35 +85,35 @@ function namedRow(sheet: ExcelJS.Worksheet, label: string): ExcelJS.Row {
   return found;
 }
 
-const stockCostFromEntryText = /по оприходованию/iu;
+const costEstimateText = /В т\. ч\. расчётная оценка/iu;
 
-function hasStockCostFromEntryText(value: ExcelJS.CellValue) {
-  return typeof value === "string" && stockCostFromEntryText.test(value);
+function hasCostEstimateText(value: ExcelJS.CellValue) {
+  return typeof value === "string" && costEstimateText.test(value);
 }
 
-function withStockCostFromEntry(report: TurnoverReport) {
-  const daily = row.daily.map((day, index) => index === 0 ? { ...day, stockCostFromEntry: true } : { ...day });
+function withStockCostEstimate(report: TurnoverReport) {
+  const daily = row.daily.map((day, index) => index === 0 ? { ...day, stockCostEstimated: true } : { ...day });
   report.rows = [
-    { ...row, stockCostFromEntry: true, daily },
-    { ...row, key: "ordinary", name: "Обычная оценка", stockCostFromEntry: false }
+    { ...row, stockCostEstimated: true, daily },
+    { ...row, key: "ordinary", name: "Обычная оценка", stockCostEstimated: false }
   ];
   report.daily = daily;
-  const total = { ...report.totals.overall, stockCostFromEntry: true, daily };
+  const total = { ...report.totals.overall, stockCostEstimated: true, daily };
   report.totals.overall = total;
   report.totals.byUnit = [{ ...total, unitKey: "litre" }];
   report.totals.byStore = [{ storeKey: "store", total, byUnit: report.totals.byUnit }];
   return report;
 }
 
-test("standard financial exports identify capitalization for stock rows and dates without changing money formulas", async () => {
+test("standard financial exports identify estimated stock rows and dates without changing money formulas", async () => {
   for (const profile of ["sample", "summary"] as const) {
-    const report = withStockCostFromEntry(fixture("money"));
+    const report = withStockCostEstimate(fixture("money"));
     Object.assign(report.params, { profile, sort: "name" });
     report.rows.push(
-      { ...row, key: "initial-only", name: "Только начальный остаток", openingCostFromEntry: true },
+      { ...row, key: "initial-only", name: "Только начальный остаток", openingCostEstimated: true },
       { ...row, key: "day-only", name: "Только дневной остаток", averageCost: null, turnoverCost: null, turnoverCostDays: null,
         daily: row.daily.map((day, index) => index === 0 ? { ...day, stockCost: null }
-          : index === 1 ? { ...day, stockCostFromEntry: true } : day) }
+          : index === 1 ? { ...day, stockCostEstimated: true } : day) }
     );
     report.params.includeIncomplete = true;
     const workbook = await load(report);
@@ -122,7 +122,7 @@ test("standard financial exports identify capitalization for stock rows and date
     const shift = profile === "summary" ? 1 : 0;
     for (const label of [row.name, "ИТОГО", ...(profile === "summary" ? ["ИТОГО по магазину"] : [])]) {
       const affected = namedRow(main, label);
-      const provenance = (affected.values as ExcelJS.CellValue[]).find(hasStockCostFromEntryText);
+      const provenance = (affected.values as ExcelJS.CellValue[]).find(hasCostEstimateText);
       assert.ok(provenance, label);
       assert.match(String(provenance), /сумма остатков.*средний запас/iu);
       assert.match(String(provenance), /2026-09-28/);
@@ -133,47 +133,47 @@ test("standard financial exports identify capitalization for stock rows and date
       assert.equal(affected.getCell(13 + shift).result, 120);
     }
     const ordinary = namedRow(main, "Обычная оценка");
-    assert.ok(!(ordinary.values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
-    assert.ok(!(namedRow(main, "Только начальный остаток").values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
-    const dayOnly = (namedRow(main, "Только дневной остаток").values as ExcelJS.CellValue[]).find(hasStockCostFromEntryText);
+    assert.ok(!(ordinary.values as ExcelJS.CellValue[]).some(hasCostEstimateText));
+    assert.ok(!(namedRow(main, "Только начальный остаток").values as ExcelJS.CellValue[]).some(hasCostEstimateText));
+    const dayOnly = (namedRow(main, "Только дневной остаток").values as ExcelJS.CellValue[]).find(hasCostEstimateText);
     assert.match(String(dayOnly), /2026-09-29/);
     assert.doesNotMatch(String(dayOnly), /сумма остатков|средний запас/iu);
-    assert.ok(!sheetValues(salesSheet).some(hasStockCostFromEntryText));
+    assert.ok(!sheetValues(salesSheet).some(hasCostEstimateText));
     assert.equal(namedRow(salesSheet, row.name).getCell(5 + shift).value, 120);
   }
 });
 
-test("analytical stock and daily tables identify capitalization without labeling sales", async () => {
-  const report = withStockCostFromEntry(fixture("both"));
-  report.rows[0]!.openingCostFromEntry = true;
-  report.totals.overall = { ...report.totals.overall, stockCostFromEntry: false, closingCostFromEntry: true };
+test("analytical tables distinguish stock-only estimates from sales", async () => {
+  const report = withStockCostEstimate(fixture("both"));
+  report.rows[0]!.openingCostEstimated = true;
+  report.totals.overall = { ...report.totals.overall, stockCostEstimated: false, closingCostEstimated: true };
   const workbook = await load(report);
   const main = workbook.getWorksheet("Оборачиваемость")!;
   assert.equal(main.getCell("G5").value, row.name);
   assert.equal(main.getCell("T5").value, 120);
-  const productSource = (main.getRow(5).values as ExcelJS.CellValue[]).find(hasStockCostFromEntryText);
+  const productSource = (main.getRow(5).values as ExcelJS.CellValue[]).find(hasCostEstimateText);
   assert.match(String(productSource), /начальный остаток.*средний запас/iu);
   assert.doesNotMatch(String(productSource), /конечный остаток/iu);
-  const unitSource = (main.getRow(7).values as ExcelJS.CellValue[]).find(hasStockCostFromEntryText);
+  const unitSource = (main.getRow(7).values as ExcelJS.CellValue[]).find(hasCostEstimateText);
   assert.match(String(unitSource), /средний запас/iu);
   assert.doesNotMatch(String(unitSource), /начальный остаток|конечный остаток/iu);
-  const overallSource = (main.getRow(8).values as ExcelJS.CellValue[]).find(hasStockCostFromEntryText);
+  const overallSource = (main.getRow(8).values as ExcelJS.CellValue[]).find(hasCostEstimateText);
   assert.match(String(overallSource), /конечный остаток/iu);
   assert.doesNotMatch(String(overallSource), /начальный остаток|средний запас/iu);
-  assert.ok(!(main.getRow(6).values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
+  assert.ok(!(main.getRow(6).values as ExcelJS.CellValue[]).some(hasCostEstimateText));
   const audit = workbook.getWorksheet("Ежедневные остатки")!;
   assert.equal(audit.getCell("I5").value, 100);
   assert.equal(audit.getCell("K5").value, 20);
-  assert.ok((audit.getRow(5).values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
-  for (const index of [6, 7, 8, 9, 10]) assert.ok(!(audit.getRow(index).values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
+  assert.ok((audit.getRow(5).values as ExcelJS.CellValue[]).some(hasCostEstimateText));
+  for (const index of [6, 7, 8, 9, 10]) assert.ok(!(audit.getRow(index).values as ExcelJS.CellValue[]).some(hasCostEstimateText));
   for (const sheet of workbook.worksheets) {
-    if (sheet !== main && sheet !== audit) assert.ok(!sheetValues(sheet).some(hasStockCostFromEntryText), sheet.name);
+    if (sheet !== main && sheet !== audit) assert.ok(!sheetValues(sheet).some(hasCostEstimateText), sheet.name);
   }
 });
 
-test("analytical day exports preserve individual dates and authoritative stock totals with capitalization", async () => {
-  const report = withStockCostFromEntry(fixture("money"));
-  report.totals.overall = { ...report.totals.overall, stockCostFromEntry: false, openingCostFromEntry: true };
+test("analytical day exports preserve individual dates and authoritative estimated stock totals", async () => {
+  const report = withStockCostEstimate(fixture("money"));
+  report.totals.overall = { ...report.totals.overall, stockCostEstimated: false, openingCostEstimated: true };
   report.params.groupBy = "day";
   report.rows = report.rows.map(item => ({ ...item, daily: [] }));
   const workbook = await load(report);
@@ -181,44 +181,172 @@ test("analytical day exports preserve individual dates and authoritative stock t
   assert.equal(main.getCell("A5").value, "2026-09-28");
   assert.equal(main.getCell("D5").value, 100);
   assert.equal(main.getCell("E5").value, 20);
-  for (const index of [5, 8, 9]) assert.ok((main.getRow(index).values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
-  const overallSource = (main.getRow(9).values as ExcelJS.CellValue[]).find(hasStockCostFromEntryText);
+  for (const index of [5, 8, 9]) assert.ok((main.getRow(index).values as ExcelJS.CellValue[]).some(hasCostEstimateText));
+  const overallSource = (main.getRow(9).values as ExcelJS.CellValue[]).find(hasCostEstimateText);
   assert.match(String(overallSource), /начальный остаток/iu);
   assert.doesNotMatch(String(overallSource), /средний запас|конечный остаток/iu);
-  for (const index of [6, 7]) assert.ok(!(main.getRow(index).values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
+  for (const index of [6, 7]) assert.ok(!(main.getRow(index).values as ExcelJS.CellValue[]).some(hasCostEstimateText));
   const audit = workbook.getWorksheet("Ежедневные остатки")!;
-  assert.ok((audit.getRow(5).values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
-  assert.ok(!(audit.getRow(6).values as ExcelJS.CellValue[]).some(hasStockCostFromEntryText));
+  assert.ok((audit.getRow(5).values as ExcelJS.CellValue[]).some(hasCostEstimateText));
+  assert.ok(!(audit.getRow(6).values as ExcelJS.CellValue[]).some(hasCostEstimateText));
 });
 
-test("capitalization provenance remains blank for unavailable monetary stock", async () => {
-  const report = withStockCostFromEntry(fixture("money"));
+test("estimate provenance remains blank for unavailable monetary stock", async () => {
+  const report = withStockCostEstimate(fixture("money"));
   Object.assign(report.params, { groupBy: "day", includeIncomplete: true });
   report.daily = report.daily.map((day, index) => index === 1
-    ? { ...day, stockCost: null, stockCostFromEntry: true }
+    ? { ...day, stockCost: null, stockCostEstimated: true }
     : day);
-  Object.assign(report.totals.overall, { openingCostFromEntry: true, closingCostFromEntry: true,
+  Object.assign(report.totals.overall, { openingCostEstimated: true, closingCostEstimated: true,
     openingCost: null, closingCost: null, averageCost: null });
   const main = (await load(report)).getWorksheet("Оборачиваемость")!;
-  assert.match(String(main.getCell("I5").value), stockCostFromEntryText);
+  assert.match(String(main.getCell("I5").value), costEstimateText);
   assert.equal(main.getCell("D6").value, "n/a");
   assert.equal(main.getCell("I6").value, null);
-  assert.match(String(main.getCell("I8").value), stockCostFromEntryText, "authoritative unit total retains its source");
+  assert.match(String(main.getCell("I8").value), costEstimateText, "authoritative unit total retains its source");
   assert.equal(main.getCell("I9").value, null, "unavailable overall stock is not sourced in the file");
 });
 
-test("exports without monetary stock do not show capitalization or change their dimensions", async () => {
+test("stock estimates leave quantity exports and their dimensions unchanged", async () => {
   for (const [profile, mode] of [["sample", "both"], ["sample", "quantity"], ["full", "quantity"]] as const) {
-    const [ordinary, affected] = await Promise.all([fixture(mode), withStockCostFromEntry(fixture(mode))].map(report => {
+    const [ordinary, affected] = await Promise.all([fixture(mode), withStockCostEstimate(fixture(mode))].map(report => {
       report.params.profile = profile;
       return load(report);
     }));
     assert.deepEqual(affected.worksheets.map(sheet => [sheet.name, sheet.columnCount]),
       ordinary.worksheets.map(sheet => [sheet.name, sheet.columnCount]));
     for (const sheet of affected.worksheets) {
-      assert.ok(!sheetValues(sheet).some(hasStockCostFromEntryText));
+      assert.ok(!sheetValues(sheet).some(hasCostEstimateText));
     }
   }
+});
+
+test("standard exports identify estimated sales on the sales sheet even when the calculation uses quantity", async () => {
+  for (const [profile, mode] of [["sample", "money"], ["sample", "quantity"], ["summary", "both"]] as const) {
+    const report = fixture(mode);
+    Object.assign(report.params, { profile, sort: "name", includeIncomplete: true });
+    report.rows = [
+      { ...row, periodSales: { ...sales, cost: -12.34, estimated: true } },
+      { ...row, key: "unknown", name: "Неизвестная себестоимость", periodSales: { ...sales, cost: null, estimated: true } },
+      { ...row, key: "actual", name: "Бухгалтерская себестоимость" }
+    ];
+    const total = { ...report.totals.overall, periodSales: { ...sales, cost: 0, estimated: true as const } };
+    report.totals.overall = total;
+    report.totals.byStore = [{ storeKey: "store", total, byUnit: [] }];
+    const workbook = await load(report);
+    assert.equal(workbook.worksheets.length, 2);
+    const [main, source] = workbook.worksheets;
+    const shift = profile === "summary" ? 1 : 0;
+    const product = namedRow(source, row.name);
+    assert.equal(product.getCell(5 + shift).value, -12.34);
+    assert.match(String(product.getCell(6 + shift).value), costEstimateText);
+    const unknown = namedRow(source, "Неизвестная себестоимость");
+    assert.equal(unknown.getCell(5 + shift).value, "n/a");
+    assert.equal(unknown.getCell(6 + shift).value, null);
+    assert.equal(namedRow(source, "Бухгалтерская себестоимость").getCell(6 + shift).value, null);
+    for (const label of ["ИТОГО", ...(profile === "summary" ? ["ИТОГО по магазину"] : [])]) {
+      const footer = namedRow(source, label);
+      assert.equal(footer.getCell(5 + shift).value, 0);
+      assert.match(String(footer.getCell(6 + shift).value), costEstimateText);
+    }
+    const calc = namedRow(main, row.name);
+    assert.equal(calc.getCell(13 + shift).result, mode === "money" ? -12.34 : 12);
+    if (mode === "money") {
+      assert.match(String(calc.getCell(13).formula), /'Продажи за период '!E\d+/);
+      assert.match(String(calc.getCell(15).value), /расчётная оценка.*себестоимость продаж/iu);
+    } else {
+      assert.equal(main.columnCount, 14 + shift);
+      assert.ok(!sheetValues(main).some(hasCostEstimateText));
+    }
+  }
+});
+
+test("analytical exports distinguish estimated sales by period, window, day and authoritative totals", async () => {
+  const report = fixture("both");
+  Object.assign(report.params, { profile: "full", includeIncomplete: true });
+  const estimated = { ...sales, cost: -12.34, estimated: true as const };
+  report.rows = [{
+    ...row, periodSales: estimated, comparisonSales: { ...sales, estimated: true },
+    windows: row.windows.map(window => ({ ...window, previousSales: estimated })),
+    daily: row.daily.map((day, index) => index === 0 ? { ...day, salesCostEstimated: true, salesCost: -4.25 } : day)
+  }];
+  report.daily = row.daily.map((day, index) => index === 1 ? { ...day, salesCostEstimated: true, salesCost: 0 }
+    : index === 2 ? { ...day, salesCostEstimated: true, salesCost: null } : day);
+  report.totals.byUnit = [{ ...report.totals.overall, unitKey: "litre", periodSales: estimated }];
+  report.totals.overall = { ...report.totals.overall, periodSales: { ...estimated, cost: null } };
+  const provenance = (sheet: ExcelJS.Worksheet, index: number) =>
+    (sheet.getRow(index).values as ExcelJS.CellValue[]).find(hasCostEstimateText);
+
+  const workbook = await load(report);
+  const main = workbook.getWorksheet("Оборачиваемость")!;
+  assert.equal(main.getCell("T5").value, -12.34);
+  assert.match(String(provenance(main, 5)), /себестоимость продаж периода, себестоимость продаж периода сравнения/iu);
+  assert.match(String(provenance(main, 6)), /себестоимость продаж периода/iu);
+  assert.equal(provenance(main, 7), undefined, "an unknown total is not an estimate");
+  const windows = workbook.getWorksheet("Продажи 7 14 30 дней")!;
+  assert.match(String(provenance(windows, 5)), /себестоимость продаж предыдущего окна/iu);
+  assert.doesNotMatch(String(provenance(windows, 5)), /текущего окна/iu);
+  const audit = workbook.getWorksheet("Ежедневные остатки")!;
+  assert.equal(audit.getCell("K5").value, -4.25);
+  assert.match(String(provenance(audit, 5)), /себестоимость продаж/iu);
+  assert.equal(provenance(audit, 6), undefined);
+
+  report.params.groupBy = "day";
+  const byDay = (await load(report)).getWorksheet("Оборачиваемость")!;
+  assert.equal(byDay.getCell("G6").value, 0);
+  assert.match(String(provenance(byDay, 6)), /себестоимость продаж/iu);
+  assert.equal(byDay.getCell("G7").value, "n/a");
+  assert.equal(provenance(byDay, 7), undefined);
+  assert.match(String(provenance(byDay, 8)), /себестоимость продаж периода/iu);
+  assert.equal(provenance(byDay, 9), undefined);
+});
+
+test("Excel keeps unsafe decimals as exact text without replacing unaffected formulas", async () => {
+  const report = fixture("money");
+  const opening = "1000000000000000.125";
+  const average = "250000000000175.03125";
+  const salesCost = "1250000000000875.15625";
+  const updated = {
+    ...row, openingCost: Number(opening), closingCost: 300, averageCost: Number(average),
+    exact: { openingCost: opening, averageCost: average },
+    turnoverCost: 5, turnoverCostDays: 0.6,
+    periodSales: { ...sales, cost: Number(salesCost), exact: { cost: salesCost }, estimated: true as const },
+    daily: [
+      { ...row.daily[0]!, stockCost: Number(opening), exact: { stockCost: opening } },
+      { ...row.daily[1]!, stockCost: 200, salesCost: 1234567890123456 },
+      { ...row.daily[2]!, stockCost: 300 }
+    ]
+  };
+  report.rows = [updated];
+  report.daily = updated.daily;
+  report.totals.overall = {
+    ...report.totals.overall, openingCost: updated.openingCost, averageCost: updated.averageCost,
+    exact: updated.exact, daily: updated.daily, periodSales: updated.periodSales,
+    turnoverCost: updated.turnoverCost, turnoverCostDays: updated.turnoverCostDays
+  };
+  Object.assign(report.params, { profile: "sample", includeIncomplete: true });
+  const [main, source] = (await load(report)).worksheets;
+  const product = namedRow(main, row.name);
+  assert.equal(product.getCell(4).value, opening);
+  assert.equal(product.getCell(5).value, "500000000000000.0625");
+  assert.equal(product.getCell(7).result, 150, "the safe closing boundary still uses its half-day formula");
+  assert.equal(product.getCell(9).value, "500000000000350.0625");
+  assert.equal(product.getCell(10).value, average);
+  assert.equal(product.getCell(11).value, 5, "use the authoritative ratio instead of recalculating from a text operand");
+  assert.equal(product.getCell(13).value, salesCost);
+  assert.equal(namedRow(source, row.name).getCell(5).value, salesCost);
+  assert.match(String(namedRow(source, "ИТОГО").getCell(6).value), costEstimateText);
+
+  report.params.profile = "full";
+  const analytical = await load(report);
+  const costs = analytical.getWorksheet("Оборачиваемость")!;
+  assert.equal(costs.getCell("J5").value, opening);
+  assert.equal(costs.getCell("L5").value, average);
+  assert.equal(costs.getCell("M5").value, salesCost);
+  assert.equal(costs.getCell("M6").value, salesCost);
+  const audit = analytical.getWorksheet("Ежедневные остатки")!;
+  assert.equal(audit.getCell("H5").value, opening);
+  assert.equal(audit.getCell("I6").value, "1234567890123456");
 });
 
 test("standard outline hides one chronological quantity group at 2, 3 and 366 days with one collapse marker", async () => {

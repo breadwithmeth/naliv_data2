@@ -3,14 +3,15 @@ import { once } from "node:events";
 import type { EventEmitter } from "node:events";
 import type { Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
-import type { TurnoverMode, TurnoverReport, TurnoverRow, TurnoverTotal, TurnoverUnitTotal } from "./turnover-types.js";
+import type { TurnoverMode, TurnoverReport, TurnoverRow, TurnoverSales, TurnoverTotal, TurnoverUnitTotal } from "./turnover-types.js";
 import type { TurnoverStandardColumn } from "./turnover-presentation.js";
 import { formatTurnoverCoefficientRange, styleTurnoverCoefficient } from "./turnover-coefficient-workbook.js";
 import {
   TURNOVER_IDLE_LABEL, turnoverStandardColumns, turnoverStandardDates, turnoverStandardTotalRows,
-  turnoverStandardValue, turnoverUnitDisplayName, turnoverUnitLabels
+  turnoverStandardDisplayValue, turnoverStandardValue, turnoverUnitDisplayName, turnoverUnitLabels
 } from "./turnover-presentation.js";
 import { completeTurnoverReport, TURNOVER_COEFFICIENT_THRESHOLDS } from "./turnover-domain.js";
+import { D, amountNumber, multiplyTurnoverAmounts, type Decimal } from "./turnover-decimal.js";
 
 const MAIN_UNITS = "рассчет оборачиваемости";
 const MAIN_MONEY = "рассчет оборачиваемости ";
@@ -18,6 +19,7 @@ const SALES_SHEET = "Продажи за период ";
 const QUANTITY_FORMAT = "#,##0.###";
 const MONEY_FORMAT = "#,##0.00";
 const MARGINS = { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 };
+export const turnoverCostEstimateLabel = "В т. ч. расчётная оценка";
 type PageSetupWithCopies = ExcelJS.PageSetup & { copies?: number };
 
 function setFullPageSetup(sheet: ExcelJS.Worksheet) {
@@ -50,7 +52,7 @@ type RowInput = { row: TurnoverRow | TurnoverTotal; quantity: boolean; money: bo
 type CalculationLayout = {
   columns: readonly TurnoverStandardColumn[]; refs: FormulaColumns; basis: Basis; periodDays: number;
   salesReference: string; unavailable: "n/a" | null;
-  stockCostSource: boolean;
+  costSource: boolean;
 };
 type StreamingSheet = ExcelJS.Worksheet & { commit(): void };
 type StreamingWorkbook = ExcelJS.stream.xlsx.WorkbookWriter & { zip: EventEmitter & { abort(): void }; stream: Writable };
@@ -100,15 +102,37 @@ function numeric(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+export function excelTurnoverAmount(value: number | null | undefined, exact?: string): number | string | null {
+  if (exact !== undefined) return exact;
+  if (!numeric(value)) return null;
+  // Excel retains at most 15 significant digits in numeric cells.
+  if ((Number.isInteger(value) && Math.abs(value) < 1e15) || Number(value.toPrecision(15)) === value) return value;
+  return new D(value).toFixed();
+}
+
+export function hasEstimatedSalesCost(sales: TurnoverSales): boolean {
+  return sales.estimated === true && (sales.exact?.cost !== undefined || numeric(sales.cost));
+}
+
+function excelCalculatedAmount(value: Decimal): number | string {
+  const number = amountNumber(value);
+  return number !== null && Number(number.toPrecision(15)) === number && value.eq(number) ? number : value.toFixed();
+}
+
 function mainCellValues(
-  entry: RowInput, layout: CalculationLayout, rowNumber: number, salesRow: number, alignedDaily: boolean
+  entry: RowInput, layout: CalculationLayout, rowNumber: number, salesRow: number, alignedDaily: boolean, salesAmount: number | string | null
 ): ExcelJS.CellValue[] {
   const { row, context: values } = entry;
   const { columns, refs, basis, periodDays, unavailable, salesReference } = layout;
-  const showProvenance = layout.stockCostSource && entry.money;
-  let entryDates: string[] | undefined;
-  let hasSourcedAverage = false;
-  let hasSourcedWeightedStock = false;
+  const showProvenance = layout.costSource && entry.money;
+  const stockField = basis === "money" ? "stockCost" : "quantity";
+  const averageField = basis === "money" ? "averageCost" : "averageQty";
+  const averageAmount = entry[basis] ? excelTurnoverAmount(row[averageField], row.exact?.[averageField]) : null;
+  let estimatedDates: string[] | undefined;
+  let hasEstimatedWeightedStock = false;
+  let hasEstimatedAverage = false;
+  let textDailyOperand = false;
+  let weightedAmount: number | string | null = null;
   const missing = unavailable ? '"n/a"' : '""';
   for (const column of columns) {
     if (column.kind === "periodDays") {
@@ -123,27 +147,46 @@ function mainCellValues(
       values.push(TURNOVER_IDLE_LABEL);
       continue;
     }
-    const value = column.kind === "weighted" && !alignedDaily ? null : turnoverStandardValue(row, column, basis, periodDays);
-    let formula: string | undefined;
+    let value: number | string | null;
     if (column.kind === "day") {
-      if (showProvenance && !column.half && numeric(value) && row.daily[column.index]?.stockCostFromEntry) {
-        (entryDates ??= []).push(column.date);
+      const day = row.daily[column.index];
+      const full = day?.date === column.date ? excelTurnoverAmount(day[stockField], day.exact?.[stockField]) : null;
+      value = full;
+      if (column.half && full !== null) {
+        value = typeof full === "number" && Number.isSafeInteger(full)
+          ? excelTurnoverAmount(full / 2) : excelCalculatedAmount(multiplyTurnoverAmounts(new D(full), 0.5));
       }
-      if (column.half && alignedDaily) {
-        const full = `${column.index === 0 ? refs.fullFirst : refs.fullLast}${rowNumber}`;
-        values.push({ formula: `IF(ISNUMBER(${full}),${full}/2,"")`, result: value ?? "" });
+      if (column.half || (column.index > 0 && column.index < periodDays - 1)) textDailyOperand ||= typeof value === "string";
+      if (showProvenance && !column.half && value !== null && day?.stockCostEstimated) {
+        (estimatedDates ??= []).push(column.date);
+      }
+      if (column.half && alignedDaily && typeof full !== "string" && typeof value !== "string") {
+        const fullRef = `${column.index === 0 ? refs.fullFirst : refs.fullLast}${rowNumber}`;
+        values.push({ formula: `IF(ISNUMBER(${fullRef}),${fullRef}/2,"")`, result: value ?? "" });
       } else {
         values.push(value);
       }
       continue;
     }
+    switch (column.kind) {
+      case "weighted": {
+        const weighted = alignedDaily ? turnoverStandardDisplayValue(row, column, basis, periodDays) : null;
+        weightedAmount = typeof weighted === "string" ? weighted : excelTurnoverAmount(weighted);
+        value = weightedAmount;
+        break;
+      }
+      case "average": value = averageAmount; break;
+      case "sales": value = salesAmount; break;
+      default: value = turnoverStandardValue(row, column, basis, periodDays);
+    }
+    let formula: string | undefined;
     if (!alignedDaily && value === null) {
       values.push(unavailable);
       continue;
     }
     switch (column.kind) {
       case "weighted": {
-        if (!alignedDaily) break;
+        if (!alignedDaily || textDailyOperand || typeof weightedAmount === "string") break;
         // Start and end at the half-days, excluding the duplicate full endpoints.
         // COUNT rejects blank, text and error cells without treating them as numeric zero.
         const range = `${refs.halfFirst}${rowNumber}:${refs.halfLast}${rowNumber}`;
@@ -151,7 +194,7 @@ function mainCellValues(
         break;
       }
       case "average": {
-        if (!alignedDaily) break;
+        if (!alignedDaily || textDailyOperand || typeof weightedAmount === "string" || typeof averageAmount === "string") break;
         const start = `${refs.halfFirst}${rowNumber}`, end = `${refs.halfLast}${rowNumber}`;
         const sum = `${refs.weighted}${rowNumber}`;
         const weight = `COUNTIF(${start}:${end},">0")-IF(${start}>0,0.5,0)-IF(${end}>0,0.5,0)`;
@@ -159,11 +202,13 @@ function mainCellValues(
         break;
       }
       case "coefficient": {
+        if (typeof salesAmount === "string" || typeof averageAmount === "string") break;
         const sales = `${refs.sales}${rowNumber}`, average = `${refs.average}${rowNumber}`;
         formula = `IFERROR(IF(AND(ISNUMBER(${sales}),ISNUMBER(${average}),${sales}>=0,${average}>0),${sales}/${average},${missing}),${missing})`;
         break;
       }
       case "sales": {
+        if (typeof salesAmount === "string") break;
         const source = `${salesReference}${salesRow}`;
         formula = `IF(ISNUMBER(${source}),${source},${missing})`;
         break;
@@ -174,18 +219,20 @@ function mainCellValues(
         break;
       }
     }
-    if (showProvenance && row.stockCostFromEntry && numeric(value)) {
-      if (column.kind === "average") hasSourcedAverage = true;
-      if (column.kind === "weighted") hasSourcedWeightedStock = true;
+    if (showProvenance && row.stockCostEstimated && value !== null) {
+      if (column.kind === "average") hasEstimatedAverage = true;
+      if (column.kind === "weighted") hasEstimatedWeightedStock = true;
     }
     values.push(formula ? { formula, result: value ?? unavailable ?? "" } : value ?? unavailable);
   }
-  if (entryDates || hasSourcedAverage || hasSourcedWeightedStock) {
-    const metrics = [];
-    if (hasSourcedWeightedStock) metrics.push("сумма остатков");
-    if (hasSourcedAverage) metrics.push("средний запас");
-    if (entryDates) metrics.push(`дневные остатки: ${entryDates.length === periodDays ? "все даты" : entryDates.join(", ")}`);
-    values.push(`В т. ч. по оприходованию · ${metrics.join("; ")}`);
+  const hasEstimatedSales = showProvenance && hasEstimatedSalesCost(row.periodSales);
+  if (estimatedDates || hasEstimatedAverage || hasEstimatedWeightedStock || hasEstimatedSales) {
+    const metrics: string[] = [];
+    if (hasEstimatedWeightedStock) metrics.push("сумма остатков");
+    if (hasEstimatedAverage) metrics.push("средний запас");
+    if (estimatedDates) metrics.push(`дневные остатки: ${estimatedDates.length === periodDays ? "все даты" : estimatedDates.join(", ")}`);
+    if (hasEstimatedSales) metrics.push("себестоимость продаж");
+    values.push(`${turnoverCostEstimateLabel} · ${metrics.join("; ")}`);
   }
   return values;
 }
@@ -254,17 +301,21 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     coefficient: columnLetter(metric("coefficient")), periodDays: columnLetter(metric("periodDays")), sales: columnLetter(metric("sales"))
   };
   const money = basis === "money";
+  const storeTotals = report.totals.byStore;
+  const salesCostSource = hasEstimatedSalesCost(report.totals.overall.periodSales)
+    || (splitStores && storeTotals.some(({ total }) => hasEstimatedSalesCost(total.periodSales)))
+    || report.rows.some(row => hasEstimatedSalesCost(row.periodSales));
   const hasVisibleStockSource = (row: TurnoverTotal) =>
-    (row.stockCostFromEntry && numeric(row.averageCost)) ||
-    row.daily.some(day => day.stockCostFromEntry && numeric(day.stockCost));
-  const stockCostSource = money && (
+    (row.stockCostEstimated && (numeric(row.averageCost) || row.exact?.averageCost !== undefined)) ||
+    row.daily.some(day => day.stockCostEstimated && (numeric(day.stockCost) || day.exact?.stockCost !== undefined));
+  const costSource = money && (salesCostSource ||
     hasVisibleStockSource(report.totals.overall) ||
-    (splitStores && report.totals.byStore.some(({ total }) => hasVisibleStockSource(total))) ||
+    (splitStores && storeTotals.some(({ total }) => hasVisibleStockSource(total))) ||
     report.rows.some(hasVisibleStockSource)
   );
   const unavailable = report.params.includeIncomplete ? "n/a" : null;
   const salesReference = `'${SALES_SHEET}'!${columnLetter(identity.length + (money ? 2 : 1))}`;
-  const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, salesReference, unavailable, stockCostSource };
+  const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, salesReference, unavailable, costSource };
   const views: ExcelJS.AddWorksheetOptions["views"] = [{ state: "frozen", xSplit: itemColumn, ySplit: 1 }];
   const main = workbook.addWorksheet(money ? MAIN_MONEY : MAIN_UNITS, {
     views, properties: { outlineLevelCol: 1, outlineProperties: { summaryBelow: true, summaryRight: true } }
@@ -278,7 +329,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     // ExcelJS coalesces adjacent equal-width/style columns without comparing `collapsed`.
     return { width: firstDay + index === firstSummary ? 24 : 19, style: { numFmt } };
   })];
-  if (stockCostSource) main.getColumn(identity.length + columns.length + 1).width = 38;
+  if (costSource) main.getColumn(identity.length + columns.length + 1).width = 38;
   // Excel needs a single collapse flag on the visible summary column to the right of the hidden detail.
   // Override only these instances; ExcelJS derives the flag from outlineLevel on the detail columns.
   const detail = { get: () => false };
@@ -287,16 +338,19 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   }
   Object.defineProperty(main.getColumn(firstSummary), "collapsed", { get: () => true });
   sales.columns = [...identityColumns, { width: 16, style: { numFmt: QUANTITY_FORMAT } }, { width: 25, style: { numFmt: MONEY_FORMAT } }];
+  if (salesCostSource) sales.getColumn(identity.length + 3).width = 29;
   setFullPageSetup(main);
   if (money) setFullPageSetup(sales);
   else sales.pageSetup.margins = MARGINS;
   const { poorStart, mediumStart, goodStart } = TURNOVER_COEFFICIENT_THRESHOLDS;
   const mainLabels = [...identity, ...columns.map(column => calculationHeader(column, basis))];
-  if (stockCostSource) mainLabels.push("Оценка запасов");
+  if (costSource) mainLabels.push("Источник стоимости");
   const mainHeader = addHeader(main, mainLabels);
   mainHeader.getCell(refs.coefficient).note = `Коэффициент: Плохо [${poorStart}; ${mediumStart}) · Средне [${mediumStart}; ${goodStart}) · Хорошо ≥ ${goodStart}`;
   mainHeader.commit();
-  addHeader(sales, [...identity, "Кол-во", "Продажи за период по себестоимости, ₸"]).commit();
+  const salesLabels = [...identity, "Кол-во", "Продажи за период по себестоимости, ₸"];
+  if (salesCostSource) salesLabels.push("Источник стоимости");
+  addHeader(sales, salesLabels).commit();
   const unitLabels = turnoverUnitLabels(report.totals.byUnit);
   let firstCoefficientRow: number | undefined;
   let lastCoefficientRow = 0;
@@ -304,14 +358,18 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   const addProduct = (entry: RowInput, footer = false) => {
     const alignedDaily = entry.row.daily.length === days.length && entry.row.daily.every((day, index) => day.date === days[index]);
     if (!footer && !alignedDaily) throw new Error("Для сводного отчёта нужны дневные остатки за весь период");
-    const { quantity, cost } = entry.row.periodSales;
-    const salesRow = sales.addRow([
+    const { quantity, cost, exact, estimated } = entry.row.periodSales;
+    const salesQty = entry.quantity ? excelTurnoverAmount(quantity, exact?.quantity) : null;
+    const salesCost = entry.money ? excelTurnoverAmount(cost, exact?.cost) : null;
+    const salesValues = [
       ...entry.context,
-      entry.quantity ? (numeric(quantity) ? quantity : unavailable) : null,
-      entry.money ? (numeric(cost) ? cost : unavailable) : null
-    ]);
+      entry.quantity ? salesQty ?? unavailable : null,
+      entry.money ? salesCost ?? unavailable : null
+    ];
+    if (salesCostSource && estimated && salesCost !== null) salesValues.push(turnoverCostEstimateLabel);
+    const salesRow = sales.addRow(salesValues);
     const mainRow = main.addRow([]);
-    mainRow.values = mainCellValues(entry, calculation, mainRow.number, salesRow.number, alignedDaily);
+    mainRow.values = mainCellValues(entry, calculation, mainRow.number, salesRow.number, alignedDaily, money ? salesCost : salesQty);
     if (footer) for (const row of [mainRow, salesRow]) {
       row.font = { name: "Calibri", size: 11, bold: true };
       row.eachCell(cell => { cell.border = { top: { style: "thin", color: { argb: "FF9CA3AF" } } }; });
@@ -350,7 +408,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
       if (workbook.stream.writableNeedDrain) await once(workbook.stream, "drain", { signal });
     }
   }
-  if (money) main.autoFilter = `A1:${columnLetter(identity.length + columns.length + Number(stockCostSource))}${beforeOverall}`;
+  if (money) main.autoFilter = `A1:${columnLetter(identity.length + columns.length + Number(costSource))}${beforeOverall}`;
   if (firstCoefficientRow !== undefined) {
     formatTurnoverCoefficientRange(main, refs.coefficient, firstCoefficientRow, lastCoefficientRow);
   }

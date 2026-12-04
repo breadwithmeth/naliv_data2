@@ -3543,7 +3543,7 @@ select:focus {
   background: var(--total-money-bg);
 }
 
-.turnover-preview-table .turnover-idle-total {
+.turnover-totals-blocks .turnover-idle-total {
   background: #fff6e0;
   color: #4f3207;
 }
@@ -3553,7 +3553,6 @@ select:focus {
   padding: 0;
   font-weight: 500;
   text-align: left;
-  box-shadow: inset 3px 0 #c27a16;
 }
 
 .turnover-idle-content {
@@ -3565,7 +3564,7 @@ select:focus {
   align-items: baseline;
   gap: 2px 14px;
   width: min(100%, 100cqi);
-  padding: 6px 10px 6px 12px;
+  padding: 4px 8px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3573,7 +3572,7 @@ select:focus {
   font-weight: 700;
 }
 
-.turnover-idle-share {
+.turnover-totals-blocks .turnover-idle-share {
   padding: 1px 9px;
   border-radius: 999px;
   background: #f5d58f;
@@ -3581,11 +3580,6 @@ select:focus {
 }
 
 .turnover-idle-summary {
-  padding: 6px 10px;
-  border: 1px solid #ecd49b;
-  border-radius: 6px;
-  background: #fff9ec;
-  color: #4f3207;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
@@ -3595,7 +3589,7 @@ select:focus {
 }
 
 .turnover-idle-summary small {
-  color: #6b4a14;
+  color: var(--turnover-muted);
   font-size: 12px;
 }
 

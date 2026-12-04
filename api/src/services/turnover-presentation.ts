@@ -1,4 +1,4 @@
-import { chronologicalStock } from "./turnover-domain.js";
+import { chronologicalTurnoverStock, getTurnoverAmount, multiplyTurnoverAmounts, turnoverAmounts } from "./turnover-decimal.js";
 import type { TurnoverDailyRow, TurnoverMode, TurnoverRow, TurnoverSales, TurnoverTotal, TurnoverUnitTotal } from "./turnover-types.js";
 
 export type TurnoverCatalogNode = { key: string; name: string; parent: string | null; folder: boolean };
@@ -92,37 +92,45 @@ export function turnoverStandardColumns(days: readonly string[]): TurnoverStanda
   return columns;
 }
 
-type StandardMetrics = Pick<TurnoverRow, "averageQty" | "averageCost" |
+export type TurnoverStandardMetrics = Pick<TurnoverRow, "averageQty" | "averageCost" | "exact" |
   "turnoverQty" | "turnoverCost" | "turnoverQtyDays" | "turnoverCostDays"> & {
-  daily: readonly Pick<TurnoverDailyRow, "date" | "quantity" | "stockCost">[];
-  periodSales: Pick<TurnoverSales, "quantity" | "cost">;
+  daily: readonly Pick<TurnoverDailyRow, "date" | "quantity" | "stockCost" | "exact">[];
+  periodSales: Pick<TurnoverSales, "quantity" | "cost" | "estimated" | "exact">;
 };
 
-/** Display the existing sample calculation, never aggregate displayed products. */
-export function turnoverStandardValue(
-  row: StandardMetrics, column: TurnoverStandardColumn, mode: "quantity" | "money", periodDays: number
-): number | null {
-  let value: number | null;
+/** Exact amounts remain decimal text when the numeric projection loses digits. */
+export function turnoverStandardDisplayValue(
+  row: TurnoverStandardMetrics, column: TurnoverStandardColumn, mode: "quantity" | "money", periodDays: number
+): number | string | null {
+  const stock = mode === "money" ? "stockCost" : "quantity";
   if (column.kind === "day") {
     const day = row.daily[column.index];
-    value = day?.date === column.date ? mode === "quantity" ? day.quantity : day.stockCost : null;
-    if (value !== null && column.half) value /= 2;
-  } else {
-    switch (column.kind) {
-      case "weighted": {
-        value = row.daily.length === periodDays
-          ? chronologicalStock(row.daily, mode === "quantity" ? day => day.quantity : day => day.stockCost).weighted
-          : null;
-        break;
-      }
-      case "average": value = mode === "quantity" ? row.averageQty : row.averageCost; break;
-      case "coefficient": value = mode === "quantity" ? row.turnoverQty : row.turnoverCost; break;
-      case "periodDays": value = periodDays; break;
-      case "sales": value = mode === "quantity" ? row.periodSales.quantity : row.periodSales.cost; break;
-      case "turnoverDays": value = mode === "quantity" ? row.turnoverQtyDays : row.turnoverCostDays; break;
-    }
+    if (day?.date !== column.date) return null;
+    if (!column.half) return day.exact?.[stock] ?? day[stock];
+    const field = turnoverAmounts({ value: multiplyTurnoverAmounts(getTurnoverAmount(day, stock), 0.5) });
+    return field.exact?.value ?? field.value;
   }
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (column.kind === "weighted") {
+    if (row.daily.length !== periodDays) return null;
+    const { weighted } = chronologicalTurnoverStock(row.daily, day => getTurnoverAmount(day, stock));
+    const field = turnoverAmounts({ value: weighted });
+    return field.exact?.value ?? field.value;
+  }
+  const qty = mode === "quantity";
+  switch (column.kind) {
+    case "average": { const key = qty ? "averageQty" : "averageCost"; return row.exact?.[key] ?? row[key]; }
+    case "sales": { const key = qty ? "quantity" : "cost"; return row.periodSales.exact?.[key] ?? row.periodSales[key]; }
+    case "coefficient": return qty ? row.turnoverQty : row.turnoverCost;
+    case "periodDays": return periodDays;
+    case "turnoverDays": return qty ? row.turnoverQtyDays : row.turnoverCostDays;
+  }
+}
+
+export function turnoverStandardValue(
+  row: TurnoverStandardMetrics, column: TurnoverStandardColumn, mode: "quantity" | "money", periodDays: number
+): number | null {
+  const value = turnoverStandardDisplayValue(row, column, mode, periodDays);
+  return value !== null && Number.isFinite(Number(value)) ? Number(value) : null;
 }
 
 export function turnoverUnitDisplayName(unit: string | null, unitKey?: string | null): string {

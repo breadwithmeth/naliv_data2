@@ -1,4 +1,9 @@
 process.once('message', ({query}) => {
+  if (query.mode === 'price-gap') {
+    process.send({error: 'Не подтверждена загрузка цен.', statusCode: 503, code: 'REPORT_UNAVAILABLE'}, () => process.disconnect());
+    process.exitCode = 1;
+    return;
+  }
   if (query.mode === 'error') {
     process.send({error: 'changed generation', statusCode: 409}, () => process.disconnect());
     process.exitCode = 1;

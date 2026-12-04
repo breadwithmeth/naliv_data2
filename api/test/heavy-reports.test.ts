@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import express from 'express';
+import { ReportUnavailableError } from '../src/lib/http.js';
 // Config is evaluated at import time. The lifecycle fixture uses no database.
 Object.assign(process.env, {DATABASE_URL:'postgresql://unused@127.0.0.1:1/unused',
   APP_ADMIN_EMAIL:'admin@test.invalid', APP_ADMIN_PASSWORD:'offline-test',
@@ -18,7 +19,7 @@ test('one worker runs, one waits; disconnect and successful completion both reap
   const app = express();
   app.get('/:mode', (req, res, next) => { void send(res, {kind: 'turnover-preview', query: {mode: req.params.mode}}).catch(next); });
   app.use((error: Error & {statusCode?: number}, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    res.status(error.statusCode ?? 500).json({error: error.message});
+    res.status(error.statusCode ?? 500).json({error: error.message, ...(error instanceof ReportUnavailableError ? {code: error.code} : {})});
   });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -50,6 +51,9 @@ test('one worker runs, one waits; disconnect and successful completion both reap
     for (const pid of [firstPid, nextPid]) assert.throws(() => process.kill(pid, 0), {code:'ESRCH'});
     const failed = await fetch(base + '/error'); assert.equal(failed.status, 409);
     assert.deepEqual(await failed.json(), {error:'changed generation'});
+    const priceGap = await fetch(base + '/price-gap');
+    assert.equal(priceGap.status, 503);
+    assert.deepEqual(await priceGap.json(), {error:'Не подтверждена загрузка цен.', code:'REPORT_UNAVAILABLE'});
     const limited = await fetch(base + '/hold');
     const stream = limited.body!.getReader();
     const heldPid = Number(new TextDecoder().decode((await stream.read()).value).trim());
