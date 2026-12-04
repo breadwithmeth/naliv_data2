@@ -466,27 +466,30 @@ test("default turnover population is filtered before daily, grouping and totals,
         assert.equal(result.metadata["X-Report-Rows"], "1");
         const standardBook = new ExcelJS.Workbook();
         await standardBook.xlsx.load(result.bytes);
-        assert.equal(standardBook.worksheets.length, 2);
+        assert.deepEqual(standardBook.worksheets.map(sheet => sheet.name), ["Оборачиваемость"]);
+        const [sheet] = standardBook.worksheets;
         const splitStores = profile === "summary";
         const itemColumn = splitStores ? 3 : 2;
-        for (const sheet of standardBook.worksheets) {
-          assert.equal(sheet.getCell("A1").value, splitStores ? "Магазин" : "Группа");
-          let product: ExcelJS.Row | undefined;
-          let visibleTotal = 0;
-          sheet.eachRow(row => {
-            const item = row.getCell(itemColumn);
-            if (item.value === "complete") {
-              assert.equal(product, undefined, `${sheet.name}: the selected product must appear only once`);
-              product = row;
-            }
-            if (row.getCell(itemColumn - 1).value === "Всего") visibleTotal++;
-          });
-          assert.ok(product, `${sheet.name}: missing the selected product`);
-          assert.equal(product.hidden, false);
-          if (splitStores) assert.equal(product.getCell(1).value, "Shop");
-          if (sheet.name.trim() === "Продажи за период") assert.equal(product.getCell(itemColumn + 3).value, 60);
-          assert.equal(visibleTotal, 1, `${sheet.name}: one total for visible products`);
-        }
+        assert.equal(sheet.getCell("A1").value, splitStores ? "Магазин" : "Группа");
+        const headers = sheet.getRow(1).values as ExcelJS.CellValue[];
+        const costColumn = headers.indexOf("Себестоимость продаж, ₸");
+        assert.ok(costColumn > 0);
+        assert.equal(headers.includes("Источник стоимости"), false);
+        let product: ExcelJS.Row | undefined;
+        let visibleTotal = 0;
+        sheet.eachRow(row => {
+          if (row.getCell(itemColumn).value === "complete") {
+            assert.equal(product, undefined, "The selected product must appear only once");
+            product = row;
+          }
+          if (row.getCell(itemColumn - 1).value === "Всего") visibleTotal++;
+        });
+        assert.ok(product, "Missing the selected product");
+        assert.equal(product.hidden, false);
+        if (splitStores) assert.equal(product.getCell(1).value, "Shop");
+        const cost = product.getCell(costColumn);
+        assert.equal(cost.result ?? cost.value, 60);
+        assert.equal(visibleTotal, 1, "One total for visible products");
       }
     });
     for (const profile of ["summary", "full"] as const) for (const groupBy of ["sku", "store", "category", "brand", "day"] as const) {

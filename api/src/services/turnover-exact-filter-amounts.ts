@@ -145,8 +145,10 @@ export class TurnoverExactFilterAmounts {
     }
     const roundedWhole = set(3 * n + 12, `LEFT(${cents},LEN(${cents})-2)`);
     const hundredths = `RIGHT(${cents},2)`;
-    const roundedFraction = this.measure === "cost" ? `"."&${hundredths}`
-      : `IF(${hundredths}="00","",IF(RIGHT(${hundredths},1)="0","."&LEFT(${hundredths},1),"."&${hundredths}))`;
+    // Read only the separator from FIXED; the exact digits stay text.
+    const separator = "MID(FIXED(0.5,1),2,1)";
+    const roundedFraction = this.measure === "cost" ? `${separator}&${hundredths}`
+      : `IF(${hundredths}="00","",${separator}&IF(RIGHT(${hundredths},1)="0",LEFT(${hundredths},1),${hundredths}))`;
     const rounded = set(3 * n + 13,
       `IF(AND(${sign},SUBSTITUTE(${cents},"0","")<>""),"-","")&${trimLeadingZeros(roundedWhole)}&${roundedFraction}`);
     return { raw, rounded };
