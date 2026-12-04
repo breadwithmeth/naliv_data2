@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TurnoverPreviewRow } from "../src/api";
-import { categoryPreviewTotals, idleShare, previewIdleTotals, previewMoneyTotals } from "../src/turnover-preview-metrics";
+import { categoryPreviewTotals, idleShare, previewIdleTotals, previewMoneyTotals } from "../../api/src/services/turnover-scope-totals";
 
 function item(changes: Partial<TurnoverPreviewRow> = {}): TurnoverPreviewRow {
   return {

@@ -13,7 +13,7 @@ import {
 import type { TurnoverStandardColumn, TurnoverStandardMetrics } from "../../api/src/services/turnover-presentation";
 import {
   categoryPreviewTotals, previewIdleTotals, previewMoneyTotals, previewUnitKey, type IdleTotals, type PreviewMoney
-} from "./turnover-preview-metrics";
+} from "../../api/src/services/turnover-scope-totals";
 import { useTurnoverPreviewViewport } from "./useTurnoverPreviewViewport";
 
 const COEFFICIENT_LABELS = { red: "Плохо", orange: "Средне", green: "Хорошо" } as const;

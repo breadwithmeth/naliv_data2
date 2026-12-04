@@ -580,19 +580,19 @@ test("coefficient bands depend on raw thresholds, never the rounded display", as
   setRows(data, [-1, 0, 1, 1.999, 2, 2.999, 3, 3.01, null, NaN, Infinity]
     .map((value, index) => ({ ...row(index), turnoverQty: value })));
   const { dialog } = await view(t, data);
-  const body = dialog.locator("tbody");
+  const productRows = dialog.locator("tbody tr:has(> .turnover-preview-product)");
   for (const [band, label, count] of [["red", "Плохо", 3], ["orange", "Средне", 2], ["green", "Хорошо", 2]] as const) {
-    const selected = body.locator(`.turnover-coefficient-${band}`);
+    const selected = productRows.locator(`.turnover-coefficient-${band}`);
     assert.equal(await selected.count(), count);
     assert.match(await selected.locator(".turnover-visually-hidden").first().textContent() ?? "", new RegExp(label));
   }
   assert.equal(await productRow(dialog, 3).locator(".turnover-coefficient-red").count(), 1);
   assert.equal((await cells(productRow(dialog, 3)))[2], "2");
   assert.equal((await cells(productRow(dialog, 0)))[2], "-1");
-  assert.equal(await body.locator('[aria-label="Показатель не рассчитан"]').count(), 3);
+  assert.equal(await productRows.locator('[aria-label="Показатель не рассчитан"]').count(), 3);
   for (const index of [8, 9, 10]) assert.equal((await cells(productRow(dialog, index)))[2], "—");
-  assert.equal((await cellText(body.locator("td:not(.turnover-money)"))).filter(value => value === "1,2").length, data.rows.length);
-  assert.doesNotMatch((await body.allTextContents()).join(" "), /n\/a/);
+  assert.equal((await cellText(productRows.locator("td:not(.turnover-money)"))).filter(value => value === "1,2").length, data.rows.length);
+  assert.doesNotMatch((await productRows.allTextContents()).join(" "), /n\/a/);
 });
 
 test("two-day selection keeps both half-endpoints and uses authoritative overall totals", async t => {

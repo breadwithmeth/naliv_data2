@@ -83,18 +83,18 @@ function reportColumns(report: TurnoverReport): Column<TurnoverRow>[] {
   if (report.params.mode !== "money") columns.push(
     { label: "Начальный остаток", block: "Количество · в единице строки", value: r => excelTurnoverAmount(r.openingQty, r.exact?.openingQty), footer: t => excelTurnoverAmount(t.openingQty, t.exact?.openingQty) },
     { label: "Конечный остаток", block: "Количество · в единице строки", value: r => excelTurnoverAmount(r.closingQty, r.exact?.closingQty), footer: t => excelTurnoverAmount(t.closingQty, t.exact?.closingQty) },
-    { label: "Средний остаток", block: "Количество · в единице строки", value: r => excelTurnoverAmount(r.averageQty, r.exact?.averageQty), footer: t => excelTurnoverAmount(t.averageQty, t.exact?.averageQty) },
+    { label: "Средний остаток", block: "Количество · в единице строки", value: r => excelTurnoverAmount(r.averageQty, r.exact?.averageQty, 3), footer: t => excelTurnoverAmount(t.averageQty, t.exact?.averageQty, 3) },
     { label: "Нетто продажи за период", block: "Количество · в единице строки", value: r => excelTurnoverAmount(r.periodSales.quantity, r.periodSales.exact?.quantity), footer: t => excelTurnoverAmount(t.periodSales.quantity, t.periodSales.exact?.quantity) },
-    { label: "Среднедневные продажи периода", block: "Количество · в единице строки", value: r => excelTurnoverAmount(r.periodSales.averageDailyQty, r.periodSales.exact?.averageDailyQty), footer: t => excelTurnoverAmount(t.periodSales.averageDailyQty, t.periodSales.exact?.averageDailyQty) },
+    { label: "Среднедневные продажи периода", block: "Количество · в единице строки", value: r => excelTurnoverAmount(r.periodSales.averageDailyQty, r.periodSales.exact?.averageDailyQty, 3), footer: t => excelTurnoverAmount(t.periodSales.averageDailyQty, t.periodSales.exact?.averageDailyQty, 3) },
     { label: "Оборачиваемость, раз", block: "Количество · в единице строки", value: r => r.turnoverQty, footer: t => t.turnoverQty, coefficient: true },
     { label: "Оборачиваемость, дни", block: "Количество · в единице строки", value: r => r.turnoverQtyDays, footer: t => t.turnoverQtyDays }
   );
   if (report.params.mode !== "quantity") columns.push(
     { label: "Стоимость начального остатка, ₸", block: "Себестоимость · ₸", value: r => excelTurnoverAmount(r.openingCost, r.exact?.openingCost), footer: t => excelTurnoverAmount(t.openingCost, t.exact?.openingCost), format: money },
     { label: "Стоимость конечного остатка, ₸", block: "Себестоимость · ₸", value: r => excelTurnoverAmount(r.closingCost, r.exact?.closingCost), footer: t => excelTurnoverAmount(t.closingCost, t.exact?.closingCost), format: money },
-    { label: "Средняя стоимость запаса, ₸", block: "Себестоимость · ₸", value: r => excelTurnoverAmount(r.averageCost, r.exact?.averageCost), footer: t => excelTurnoverAmount(t.averageCost, t.exact?.averageCost), format: money },
+    { label: "Средняя стоимость запаса, ₸", block: "Себестоимость · ₸", value: r => excelTurnoverAmount(r.averageCost, r.exact?.averageCost, 2), footer: t => excelTurnoverAmount(t.averageCost, t.exact?.averageCost, 2), format: money },
     { label: "Нетто продажи по себестоимости, ₸", block: "Себестоимость · ₸", value: r => excelTurnoverAmount(r.periodSales.cost, r.periodSales.exact?.cost), footer: t => excelTurnoverAmount(t.periodSales.cost, t.periodSales.exact?.cost), format: money },
-    { label: "Среднедневная себестоимость продаж периода, ₸", block: "Себестоимость · ₸", value: r => excelTurnoverAmount(r.periodSales.averageDailyCost, r.periodSales.exact?.averageDailyCost), footer: t => excelTurnoverAmount(t.periodSales.averageDailyCost, t.periodSales.exact?.averageDailyCost), format: money },
+    { label: "Среднедневная себестоимость продаж периода, ₸", block: "Себестоимость · ₸", value: r => excelTurnoverAmount(r.periodSales.averageDailyCost, r.periodSales.exact?.averageDailyCost, 2), footer: t => excelTurnoverAmount(t.periodSales.averageDailyCost, t.periodSales.exact?.averageDailyCost, 2), format: money },
     { label: "Оборачиваемость по себестоимости, раз", block: "Себестоимость · ₸", value: r => r.turnoverCost, footer: t => t.turnoverCost, coefficient: true },
     { label: "Оборачиваемость по себестоимости, дни", block: "Себестоимость · ₸", value: r => r.turnoverCostDays, footer: t => t.turnoverCostDays },
     { label: "Розничная выручка, ₸ · не числитель оборачиваемости", block: "Выручка отдельно", value: r => excelTurnoverAmount(r.periodSales.revenue, r.periodSales.exact?.revenue), footer: t => excelTurnoverAmount(t.periodSales.revenue, t.periodSales.exact?.revenue), format: money }
@@ -267,11 +267,11 @@ function dailyColumns(report: TurnoverReport, daysHaveCostEstimate: boolean, inc
   if (includePeriodTotals) {
     if (report.params.mode !== "money") columns.push(
       { label: "Начальный остаток периода", block: "Итоги периода · не сумма дней", value: () => null, footerOnly: true, footer: t => excelTurnoverAmount(t.openingQty, t.exact?.openingQty) },
-      { label: "Средний остаток периода", block: "Итоги периода · не сумма дней", value: () => null, footerOnly: true, footer: t => excelTurnoverAmount(t.averageQty, t.exact?.averageQty) }
+      { label: "Средний остаток периода", block: "Итоги периода · не сумма дней", value: () => null, footerOnly: true, footer: t => excelTurnoverAmount(t.averageQty, t.exact?.averageQty, 3) }
     );
     if (report.params.mode !== "quantity") columns.push(
       { label: "Стоимость начального остатка периода, ₸", block: "Итоги периода · не сумма дней", value: () => null, footerOnly: true, footer: t => excelTurnoverAmount(t.openingCost, t.exact?.openingCost), format: money },
-      { label: "Средняя стоимость запаса периода, ₸", block: "Итоги периода · не сумма дней", value: () => null, footerOnly: true, footer: t => excelTurnoverAmount(t.averageCost, t.exact?.averageCost), format: money }
+      { label: "Средняя стоимость запаса периода, ₸", block: "Итоги периода · не сумма дней", value: () => null, footerOnly: true, footer: t => excelTurnoverAmount(t.averageCost, t.exact?.averageCost, 2), format: money }
     );
   }
   if (report.params.mode !== "quantity" && (daysHaveCostEstimate || (includePeriodTotals && totalsHaveCostEstimate(report, false)))) {
@@ -335,15 +335,15 @@ async function writeAnalyticalTurnoverWorkbook(report: TurnoverReport, output: W
     if (report.params.mode !== "money") windows.push(
       { label: "Нетто продажи сейчас", block: "Количество", value: r => excelTurnoverAmount(r.window.sales.quantity, r.window.sales.exact?.quantity) },
       { label: "Нетто продажи раньше", block: "Количество", value: r => excelTurnoverAmount(r.window.previousSales.quantity, r.window.previousSales.exact?.quantity) },
-      { label: "Среднедневные продажи сейчас", block: "Количество", value: r => excelTurnoverAmount(r.window.sales.averageDailyQty, r.window.sales.exact?.averageDailyQty) },
-      { label: "Среднедневные продажи раньше", block: "Количество", value: r => excelTurnoverAmount(r.window.previousSales.averageDailyQty, r.window.previousSales.exact?.averageDailyQty) },
+      { label: "Среднедневные продажи сейчас", block: "Количество", value: r => excelTurnoverAmount(r.window.sales.averageDailyQty, r.window.sales.exact?.averageDailyQty, 3) },
+      { label: "Среднедневные продажи раньше", block: "Количество", value: r => excelTurnoverAmount(r.window.previousSales.averageDailyQty, r.window.previousSales.exact?.averageDailyQty, 3) },
       { label: "Изменение количества, % / статус", block: "Количество", value: r => changeValue(r.window.quantityChange, includeIncomplete), format: percent }
     );
     if (report.params.mode !== "quantity") windows.push(
       { label: "Себестоимость продаж сейчас, ₸", block: "Себестоимость", value: r => excelTurnoverAmount(r.window.sales.cost, r.window.sales.exact?.cost), format: money },
       { label: "Себестоимость продаж раньше, ₸", block: "Себестоимость", value: r => excelTurnoverAmount(r.window.previousSales.cost, r.window.previousSales.exact?.cost), format: money },
-      { label: "Среднедневная себестоимость сейчас, ₸", block: "Себестоимость", value: r => excelTurnoverAmount(r.window.sales.averageDailyCost, r.window.sales.exact?.averageDailyCost), format: money },
-      { label: "Среднедневная себестоимость раньше, ₸", block: "Себестоимость", value: r => excelTurnoverAmount(r.window.previousSales.averageDailyCost, r.window.previousSales.exact?.averageDailyCost), format: money },
+      { label: "Среднедневная себестоимость сейчас, ₸", block: "Себестоимость", value: r => excelTurnoverAmount(r.window.sales.averageDailyCost, r.window.sales.exact?.averageDailyCost, 2), format: money },
+      { label: "Среднедневная себестоимость раньше, ₸", block: "Себестоимость", value: r => excelTurnoverAmount(r.window.previousSales.averageDailyCost, r.window.previousSales.exact?.averageDailyCost, 2), format: money },
       { label: "Изменение себестоимости, % / статус", block: "Себестоимость", value: r => changeValue(r.window.costChange, includeIncomplete), format: percent },
       { label: "Розничная выручка сейчас, ₸", block: "Выручка отдельно", value: r => excelTurnoverAmount(r.window.sales.revenue, r.window.sales.exact?.revenue), format: money },
       { label: "Розничная выручка раньше, ₸", block: "Выручка отдельно", value: r => excelTurnoverAmount(r.window.previousSales.revenue, r.window.previousSales.exact?.revenue), format: money }

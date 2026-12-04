@@ -1,9 +1,9 @@
-import { exactTurnoverRatios, hasKnownTurnoverUnit } from "../../api/src/services/turnover-domain";
-import { D, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, turnoverAmounts, type Decimal } from "../../api/src/services/turnover-decimal";
-import { turnoverUnitDisplayName } from "../../api/src/services/turnover-presentation";
-import type { TurnoverPreviewRow } from "./api";
+import { exactTurnoverRatios, hasKnownTurnoverUnit } from "./turnover-domain.js";
+import { ZERO_AMOUNT as zero, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, turnoverAmounts, type Decimal } from "./turnover-decimal.js";
+import { turnoverUnitDisplayName } from "./turnover-presentation.js";
+import type { TurnoverRow } from "./turnover-types.js";
 
-export function previewUnitKey(row: TurnoverPreviewRow): string | null {
+export function previewUnitKey(row: Pick<TurnoverRow, "unit" | "daily">): string | null {
   const key = row.daily[0]?.unitKey;
   if (key?.startsWith("unknown:") || (!key && !hasKnownTurnoverUnit(row.unit))) return null;
   return /^шт\.?$/iu.test(turnoverUnitDisplayName(row.unit, key)) ? "unit:pieces" : key ?? row.unit;
@@ -11,7 +11,8 @@ export function previewUnitKey(row: TurnoverPreviewRow): string | null {
 
 type ExactFields = { exact?: Partial<Record<string, string>> };
 type Series = { daily: (Decimal | null)[]; sales: Decimal | null; unit: string };
-const zero = new D(0);
+type MoneyDay = { date: string; quantity: null; stockCost: number | null; stockCostEstimated?: boolean;
+  exact?: Partial<Record<"stockCost", string>> };
 
 export type PreviewMoney = ExactFields & {
   averageCost: number | null; periodSales: ExactFields & { cost: number | null; estimated?: true };
@@ -20,13 +21,14 @@ export type PreviewMoney = ExactFields & {
 };
 
 export function previewMoneyTotals(
-  rows: readonly TurnoverPreviewRow[], start: number, end: number, dates: readonly string[], complete?: PreviewMoney
-): PreviewMoney {
+  rows: readonly Pick<TurnoverRow, "periodSales" | "daily">[], start: number, end: number, dates: readonly string[],
+  complete?: PreviewMoney, includeCalendar = false
+): PreviewMoney & { calendar?: MoneyDay[] } {
   const needsStock = (complete?.exact?.averageCost ?? complete?.averageCost) == null;
   const needsSales = (complete?.periodSales.exact?.cost ?? complete?.periodSales.cost) == null;
   if (complete && !needsStock && !needsSales) return complete;
 
-  const stock = needsStock ? dates.map(() => ({ cost: zero, estimated: false })) : [];
+  const stock = needsStock ? dates.map(() => ({ cost: zero, estimated: false, missing: false })) : [];
   let missingStock = false, hasPricedStock = false;
   let missingSales = false, hasPricedSales = false, salesEstimated = false;
   let sales = zero;
@@ -46,9 +48,9 @@ export function previewMoneyTotals(
       const sample = samples[day]?.date === dates[day] ? samples[day] : undefined;
       if (needsStock) {
         const cost = sample ? getTurnoverAmount(sample, "stockCost") : null;
-        if (cost === null) missingStock = true;
+        const daily = stock[day]!;
+        if (cost === null) missingStock = daily.missing = true;
         else {
-          const daily = stock[day]!;
           daily.cost = addTurnoverAmounts(daily.cost, cost)!;
           daily.estimated ||= sample?.stockCostEstimated === true;
           hasPricedStock ||= !cost.isZero();
@@ -77,6 +79,10 @@ export function previewMoneyTotals(
       ? { ...complete.periodSales.exact, ...salesFields.exact } : salesFields.exact ?? complete?.periodSales.exact,
       ...(cost !== null && (needsSales ? salesEstimated : complete?.periodSales.estimated) ? { estimated: true as const } : {}) },
     partialStockCost, partialSalesCost,
+    ...(includeCalendar ? { calendar: stock.map(({ cost, estimated, missing }, index) => ({
+      date: dates[index]!, quantity: null, ...turnoverAmounts({ stockCost: missing ? null : cost }),
+      ...(estimated && !missing ? { stockCostEstimated: true } : {})
+    })) } : {}),
     stockCostEstimated: needsStock ? averageCost !== null && stock.some(day => day.estimated && day.cost.gt(0)) : complete?.stockCostEstimated,
     turnoverCostDays: partialStockCost || partialSalesCost ? null
       : complete ? complete.turnoverCostDays : exactTurnoverRatios(cost, averageCost, dates.length).days
@@ -84,7 +90,9 @@ export function previewMoneyTotals(
 }
 
 /** Reduce the original group, not the rows shown by the preview filter. */
-export function categoryPreviewTotals(rows: readonly TurnoverPreviewRow[], start: number, end: number, dates: readonly string[]) {
+export function categoryPreviewTotals(
+  rows: readonly Pick<TurnoverRow, "unit" | "periodSales" | "daily">[], start: number, end: number, dates: readonly string[], moneyCalendar = false
+) {
   const units = new Map<string, Series>();
   for (let index = start; index < end; index++) {
     const row = rows[index]!;
@@ -112,9 +120,11 @@ export function categoryPreviewTotals(rows: readonly TurnoverPreviewRow[], start
       periodSales: { ...turnoverAmounts({ quantity: sales }), cost: null },
       turnoverQty: coefficient, turnoverQtyDays: days, turnoverCost: null, turnoverCostDays: null };
   }).sort((left, right) => left.unit.localeCompare(right.unit, "ru") || left.unitKey.localeCompare(right.unitKey));
-  const money = previewMoneyTotals(rows, start, end, dates);
-  return { total: { ...money, unit: null, daily: [], averageQty: null, turnoverQty: null,
-    turnoverCost: null, turnoverQtyDays: null, periodSales: { ...money.periodSales, quantity: null } }, byUnit };
+  const { calendar, ...money } = previewMoneyTotals(rows, start, end, dates, undefined, moneyCalendar);
+  const ratio = !moneyCalendar || money.partialStockCost || money.partialSalesCost ? null
+    : exactTurnoverRatios(getTurnoverAmount(money.periodSales, "cost"), getTurnoverAmount(money, "averageCost"), dates.length).coefficient;
+  return { total: { ...money, unit: null, daily: calendar ?? [], averageQty: null, turnoverQty: null,
+    turnoverCost: ratio, turnoverQtyDays: null, periodSales: { ...money.periodSales, quantity: null } }, byUnit };
 }
 
 export type IdleTotals = ExactFields & {
@@ -136,7 +146,10 @@ export function idleShare(idle: number, skus: number): number | null {
 }
 
 /** Reduce the original rows of one scope; unknown stock values are never turned into zeros. */
-export function previewIdleTotals(rows: readonly TurnoverPreviewRow[], start: number, end: number): IdleTotals {
+export function previewIdleTotals(
+  rows: readonly Pick<TurnoverRow, "unit" | "daily" | "idleStock" | "exact" | "closingQty" | "closingCost" | "closingCostEstimated">[],
+  start: number, end: number
+): IdleTotals {
   const units = new Map<string, { unit: string; quantity: Decimal | null }>();
   let idle = 0, unknownUnit = 0, cost = zero, pricedRows = 0, unpricedRows = 0, estimated = false;
   for (let index = start; index < end; index++) {
