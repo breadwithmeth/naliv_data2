@@ -278,17 +278,17 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   const costColumns = money ? [] : [
     { label: "Средний запас, ₸", width: 26, numFmt: MONEY_FORMAT },
     { label: "Себестоимость продаж, ₸", width: 26, numFmt: MONEY_FORMAT },
-    { label: "Дни оборота по себестоимости", width: 19, numFmt: "#,##0.00" }
+    { label: "Коэффициент оборачиваемости по себестоимости", width: 19, numFmt: "0.00" }
   ];
   const firstCost = identity.length + columns.length + 1;
-  const cost = { stock: firstCost, sales: firstCost + 1, days: firstCost + 2 };
+  const cost = { stock: firstCost, sales: firstCost + 1, coefficient: firstCost + 2 };
   const totalsMoney = money
-    ? { stock: metric("average"), sales: metric("sales"), costDays: metric("turnoverDays") }
-    : { stock: cost.stock, sales: cost.sales, costDays: cost.days };
+    ? { stock: metric("average"), sales: metric("sales"), coefficient: metric("coefficient") }
+    : { stock: cost.stock, sales: cost.sales, coefficient: cost.coefficient };
   // The totals grid gives every unit its own column: under the metric columns first,
   // then in extra columns after the cost columns when a report has more units.
   const metricColumns = columns.flatMap((column, index) => column.kind === "day" ? [] : [firstDay + index])
-    .filter(index => index !== totalsMoney.stock && index !== totalsMoney.sales && index !== totalsMoney.costDays);
+    .filter(index => index !== totalsMoney.stock && index !== totalsMoney.sales && index !== totalsMoney.coefficient);
   const extraUnits = Math.max(0, new Set(report.rows.map(previewUnitKey)).size - metricColumns.length);
   const firstExtra = firstCost + costColumns.length;
   const unitColumns = [...metricColumns, ...Array.from({ length: extraUnits }, (_, index) => firstExtra + index)];
@@ -344,15 +344,16 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
       const stock = excelTurnoverAmount(entry.row.averageCost, entry.row.exact?.averageCost, 2);
       row.getCell(cost.stock).value = stock ?? unavailable;
       row.getCell(cost.sales).value = salesCost ?? unavailable;
-      const daysCell = row.getCell(cost.days);
-      if (source.idleStock) daysCell.value = TURNOVER_IDLE_LABEL;
-      else if (typeof stock === "number" && typeof salesCost === "number" && !entry.partialSales) {
+      // Same rule as the quantity coefficient: sales / average stock, here both in ₸.
+      const coefficientCell = row.getCell(cost.coefficient);
+      if (typeof stock === "number" && typeof salesCost === "number" && !entry.partialSales) {
         const sales = `${columnLetter(cost.sales)}${row.number}`, average = `${columnLetter(cost.stock)}${row.number}`;
-        daysCell.value = {
-          formula: `IFERROR(IF(AND(ISNUMBER(${sales}),ISNUMBER(${average}),${sales}>0),${refs.periodDays}${row.number}*${average}/${sales},${missing}),${missing})`,
-          result: entry.row.turnoverCostDays ?? unavailable ?? ""
+        coefficientCell.value = {
+          formula: `IFERROR(IF(AND(ISNUMBER(${sales}),ISNUMBER(${average}),${sales}>=0,${average}>0),${sales}/${average},${missing}),${missing})`,
+          result: entry.row.turnoverCost ?? unavailable ?? ""
         };
-      } else daysCell.value = entry.row.turnoverCostDays ?? unavailable;
+      } else coefficientCell.value = entry.partialSales ? unavailable : entry.row.turnoverCost ?? unavailable;
+      styleTurnoverCoefficient(coefficientCell, entry.partialSales ? null : entry.row.turnoverCost);
     }
     row.getCell(idColumn).value = row.number;
     summary.product(row, source, contribution);
@@ -384,7 +385,10 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
     }
   }
   sheet.autoFilter = `A1:${columnLetter(idColumn)}${lastProduct}`;
-  if (firstProduct) formatTurnoverCoefficientRange(sheet, refs.coefficient, firstProduct, lastProduct);
+  if (firstProduct) {
+    formatTurnoverCoefficientRange(sheet, refs.coefficient, firstProduct, lastProduct);
+    if (!money) formatTurnoverCoefficientRange(sheet, columnLetter(cost.coefficient), firstProduct, lastProduct);
+  }
   summary.finish();
   await finishSheet(workbook, sheet, signal);
 }

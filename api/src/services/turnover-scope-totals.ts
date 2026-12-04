@@ -16,7 +16,7 @@ type MoneyDay = { date: string; quantity: null; stockCost: number | null; stockC
 
 export type PreviewMoney = ExactFields & {
   averageCost: number | null; periodSales: ExactFields & { cost: number | null; estimated?: true };
-  turnoverCostDays: number | null; stockCostEstimated?: boolean;
+  turnoverCost: number | null; turnoverCostDays: number | null; stockCostEstimated?: boolean;
   partialStockCost?: boolean; partialSalesCost?: boolean;
 };
 
@@ -81,6 +81,8 @@ export function previewMoneyTotals(
   const cost = needsSales ? (hasPricedSales || !missingSales ? sales : null) : getTurnoverAmount(complete!.periodSales, "cost");
   const partialStockCost = averageCost !== null && needsStock && (complete !== undefined || missingStock);
   const partialSalesCost = cost !== null && needsSales && (complete !== undefined || missingSales);
+  const partial = partialStockCost || partialSalesCost;
+  const ratios = !partial && !complete ? exactTurnoverRatios(cost, averageCost, dates.length) : null;
   const stockFields = turnoverAmounts({ averageCost }), salesFields = turnoverAmounts({ cost });
   return {
     ...stockFields, exact: stockFields.exact && complete?.exact ? { ...complete.exact, ...stockFields.exact } : stockFields.exact ?? complete?.exact,
@@ -93,8 +95,8 @@ export function previewMoneyTotals(
       ...(estimated && !missing ? { stockCostEstimated: true } : {})
     })) } : {}),
     stockCostEstimated: needsStock ? averageCost !== null && stock.some(day => day.estimated && day.cost.gt(0)) : complete?.stockCostEstimated,
-    turnoverCostDays: partialStockCost || partialSalesCost ? null
-      : complete ? complete.turnoverCostDays : exactTurnoverRatios(cost, averageCost, dates.length).days
+    turnoverCost: partial ? null : complete?.turnoverCost ?? ratios?.coefficient ?? null,
+    turnoverCostDays: partial ? null : complete?.turnoverCostDays ?? ratios?.days ?? null
   };
 }
 
@@ -130,10 +132,8 @@ export function categoryPreviewTotals(
       turnoverQty: coefficient, turnoverQtyDays: days, turnoverCost: null, turnoverCostDays: null };
   }).sort((left, right) => left.unit.localeCompare(right.unit, "ru") || left.unitKey.localeCompare(right.unitKey));
   const { calendar, ...money } = previewMoneyTotals(rows, start, end, dates, undefined, moneyCalendar);
-  const ratio = !moneyCalendar || money.partialStockCost || money.partialSalesCost ? null
-    : exactTurnoverRatios(getTurnoverAmount(money.periodSales, "cost"), getTurnoverAmount(money, "averageCost"), dates.length).coefficient;
   return { total: { ...money, unit: null, daily: calendar ?? [], averageQty: null, turnoverQty: null,
-    turnoverCost: ratio, turnoverQtyDays: null, periodSales: { ...money.periodSales, quantity: null } }, byUnit };
+    turnoverQtyDays: null, periodSales: { ...money.periodSales, quantity: null } }, byUnit };
 }
 
 export type IdleTotals = ExactFields & {

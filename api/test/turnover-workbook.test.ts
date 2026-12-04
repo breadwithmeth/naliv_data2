@@ -115,7 +115,7 @@ const emptyAmount = "—";
 const stockCostHeader = "Средний запас, ₸";
 const calculationCostHeader = "Себестоимость продаж, ₸";
 const calculationQtyHeader = "Продажи за период";
-const costDaysHeader = "Дни оборота по себестоимости";
+const costCoefficientHeader = "Коэффициент оборачиваемости по себестоимости";
 const notCalculated = "Не рассчитано";
 const moneyFormat = '#,##0.00" ₸"';
 
@@ -136,7 +136,8 @@ function productCell(row: ExcelJS.Row, label: string) {
   return row.getCell(headerColumn(row.worksheet, label));
 }
 
-function assertDays(cell: ExcelJS.Cell, expected: number | string) {
+function assertCoefficient(cell: ExcelJS.Cell, expected: number | string) {
+  assert.equal(cell.numFmt, "0.00");
   const actual = cached(cell);
   if (typeof expected !== "number") {
     assert.equal(actual, expected);
@@ -160,19 +161,19 @@ function totalsGrid(sheet: ExcelJS.Worksheet, units: readonly string[] = ["л"])
   const start = headerColumn(sheet, money ? "Сумма остатков за период, ₸" : "Сумма остатков за период");
   const stock = headerColumn(sheet, money ? "Средний товарный запас, ₸" : stockCostHeader);
   const cost = headerColumn(sheet, calculationCostHeader);
-  const days = headerColumn(sheet, money ? "Дни оборота" : costDaysHeader);
+  const coefficient = headerColumn(sheet, money ? "Коэффициент оборачиваемости" : costCoefficientHeader);
   const metricSlots = Array.from({ length: 6 }, (_, i) => start + i);
-  const unitSlots = metricSlots.filter(col => col !== stock && col !== cost && col !== days);
+  const unitSlots = metricSlots.filter(col => col !== stock && col !== cost && col !== coefficient);
   const end = filterEnd(sheet);
   assert.ok(!sheet.findRow(end + 1)?.hasValues, "one physical blank row keeps the grid outside AutoFilter");
   assert.equal(sheet.getRow(end + 2).getCell(1).value, "Итоги");
   const header = sheet.getRow(end + 3);
   const unitColumns = units.map((unit, i) => {
-    const column = unitSlots[i] ?? days + 1 + i - unitSlots.length;
+    const column = unitSlots[i] ?? start + (money ? 6 : 9) + i - unitSlots.length;
     return [column, `Продано, ${unit}`] as const;
   });
   const layout: (readonly [number, string])[] = [[category, "Категория"], [idle, "ТБД"],
-    ...unitColumns, [stock, stockCostHeader], [cost, calculationCostHeader], [days, costDaysHeader]];
+    ...unitColumns, [stock, stockCostHeader], [cost, calculationCostHeader], [coefficient, costCoefficientHeader]];
   if (split) layout.unshift([1, "Магазин"]);
   const headings: [number, ExcelJS.CellValue][] = [];
   header.eachCell((cell, column) => headings.push([column, cell.value]));
@@ -193,12 +194,12 @@ function totalsGrid(sheet: ExcelJS.Worksheet, units: readonly string[] = ["л"])
       assert.notEqual(cell.alignment.wrapText, true);
     }
     assert.equal(row.getCell(idle).alignment.horizontal, "left");
-    for (const col of [stock, cost, days, ...unitColumns.map(([col]) => col)]) {
+    for (const col of [stock, cost, coefficient, ...unitColumns.map(([col]) => col)]) {
       assert.equal(row.getCell(col).alignment.horizontal, "right");
     }
     return { row, label, store: split ? row.getCell(1).value : null, idle: row.getCell(idle),
       quantities: unitColumns.map(([col]) => row.getCell(col)), stock: row.getCell(stock),
-      cost: row.getCell(cost), days: row.getCell(days) };
+      cost: row.getCell(cost), coefficient: row.getCell(coefficient) };
   });
   const grand = totals.at(-1)!;
   assert.equal(totals.filter(total => total.label === visibleSubtotal).length, 1);
@@ -219,6 +220,7 @@ function filterFixture(profile: "sample" | "summary" = "summary", edge = false):
     rootGroupName: string, unit: string, unitKey: string, quantity: number, cost: number | null): TurnoverRow => ({
     ...row, key: `${storeKey}:${key}`, sku: key, name, storeKey, storeName, rootGroupKey, rootGroupName,
     categoryKey: rootGroupKey, categoryName: rootGroupName, unit,
+    turnoverCost: cost !== null && cost >= 0 ? cost / 150 : null,
     periodSales: { ...sales, quantity, cost, revenue: 98765 },
     daily: row.daily.map((day, i) => ({
       ...day, unit, unitKey, salesQty: i === 0 ? quantity : 0, salesCost: cost === null ? null : i === 0 ? cost : 0
@@ -424,10 +426,10 @@ test("standard exports retain signed estimated sales but omit estimate markers f
     assert.equal(cached(productCell(namedRow(sheet, "Бухгалтерская себестоимость"), calculationCostHeader)), 120);
     const { grand } = totalsGrid(sheet);
     assert.match(String(cached(grand.cost)), /^Частично:\s*107[,.]66\s*₸$/u);
-    assert.equal(cached(grand.days), notCalculated);
+    assertCoefficient(grand.coefficient, notCalculated);
     if (mode !== "money") {
       assert.equal(cached(productCell(product, calculationQtyHeader)), 12);
-      assertBodyFilter(sheet, headerColumn(sheet, costDaysHeader), namedRow(sheet, "Бухгалтерская себестоимость").number);
+      assertBodyFilter(sheet, headerColumn(sheet, costCoefficientHeader), namedRow(sheet, "Бухгалтерская себестоимость").number);
     }
   }
 });
@@ -508,7 +510,7 @@ test("Excel keeps unsafe decimals as exact text without replacing unaffected for
   const { grand } = totalsGrid(main);
   assert.match(String(cached(grand.cost)), /^1250000000000875[,.]16\s*₸$/u);
   assert.equal(cached(grand.stock), notCalculated, "Excel cannot calculate this daily average to the cent");
-  assert.equal(cached(grand.days), notCalculated);
+  assertCoefficient(grand.coefficient, notCalculated);
 
   report.params.mode = "quantity";
   const quantitySheet = standardSheet(await load(report));
@@ -517,7 +519,7 @@ test("Excel keeps unsafe decimals as exact text without replacing unaffected for
   assert.equal(productCell(quantityProduct, calculationCostHeader).value, salesCost);
   const quantityGrand = totalsGrid(quantitySheet).grand;
   assert.equal(cached(quantityGrand.stock), notCalculated);
-  assert.equal(cached(quantityGrand.days), notCalculated);
+  assertCoefficient(quantityGrand.coefficient, notCalculated);
   report.params.mode = "money";
 
   report.params.profile = "full";
@@ -613,16 +615,16 @@ test("quantity turnover is independent of valuation and partial sales cost never
   assert.equal(cached(productCell(valuedProduct, stockCostHeader)), 300);
   for (const product of [complete, partial]) assert.equal(cached(productCell(namedRow(main, product.name), calculationCostHeader)), 900);
   assertPartialProductCost(productCell(namedRow(main, noCost.name), calculationCostHeader), 20);
-  assertDays(productCell(valuedProduct, costDaysHeader), 1);
+  assertCoefficient(productCell(valuedProduct, costCoefficientHeader), 3);
   for (const product of [partial, noCost]) {
-    assert.ok([null, "", "n/a"].includes(cached(productCell(namedRow(main, product.name), costDaysHeader)) as string | null));
+    assert.ok([null, "", "n/a"].includes(cached(productCell(namedRow(main, product.name), costCoefficientHeader)) as string | null));
   }
   const { grand } = totalsGrid(main);
   assert.equal(cached(grand.cost), "Частично: 1\u00a0820,00\u00a0₸",
     "the known subtotal excludes unvalued sales and retail revenue");
   assert.equal(cached(grand.stock), "Частично: 600,00\u00a0₸",
     "known daily sums are 300, 300 and 1500; endpoints count half");
-  assert.equal(cached(grand.days), notCalculated);
+  assertCoefficient(grand.coefficient, notCalculated);
   assert.equal(cached(grand.quantities[0]), "120");
   const body = main.getRows(2, filterEnd(main) - 1)!;
   for (const amount of [100, 300, 500, 900, 1234]) {
@@ -653,17 +655,23 @@ test("standard workbook keeps confirmed idle stock without inventing turnover da
   assert.equal(data.getCell(14).value, "Без движения");
   assert.equal(data.getCell(10).result, 15);
   assert.deepEqual([calculationQtyHeader, calculationCostHeader].map(label => cached(productCell(data, label))), [0, 0]);
-  assert.equal(cached(productCell(data, costDaysHeader)), "Без движения");
+  assert.equal(cached(productCell(data, costCoefficientHeader)), null, "idle stock without a valuation still has no denominator");
+
+  report.rows = [{ ...product, averageCost: 150, turnoverCost: 0,
+    daily: row.daily.map(day => ({ ...day, salesQty: 0, salesCost: 0 })) }];
+  const priced = namedRow(standardSheet(await load(report)), product.name);
+  assert.equal(priced.getCell(14).value, "Без движения", "quantity days retain their idle label");
+  assertCoefficient(productCell(priced, costCoefficientHeader), 0);
 });
 
 test("standard XLSX keeps only products in the filter and one compact totals grid after them", async () => {
   const expected = [
-    ["Астана", "Кофе", 150, 12000, 3 * 150 / 12000, "0 из 1 (0%)", ["3,5", emptyAmount]],
-    ["Астана", "Чай", 150, 0, emptyAmount, "1 из 1 (100%)", [emptyAmount, "0"]],
-    ["Астана", storeSubtotal, 300, 12000, 3 * 300 / 12000, "1 из 2 (50%)", ["3,5", "0"]],
-    ["Павлодар", "Чай", 150, 4000, 3 * 150 / 4000, "0 из 1 (0%)", [emptyAmount, "2,75"]],
-    ["Павлодар", storeSubtotal, 150, 4000, 3 * 150 / 4000, "0 из 1 (0%)", [emptyAmount, "2,75"]],
-    [null, visibleSubtotal, 450, 16000, 3 * 450 / 16000, "1 из 3 (33,33%)", ["3,5", "2,75"]]
+    ["Астана", "Кофе", 150, 12000, 12000 / 150, "0 из 1 (0%)", ["3,5", emptyAmount]],
+    ["Астана", "Чай", 150, 0, 0, "1 из 1 (100%)", [emptyAmount, "0"]],
+    ["Астана", storeSubtotal, 300, 12000, 12000 / 300, "1 из 2 (50%)", ["3,5", "0"]],
+    ["Павлодар", "Чай", 150, 4000, 4000 / 150, "0 из 1 (0%)", [emptyAmount, "2,75"]],
+    ["Павлодар", storeSubtotal, 150, 4000, 4000 / 150, "0 из 1 (0%)", [emptyAmount, "2,75"]],
+    [null, visibleSubtotal, 450, 16000, 16000 / 450, "1 из 3 (33,33%)", ["3,5", "2,75"]]
   ] as const;
   const sheet = standardSheet(await load(filterFixture(), "turnover-end.xlsx"));
   const body = sheet.getRows(2, filterEnd(sheet) - 1)!;
@@ -686,7 +694,7 @@ test("standard XLSX keeps only products in the filter and one compact totals gri
   assert.deepEqual(totals.map(total => total.row.number), [9, 10, 11, 13, 14, 15]);
   assert.ok(!sheet.findRow(12)?.hasValues, "one blank line separates the two store totals groups");
   for (const [i, total] of totals.entries()) {
-    const [, , stock, cost, days, idle, quantities] = expected[i];
+    const [, , stock, cost, coefficient, idle, quantities] = expected[i];
     assert.equal(total.row.getCell(lastPublic + 1).value, null, "a subtotal must never act as a product");
     assert.equal(total.idle.type, ExcelJS.ValueType.Formula);
     assert.equal(String(cached(total.idle)).replace(".", ","), idle);
@@ -695,8 +703,9 @@ test("standard XLSX keeps only products in the filter and one compact totals gri
     assert.equal(cached(total.cost), cost);
     assert.equal(total.stock.numFmt, moneyFormat);
     assert.equal(total.cost.numFmt, moneyFormat);
-    assert.equal(total.days.numFmt, "#,##0.00");
-    assertDays(total.days, days);
+    assertCoefficient(total.coefficient, coefficient);
+    assert.equal((total.coefficient.fill as ExcelJS.FillPattern).fgColor?.argb,
+      coefficient === 0 ? "FFFEE2E2" : "FFDCFCE7");
   }
   assert.equal(sheetValues(sheet).includes(17001), false, "the grid sums displayed products, not a second server total");
 });
@@ -717,7 +726,7 @@ test("standard XLSX averages daily scope stock before calculating cost turnover"
   assert.deepEqual(totals.map(({ label, stock, cost }) => [label, cached(stock), cached(cost)]), [
     ["Кофе", 120, 12000], ["Чай", 300, 4000], [storeSubtotal, combined, 16000], [visibleSubtotal, combined, 16000]
   ]);
-  for (const total of totals.slice(-2)) assertDays(total.days, 3 * combined / 16000);
+  for (const total of totals.slice(-2)) assertCoefficient(total.coefficient, 16000 / combined);
 });
 
 test("standard XLSX distinguishes signed valued returns, partial amounts and uncertified idle stock", async () => {
@@ -731,10 +740,12 @@ test("standard XLSX distinguishes signed valued returns, partial amounts and unc
     assert.deepEqual(grand.quantities.map(cell => cached(cell)), ["3,5", "1,75"]);
     assert.equal(cached(grand.stock), 750);
     assert.equal(cached(grand.cost), "Частично: 15\u00a0987,50\u00a0₸");
-    assert.equal(cached(grand.days), notCalculated);
+    assertCoefficient(grand.coefficient, notCalculated);
     const returned = namedRow(sheet, "Возврат");
     assert.equal(cached(productCell(returned, calculationQtyHeader)), -1.25);
     assert.equal(cached(productCell(returned, calculationCostHeader)), -12.5);
+    const coefficient = cached(productCell(returned, costCoefficientHeader));
+    assert.ok(coefficient === null || coefficient === "" || coefficient === "n/a", "negative sales do not produce a product coefficient");
   }
 });
 
@@ -771,7 +782,7 @@ test("standard XLSX filter totals preserve the cached exact sum of unsafe money 
   const { grand } = totalsGrid(sheet, ["кг", "шт"]);
   assert.match(String(cached(grand.cost)), /^Частично:\s*9007199254740993[,.]98\s*₸$/u);
   assert.equal(cached(grand.stock), notCalculated);
-  assert.equal(cached(grand.days), notCalculated);
+  assertCoefficient(grand.coefficient, notCalculated);
   assert.equal(productCell(namedRow(sheet, "Кофе"), calculationCostHeader).value, exactCost);
   assert.match(String(cached(grand.quantities[0])), /^1[,.]53$/u);
   assert.equal(cached(productCell(namedRow(sheet, "Чай"), calculationCostHeader)), -0.02);
@@ -801,7 +812,7 @@ test("standard XLSX rounds display to hundredths without changing source, calcul
     assert.equal(cached(grand.cost), 16000.12678);
     const averageStock = 450.032945; // Daily sums: 300.13178, 450, 600; endpoints count half.
     assert.equal(cached(grand.stock), averageStock);
-    assertDays(grand.days, 3 * averageStock / 16000.12678);
+    assertCoefficient(grand.coefficient, 16000.12678 / averageStock);
     assert.deepEqual(grand.quantities.map(cell => cached(cell)), ["1,53", "2"]);
   }
 });
@@ -814,7 +825,7 @@ test("standard totals reserve room for large values revealed after filtering eve
   assert.deepEqual(grand.quantities.map(cell => cached(cell)), ["0", "0"]);
   assert.equal(cached(grand.cost), 0);
   assert.equal(cached(grand.stock), 600);
-  assert.equal(cached(grand.days), emptyAmount);
+  assertCoefficient(grand.coefficient, 0);
   assert.deepEqual(sheet.getRows(2, 4)!.map(product => cached(productCell(product, calculationCostHeader))),
     [wideCosts[0], -wideCosts[0], wideCosts[1], -wideCosts[1]]);
 });
@@ -870,7 +881,7 @@ test("the standard grid sums displayed products in either mode instead of server
     assert.equal(cached(grand.quantities[0]), "12");
     assert.equal(cached(grand.stock), 150);
     assert.equal(cached(grand.cost), 120);
-    assertDays(grand.days, 3.75);
+    assertCoefficient(grand.coefficient, 0.8);
     for (const excluded of [1250, 1777]) {
       assert.ok(!sheetValues(sheet).includes(excluded), "neither a server aggregate nor retail revenue replaces displayed cost");
     }
@@ -895,7 +906,7 @@ test("standard totals keep displayed mixed units separate and preserve signed an
     assert.ok(!sheetValues(sheet).some(value => typeof value === "string" && value.includes(litreKey)));
     assert.deepEqual(grand.quantities.map(cell => cached(cell)), ["0", "-3"]);
     assert.equal(cached(grand.cost), -30);
-    assert.equal(cached(grand.days), emptyAmount);
+    assertCoefficient(grand.coefficient, emptyAmount);
 
     report.rows.push({ ...row, key: "unknown", name: "Неизвестное количество", unit: "шт",
       periodSales: { ...sales, quantity: null } });
@@ -967,7 +978,7 @@ test("standard workbook preserves compact headers, guarded half dates and same-r
         money ? "Сумма остатков за период, ₸" : "Сумма остатков за период",
         money ? "Средний товарный запас, ₸" : "Средний товарный запас",
         "Коэффициент оборачиваемости", "Дней в периоде", money ? calculationCostHeader : calculationQtyHeader, "Дни оборота",
-        ...(money ? [] : [stockCostHeader, calculationCostHeader, costDaysHeader])]);
+        ...(money ? [] : [stockCostHeader, calculationCostHeader, costCoefficientHeader])]);
     const product = namedRow(main, row.name);
     const n = product.number;
     assert.equal(n, 2, "the product follows the original column headings directly");
@@ -986,10 +997,11 @@ test("standard workbook preserves compact headers, guarded half dates and same-r
     if (!money) {
       assert.equal(cached(product.getCell("O")), 150);
       assert.equal(cached(product.getCell("P")), 120);
-      const days = product.getCell("Q");
-      assert.equal(days.type, ExcelJS.ValueType.Formula);
-      for (const column of ["L", "O", "P"]) assert.match(days.formula!, new RegExp(`\\b${column}${n}\\b`));
-      assertDays(days, 3.75);
+      const coefficient = product.getCell("Q");
+      assert.equal(coefficient.type, ExcelJS.ValueType.Formula);
+      assert.match(coefficient.formula!, new RegExp(`P${n}>=0,O${n}>0\\),P${n}/O${n}`));
+      assert.doesNotMatch(coefficient.formula!, new RegExp(`\\bL${n}\\b`), "no period-days factor");
+      assertCoefficient(coefficient, 0.8);
     }
     assert.equal(main.pageSetup.orientation, "landscape");
     assert.equal(main.pageSetup.paperSize, 9);
@@ -1113,7 +1125,7 @@ test("the standard filter and totals include a real product named ИТОГО", a
   assert.equal(cached(totalsGrid(main).grand.quantities[0]), "100");
 });
 
-test("coefficient rules cover products and analytical totals, not turnover days or the standard summary grid", async () => {
+test("coefficient bands cover quantity and cost products and totals without coloring turnover days", async () => {
   for (const profile of ["sample", "summary"] as const) {
     const report = fixture("both");
     report.params.profile = profile;
@@ -1138,6 +1150,25 @@ test("coefficient rules cover products and analytical totals, not turnover days 
     const zip = await JSZip.loadAsync(bytes);
     const xml = await zip.file(`xl/worksheets/sheet${main.id}.xml`)!.async("string");
     if (profile === "sample") assert.match(String(main.getCell("K1").note), /Плохо .* Средне .* Хорошо/);
+    if (profile === "sample") {
+      const costColumn = headerColumn(main, costCoefficientHeader);
+      const letter = main.getColumn(costColumn).letter;
+      const { totals } = totalsGrid(main);
+      for (let i = 0; i < values.length; i++) {
+        const cell = products[i].getCell(costColumn);
+        assert.equal((cell.fill as ExcelJS.FillPattern)?.fgColor?.argb, colors[i]);
+      }
+      for (const [start, end] of [[first, products.at(-1)!.number], [totals[0].row.number, totals.at(-1)!.row.number]]) {
+        const cell = `${letter}${start}`;
+        const markup = new RegExp(`<conditionalFormatting sqref="${cell}:${letter}${end}">([\\s\\S]*?)</conditionalFormatting>`).exec(xml);
+        assert.ok(markup, `cost coefficient rules must apply to ${cell}:${letter}${end}`);
+        for (const formula of [`AND(ISNUMBER(${cell}),${cell}&gt;=0,${cell}&lt;2)`,
+          `AND(ISNUMBER(${cell}),${cell}&gt;=2,${cell}&lt;3)`, `AND(ISNUMBER(${cell}),${cell}&gt;=3)`,
+          `IFERROR(OR(NOT(ISNUMBER(${cell})),${cell}&lt;0),TRUE)`]) {
+          assert.ok(markup[1].includes(formula), `${cell}: missing coefficient band ${formula}`);
+        }
+      }
+    }
     for (const [coefficient, days] of columns) {
       for (let i = 0; i < values.length; i++) {
         const cell = products[i].getCell(coefficient);
@@ -1340,7 +1371,7 @@ test("analytical projected totals keep server values while standard totals use o
     if (profile === "sample") {
       const { grand } = totalsGrid(emptyMain, []);
       assert.equal(cached(grand.idle), "Нет позиций");
-      assert.deepEqual([grand.stock, grand.cost, grand.days].map(cell => cached(cell)), [emptyAmount, emptyAmount, emptyAmount]);
+      assert.deepEqual([grand.stock, grand.cost, grand.coefficient].map(cell => cached(cell)), [emptyAmount, emptyAmount, emptyAmount]);
     }
     else assert.equal(emptyMain.lastRow!.getCell(salesColumn).value, null);
     for (const sheet of empty.worksheets) assert.equal(sheetValues(sheet).includes("n/a"), false);
@@ -1477,7 +1508,7 @@ test("standard grid keeps keyed and unknown groups separate without store scopes
     const { totals, grand } = totalsGrid(empty, []);
     assert.equal(totals.length, 1);
     assert.equal(cached(grand.idle), "Нет позиций");
-    assert.deepEqual([grand.stock, grand.cost, grand.days].map(cell => cached(cell)), [emptyAmount, emptyAmount, emptyAmount]);
+    assert.deepEqual([grand.stock, grand.cost, grand.coefficient].map(cell => cached(cell)), [emptyAmount, emptyAmount, emptyAmount]);
   }
 });
 

@@ -1,4 +1,5 @@
 import type ExcelJS from "exceljs";
+import { formatTurnoverCoefficientRange, styleTurnoverCoefficient } from "./turnover-coefficient-workbook.js";
 import { D, ZERO_AMOUNT, addTurnoverAmounts, amountNumber, chronologicalTurnoverStock, getTurnoverAmount, type Decimal } from "./turnover-decimal.js";
 import { TurnoverExactFilterAmounts } from "./turnover-exact-filter-amounts.js";
 import { turnoverUnitDisplayName, turnoverUnitLabels } from "./turnover-presentation.js";
@@ -14,7 +15,7 @@ const EMPTY = "Нет позиций";
 const CURRENCY = "₸";
 const MONEY_SUFFIX = `${NBSP}${CURRENCY}`;
 const AMOUNT_FORMAT = '#,##0.00" ₸"';
-const DAYS_FORMAT = "#,##0.00";
+const COEFFICIENT_FORMAT = "0.00";
 const STOCK_CENTS_BITS = 53;
 const STOCK_LIMIT = new D(2 ** STOCK_CENTS_BITS).div(100);
 const UNSAFE_STOCK_PEAK = new D("1e16");
@@ -35,13 +36,13 @@ type Scope = Bounds & {
 type NamedScope = { label: string; scope: Scope };
 type StoreScope = { categories: Map<string | null, NamedScope>; total?: NamedScope };
 type Layout = { store?: number; category: number; idle: number; units: readonly number[];
-  stock: number; sales: number; costDays: number };
+  stock: number; sales: number; coefficient: number };
 type Sale = { value: Decimal | null; partial: boolean; estimated: boolean; priced: boolean };
 type Measure = { value: CellResult; formula: string };
 type MoneyMeasure = Measure & { raw: string; complete: string; numeric: number | null };
 type GridValue = string | Measure;
 type GridValues = { store?: string; category: string; idle: GridValue; unit: (slot: number) => GridValue;
-  stock: GridValue; sales: GridValue; costDays: GridValue };
+  stock: GridValue; sales: GridValue; coefficient: GridValue };
 type GridStyle = "title" | "header" | "category" | "subtotal";
 
 function amount(): Amount {
@@ -275,10 +276,11 @@ export class TurnoverFilterSummary {
     title.height = 21;
     this.display(title, 1, "Итоги", "left", "title");
     title.commit();
-    this.grid(this.sheet.addRow([]), {
+    const header = this.sheet.addRow([]);
+    this.grid(header, {
       store: this.splitStores ? "Магазин" : undefined,
       category: "Категория", idle: "ТБД", unit: slot => `Продано, ${this.unitLabels[slot]}`,
-      stock: "Средний запас, ₸", sales: "Себестоимость продаж, ₸", costDays: "Дни оборота по себестоимости"
+      stock: "Средний запас, ₸", sales: "Себестоимость продаж, ₸", coefficient: "Коэффициент оборачиваемости по себестоимости"
     }, "header");
 
     let first = true;
@@ -288,7 +290,8 @@ export class TurnoverFilterSummary {
       for (const { label, scope } of categories.values()) this.writeScope(scope, label, "category", total?.label);
       if (total) this.writeScope(total.scope, "Итого", "subtotal", total.label);
     }
-    this.writeScope(this.overall, "Всего", "subtotal");
+    const last = this.writeScope(this.overall, "Всего", "subtotal");
+    formatTurnoverCoefficientRange(this.sheet, this.sheet.getColumn(this.layout.coefficient).letter, header.number + 1, last);
   }
 
   private helper(row: ExcelJS.Row, offset: number, value: ExcelJS.CellValue) {
@@ -319,8 +322,8 @@ export class TurnoverFilterSummary {
     const row = this.sheet.addRow([]);
     if (!entry.count) {
       this.grid(row, { store, category, idle: entry.membership ? EXCLUDED : EMPTY, unit: () => EXCLUDED,
-        stock: EXCLUDED, sales: EXCLUDED, costDays: EXCLUDED }, style);
-      return;
+        stock: EXCLUDED, sales: EXCLUDED, coefficient: EXCLUDED }, style);
+      return row.number;
     }
     const count = this.ref(summaryField.count, row.number);
     const eligible = this.eligible(entry);
@@ -331,16 +334,17 @@ export class TurnoverFilterSummary {
       store, category,
       idle: this.idle(entry, count, eligible),
       unit: slot => this.quantity(row, entry, slot),
-      stock, sales, costDays: this.costDays(count, stock, sales)
+      stock, sales, coefficient: this.coefficient(count, stock, sales)
     }, style);
+    return row.number;
   }
 
   private grid(row: ExcelJS.Row, values: GridValues, style: GridStyle) {
-    const { store, category, idle, units, stock, sales, costDays } = this.layout;
+    const { store, category, idle, units, stock, sales, coefficient } = this.layout;
     if (store !== undefined && values.store !== undefined) this.display(row, store, values.store, "left", style);
     this.display(row, category, values.category, "left", style);
     this.display(row, idle, values.idle, "left", style);
-    let last = Math.max(stock, sales, costDays);
+    let last = Math.max(stock, sales, coefficient);
     for (let slot = 0; slot < this.unitLabels.length; slot++) {
       const column = units[slot]!;
       this.display(row, column, values.unit(slot), "right", style);
@@ -348,8 +352,10 @@ export class TurnoverFilterSummary {
     }
     this.display(row, stock, values.stock, "right", style);
     this.display(row, sales, values.sales, "right", style);
-    this.display(row, costDays, values.costDays, "right", style);
+    this.display(row, coefficient, values.coefficient, "right", style);
+    const coefficientCell = row.getCell(coefficient);
     if (style === "header") {
+      coefficientCell.note = "Себестоимость продаж / средний запас, ₸ за период";
       for (let index = store ?? category; index <= last; index++) {
         if (!this.sheet.getColumn(index).hidden) {
           row.getCell(index).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9EAF7" } };
@@ -358,7 +364,9 @@ export class TurnoverFilterSummary {
     } else {
       row.getCell(stock).numFmt = AMOUNT_FORMAT;
       row.getCell(sales).numFmt = AMOUNT_FORMAT;
-      row.getCell(costDays).numFmt = DAYS_FORMAT;
+      coefficientCell.numFmt = COEFFICIENT_FORMAT;
+      const value = typeof values.coefficient === "string" ? values.coefficient : values.coefficient.value;
+      if (typeof value === "number") styleTurnoverCoefficient(coefficientCell, value);
     }
     row.height = style === "header" ? 30 : 15;
     row.commit();
@@ -444,12 +452,12 @@ export class TurnoverFilterSummary {
     return { formula, value, raw, complete, numeric };
   }
 
-  private costDays(count: string, stock: MoneyMeasure, sales: MoneyMeasure): Measure {
+  private coefficient(count: string, stock: MoneyMeasure, sales: MoneyMeasure): Measure {
     const formula = ifNonempty(count,
-      `IF(AND(${stock.complete},${sales.complete}),IF(${sales.raw}>0,${this.periodDays}*${stock.raw}/${sales.raw},${literal(EXCLUDED)}),${literal(NOT_CALCULATED)})`,
+      `IF(AND(${stock.complete},${sales.complete}),IF(AND(${stock.raw}>0,${sales.raw}>=0),${sales.raw}/${stock.raw},${literal(EXCLUDED)}),${literal(NOT_CALCULATED)})`,
       literal(EXCLUDED));
     const value = stock.numeric === null || sales.numeric === null ? NOT_CALCULATED :
-      sales.numeric <= 0 ? EXCLUDED : this.periodDays * stock.numeric / sales.numeric;
+      stock.numeric <= 0 || sales.numeric < 0 ? EXCLUDED : sales.numeric / stock.numeric;
     return { formula, value };
   }
 

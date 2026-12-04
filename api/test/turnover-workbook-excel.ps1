@@ -21,7 +21,7 @@ $itemHeader = 'Номенклатура'
 $mainQty = 'Продажи за период'
 $mainCost = 'Себестоимость продаж, ₸'
 $stockHeader = 'Средний запас, ₸'
-$daysHeader = 'Дни оборота по себестоимости'
+$coefficientHeader = 'Коэффициент оборачиваемости по себестоимости'
 $notCalculated = 'Не рассчитано'
 $noBreakSpace = [string][char]160
 $script:scenarios = 0
@@ -64,11 +64,11 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
         Store = $fields['Магазин']; Group = $fields['Группа'];
         Quantity = $fields[$mainQty]; Cost = $fields[$mainCost]; Money = $Money;
         Stock = if ($Money) { $fields['Средний товарный запас, ₸'] } else { $fields[$stockHeader] };
-        Days = if ($Money) { $fields['Дни оборота'] } else { $fields[$daysHeader] };
+        Coefficient = if ($Money) { $fields['Коэффициент оборачиваемости'] } else { $fields[$coefficientHeader] };
         BodyEnd = $range.Rows.Count;
         ProductNames = $ProductNames; FilterWidth = $width; UsedWidth = $used.Column + $used.Columns.Count - 1;
         Last = $used.Row + $used.Rows.Count - 1 }
-    if (-not $layout.Item -or -not $layout.Group -or -not $layout.Stock -or -not $layout.Cost -or -not $layout.Days) {
+    if (-not $layout.Item -or -not $layout.Group -or -not $layout.Stock -or -not $layout.Cost -or -not $layout.Coefficient) {
         throw "Missing product or cost headings: $($Sheet.Name)"
     }
     Assert-Equal ([bool]$layout.Quantity) (-not $Money) 'only quantity basis has the quantity sales heading'
@@ -77,7 +77,7 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     for ($col = $width; $col -le $layout.UsedWidth; $col++) {
         Assert-Equal $Sheet.Columns.Item($col).EntireColumn.Hidden $true 'sortable ID and calculation helpers stay hidden, with no extra summary columns'
     }
-    foreach ($col in @($layout.Item, $layout.Store, $layout.Group, $layout.Quantity, $layout.Stock, $layout.Cost, $layout.Days)) {
+    foreach ($col in @($layout.Item, $layout.Store, $layout.Group, $layout.Quantity, $layout.Stock, $layout.Cost, $layout.Coefficient)) {
         if ($col) { Assert-Equal $Sheet.Columns.Item($col).Hidden $false "report column $col is visible" }
     }
 
@@ -114,9 +114,9 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     $layout.Idle = $layout.Item
     $layout.TotalStock = $layout.Stock
     $layout.TotalCost = $layout.Cost
-    $layout.TotalDays = $layout.Days
+    $layout.TotalCoefficient = $layout.Coefficient
     $firstMetric = if ($Money) { $fields['Сумма остатков за период, ₸'] } else { $fields['Сумма остатков за период'] }
-    $unitSlots = @($firstMetric..($firstMetric + 5) | Where-Object { $_ -notin @($layout.Stock, $layout.Cost, $layout.Days) })
+    $unitSlots = @($firstMetric..($firstMetric + 5) | Where-Object { $_ -notin @($layout.Stock, $layout.Cost, $layout.Coefficient) })
     $layout.UnitColumns = @($unitSlots | Select-Object -First $units.Count)
     $layout.Title = $layout.BodyEnd + 2
     $layout.SummaryHeader = $layout.BodyEnd + 3
@@ -125,7 +125,7 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     $headers = @{ 'Категория' = $layout.Category; 'ТБД' = $layout.Idle }
     $headers[$stockHeader] = $layout.TotalStock
     $headers[$mainCost] = $layout.TotalCost
-    $headers[$daysHeader] = $layout.TotalDays
+    $headers[$coefficientHeader] = $layout.TotalCoefficient
     for ($i = 0; $i -lt $units.Count; $i++) { $headers["Продано, $($units[$i])"] = $layout.UnitColumns[$i] }
     if ($layout.Store) { $headers['Магазин'] = $layout.Store }
     foreach ($entry in $headers.GetEnumerator()) {
@@ -227,9 +227,7 @@ function Assert-ProductSales($Layout, [string]$Order) {
         Assert-Equal $Layout.Sheet.Cells.Item($row, $Layout.Quantity).Value2 $expected.Qty "quantity remains aligned for $store / $name"
         Assert-Equal $Layout.Sheet.Cells.Item($row, $Layout.Cost).Value2 $expected.Cost "cost remains aligned for $store / $name"
         Assert-Equal $Layout.Sheet.Cells.Item($row, $Layout.Stock).Value2 150 "stock cost remains aligned for $store / $name"
-        if ($expected.Cost -gt 0) {
-            Assert-Days $Layout.Sheet.Cells.Item($row, $Layout.Days) (450 / $expected.Cost) "product cost days remain aligned for $store / $name"
-        }
+        Assert-Coefficient $Layout.Sheet.Cells.Item($row, $Layout.Coefficient) ($expected.Cost / 150) "product cost coefficient remains aligned for $store / $name"
         "$store|$name"
     }
     Assert-Equal ($items -join ';') $Order "$($Layout.Sheet.Name) product order"
@@ -250,13 +248,14 @@ function Assert-Amount($Cell, $Expected, [string]$Context) {
     }
 }
 
-function Assert-Days($Cell, $Expected, [string]$Context) {
+function Assert-Coefficient($Cell, $Expected, [string]$Context) {
+    Assert-Pattern $Cell.NumberFormatLocal "^0${decimalPattern}00$" "$Context two-decimal coefficient format"
     if ($Expected -is [string]) { Assert-Equal $Cell.Value2 $Expected $Context }
     else {
         if ($Cell.Value2 -isnot [double] -or [math]::Abs($Cell.Value2 - $Expected) -gt [math]::Abs($Expected * 1e-12)) {
             throw "$Context`: expected numeric <$Expected>, got <$($Cell.Value2)>"
         }
-        Assert-Pattern $Cell.Text "^-?\d{1,3}(?:${groupPattern}\d{3})*${decimalPattern}\d{2}$" "$Context display with two decimals"
+        Assert-Pattern $Cell.Text "^\d+${decimalPattern}\d{2}$" "$Context display with two decimals"
     }
 }
 
@@ -265,7 +264,7 @@ function Assert-GridRow($Layout, [int]$Row) {
     $line = $Layout.Sheet.Rows.Item($Row).EntireRow
     Assert-Equal $line.Hidden $false "$context visible"
     Assert-Equal $line.RowHeight 15 "$context exactly one line"
-    $metrics = @($Layout.TotalStock, $Layout.TotalCost, $Layout.TotalDays) + $Layout.UnitColumns
+    $metrics = @($Layout.TotalStock, $Layout.TotalCost, $Layout.TotalCoefficient) + $Layout.UnitColumns
     foreach ($col in @($Layout.Store, $Layout.Category, $Layout.Idle) + $metrics) {
         if (-not $col) { continue }
         $cell = $Layout.Sheet.Cells.Item($Row, $col)
@@ -281,14 +280,14 @@ function Assert-GridRow($Layout, [int]$Row) {
     }
 }
 
-function Assert-Total($Layout, [int]$Row, [string]$Scope, $Stock, $Cost, $Days, [string]$Idle, [string[]]$Units) {
+function Assert-Total($Layout, [int]$Row, [string]$Scope, $Stock, $Cost, $Coefficient, [string]$Idle, [string[]]$Units) {
     $sheet = $Layout.Sheet
     $context = "$($sheet.Name) $Scope, row $Row"
     Assert-Label $sheet.Cells.Item($Row, $Layout.Category) $Scope "$context category"
     Assert-Pattern $sheet.Cells.Item($Row, $Layout.Idle).Value2 "^$Idle`$" "$context ТБД"
     Assert-Amount $sheet.Cells.Item($Row, $Layout.TotalStock) $Stock "$context stock cost"
     Assert-Amount $sheet.Cells.Item($Row, $Layout.TotalCost) $Cost "$context sales cost"
-    Assert-Days $sheet.Cells.Item($Row, $Layout.TotalDays) $Days "$context turnover days by cost"
+    Assert-Coefficient $sheet.Cells.Item($Row, $Layout.TotalCoefficient) $Coefficient "$context turnover coefficient by cost"
     Assert-Equal $Units.Count $Layout.UnitColumns.Count "$context one expectation per unit"
     for ($i = 0; $i -lt $Units.Count; $i++) {
         $value = $sheet.Cells.Item($Row, $Layout.UnitColumns[$i]).Value2
@@ -299,7 +298,7 @@ function Assert-Total($Layout, [int]$Row, [string]$Scope, $Stock, $Cost, $Days, 
 
 function Assert-Excluded($Layout, [int[]]$Rows) {
     foreach ($row in $Rows) {
-        foreach ($col in @($Layout.Idle, $Layout.TotalStock, $Layout.TotalCost, $Layout.TotalDays) + $Layout.UnitColumns) {
+        foreach ($col in @($Layout.Idle, $Layout.TotalStock, $Layout.TotalCost, $Layout.TotalCoefficient) + $Layout.UnitColumns) {
             Assert-Equal $Layout.Sheet.Cells.Item($row, $col).Value2 $emptyAmount "$($Layout.Sheet.Name) excluded scope $row, column $col"
         }
     }
@@ -331,47 +330,56 @@ function Test-StandardFilters {
     $bStore = Get-Scope $layout 'Павлодар' $storeTotal
     Assert-Equal $layout.ScopeRows.Count 5 'one row per category and store'
     Assert-ProductCount $layout 3
-    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (450 / 12000) $active @($kg, '—')
-    Assert-Total $layout $aTea 'Чай' 150 0 '—' $idle @('—', '0')
-    Assert-Total $layout $bTea 'Чай' 150 4000 (450 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $aStore $storeTotal 300 12000 (900 / 12000) $teaIdle @($kg, '0')
-    Assert-Total $layout $bStore $storeTotal 150 4000 (450 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (1350 / 16000) $allIdle @($kg, $pieces)
+    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (12000 / 150) $active @($kg, '—')
+    Assert-Total $layout $aTea 'Чай' 150 0 0 $idle @('—', '0')
+    Assert-Total $layout $bTea 'Чай' 150 4000 (4000 / 150) $active @('—', $pieces)
+    Assert-Total $layout $aStore $storeTotal 300 12000 (12000 / 300) $teaIdle @($kg, '0')
+    Assert-Total $layout $bStore $storeTotal 150 4000 (4000 / 150) $active @('—', $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (16000 / 450) $allIdle @($kg, $pieces)
+    $grandCoefficient = $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalCoefficient)
+    Assert-Equal $grandCoefficient.DisplayFormat.Interior.Color 0xE7FCDC 'grand cost coefficient starts in the green band'
     Complete-Scenario 'unfiltered products and the sole compact totals grid'
 
     Set-Filter $layout 'Магазин' 'Павлодар'
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 1
     Assert-Excluded $layout @($aCoffee, $aTea, $aStore)
-    Assert-Total $layout $bTea 'Чай' 150 4000 (450 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $bStore $storeTotal 150 4000 (450 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $layout.Grand $visibleTotal 150 4000 (450 / 4000) $active @('—', $pieces)
+    Assert-Total $layout $bTea 'Чай' 150 4000 (4000 / 150) $active @('—', $pieces)
+    Assert-Total $layout $bStore $storeTotal 150 4000 (4000 / 150) $active @('—', $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 150 4000 (4000 / 150) $active @('—', $pieces)
     Complete-Scenario 'select second store beyond the real blank separator'
 
     Set-Filter $layout 'Магазин' 'Астана'
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 2
     Assert-Excluded $layout @($bTea, $bStore)
-    Assert-Total $layout $aStore $storeTotal 300 12000 (900 / 12000) $teaIdle @($kg, '0')
-    Assert-Total $layout $layout.Grand $visibleTotal 300 12000 (900 / 12000) $teaIdle @($kg, '0')
+    Assert-Total $layout $aStore $storeTotal 300 12000 (12000 / 300) $teaIdle @($kg, '0')
+    Assert-Total $layout $layout.Grand $visibleTotal 300 12000 (12000 / 300) $teaIdle @($kg, '0')
     Complete-Scenario 'first store with both categories'
 
     Set-Filter $layout 'Группа' 'Кофе'
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 1
     Assert-Excluded $layout @($aTea, $bTea, $bStore)
-    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (450 / 12000) $active @($kg, '—')
-    Assert-Total $layout $aStore $storeTotal 150 12000 (450 / 12000) $active @($kg, '—')
-    Assert-Total $layout $layout.Grand $visibleTotal 150 12000 (450 / 12000) $active @($kg, '—')
+    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (12000 / 150) $active @($kg, '—')
+    Assert-Total $layout $aStore $storeTotal 150 12000 (12000 / 150) $active @($kg, '—')
+    Assert-Total $layout $layout.Grand $visibleTotal 150 12000 (12000 / 150) $active @($kg, '—')
     Complete-Scenario 'combined store and category filters'
 
     Set-Filter $layout 'Группа' @('Кофе', 'Чай')
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 2
-    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (450 / 12000) $active @($kg, '—')
-    Assert-Total $layout $aTea 'Чай' 150 0 '—' $idle @('—', '0')
-    Assert-Total $layout $layout.Grand $visibleTotal 300 12000 (900 / 12000) $teaIdle @($kg, '0')
+    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (12000 / 150) $active @($kg, '—')
+    Assert-Total $layout $aTea 'Чай' 150 0 0 $idle @('—', '0')
+    Assert-Total $layout $layout.Grand $visibleTotal 300 12000 (12000 / 300) $teaIdle @($kg, '0')
     Complete-Scenario 'one store and a multi-select category filter'
+
+    Set-Filter $layout 'Группа' 'Чай'
+    [void]$excel.CalculateFull()
+    Assert-ProductCount $layout 1
+    Assert-Total $layout $layout.Grand $visibleTotal 150 0 0 $idle @('—', '0')
+    Assert-Equal $grandCoefficient.DisplayFormat.Interior.Color 0xE2E2FE 'grand cost coefficient changes to red for visible idle stock'
+    Complete-Scenario 'filter recalculates the native cost coefficient band'
 
     Clear-Filter $layout
     Set-Filter $layout 'Магазин' @('Астана', 'Павлодар')
@@ -379,20 +387,20 @@ function Test-StandardFilters {
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 2
     Assert-Excluded $layout @($aCoffee)
-    Assert-Total $layout $aTea 'Чай' 150 0 '—' $idle @('—', '0')
-    Assert-Total $layout $aStore $storeTotal 150 0 '—' $idle @('—', '0')
-    Assert-Total $layout $bTea 'Чай' 150 4000 (450 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $layout.Grand $visibleTotal 300 4000 (900 / 4000) $teaIdle @('—', $pieces)
+    Assert-Total $layout $aTea 'Чай' 150 0 0 $idle @('—', '0')
+    Assert-Total $layout $aStore $storeTotal 150 0 0 $idle @('—', '0')
+    Assert-Total $layout $bTea 'Чай' 150 4000 (4000 / 150) $active @('—', $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 300 4000 (4000 / 300) $teaIdle @('—', $pieces)
     Complete-Scenario 'same SKU across stores; only the excluded category shows dashes'
 
     Clear-Filter $layout
     Set-Filter $layout $mainQty '>3'
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 1
-    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (450 / 12000) $active @($kg, '—')
-    Assert-Total $layout $aStore $storeTotal 150 12000 (450 / 12000) $active @($kg, '—')
+    Assert-Total $layout $aCoffee 'Кофе' 150 12000 (12000 / 150) $active @($kg, '—')
+    Assert-Total $layout $aStore $storeTotal 150 12000 (12000 / 150) $active @($kg, '—')
     Assert-Excluded $layout @($aTea, $bTea, $bStore)
-    Assert-Total $layout $layout.Grand $visibleTotal 150 12000 (450 / 12000) $active @($kg, '—')
+    Assert-Total $layout $layout.Grand $visibleTotal 150 12000 (12000 / 150) $active @($kg, '—')
     Complete-Scenario 'numeric filter updates each scope without shifting rows'
 
     Clear-Filter $layout
@@ -406,21 +414,21 @@ function Test-StandardFilters {
     Clear-Filter $layout
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 3
-    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (1350 / 16000) $allIdle @($kg, $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (16000 / 450) $allIdle @($kg, $pieces)
     Complete-Scenario 'clear filters restores all products and the original total'
 
     Sort-ByQuantity $layout 2 # xlDescending
     [void]$excel.CalculateFull()
     Assert-ProductSales $layout 'Астана|Кофе;Павлодар|Чай;Астана|Чай'
-    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (1350 / 16000) $allIdle @($kg, $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (16000 / 450) $allIdle @($kg, $pieces)
     Complete-Scenario 'native descending sort preserves each product and its cost fields'
 
     Set-Filter $layout $itemHeader 'Чай'
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 2
     Assert-Excluded $layout @($aCoffee)
-    Assert-Total $layout $aStore $storeTotal 150 0 '—' $idle @('—', '0')
-    Assert-Total $layout $layout.Grand $visibleTotal 300 4000 (900 / 4000) $teaIdle @('—', $pieces)
+    Assert-Total $layout $aStore $storeTotal 150 0 0 $idle @('—', '0')
+    Assert-Total $layout $layout.Grand $visibleTotal 300 4000 (4000 / 300) $teaIdle @('—', $pieces)
     Assert-ProductSales $layout 'Астана|Кофе;Павлодар|Чай;Астана|Чай'
     Complete-Scenario 'tea-only filter after descending sort uses the matching products'
 
@@ -428,7 +436,7 @@ function Test-StandardFilters {
     Sort-ByQuantity $layout 1 # xlAscending
     [void]$excel.CalculateFull()
     Assert-ProductSales $layout 'Астана|Чай;Павлодар|Чай;Астана|Кофе'
-    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (1350 / 16000) $allIdle @($kg, $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 450 16000 (16000 / 450) $allIdle @($kg, $pieces)
     Complete-Scenario 'ascending sort after clearing filters preserves values'
 
     Set-Filter $layout 'Магазин' 'Павлодар'
@@ -436,8 +444,8 @@ function Test-StandardFilters {
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 1
     Assert-Excluded $layout @($aCoffee, $aTea, $aStore)
-    Assert-Total $layout $bTea 'Чай' 150 4000 (450 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $layout.Grand $visibleTotal 150 4000 (450 / 4000) $active @('—', $pieces)
+    Assert-Total $layout $bTea 'Чай' 150 4000 (4000 / 150) $active @('—', $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 150 4000 (4000 / 150) $active @('—', $pieces)
     Assert-ProductSales $layout 'Астана|Чай;Павлодар|Чай;Астана|Кофе'
     Complete-Scenario 'store and shared-SKU filters still work after ascending sort'
 }
@@ -452,18 +460,18 @@ function Test-ChronologicalStock {
     $average = (120 * 0.5 + 300) / 1.5
     $active = '0 из 1 \(0%\)'
     Assert-ProductCount $layout 2
-    Assert-Total $layout $coffee 'Кофе' 120 12000 (3 * 120 / 12000) $active @($kg, '—')
-    Assert-Total $layout $tea 'Чай' 300 4000 (3 * 300 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $store $storeTotal $average 16000 (3 * $average / 16000) '0 из 2 \(0%\)' @($kg, $pieces)
-    Assert-Total $layout $layout.Grand $visibleTotal $average 16000 (3 * $average / 16000) '0 из 2 \(0%\)' @($kg, $pieces)
+    Assert-Total $layout $coffee 'Кофе' 120 12000 (12000 / 120) $active @($kg, '—')
+    Assert-Total $layout $tea 'Чай' 300 4000 (4000 / 300) $active @('—', $pieces)
+    Assert-Total $layout $store $storeTotal $average 16000 (16000 / $average) '0 из 2 \(0%\)' @($kg, $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal $average 16000 (16000 / $average) '0 из 2 \(0%\)' @($kg, $pieces)
     Complete-Scenario 'store and grand averages combine daily values, not product averages'
 
     Set-Filter $layout $itemHeader 'Чай'
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 1
     Assert-Excluded $layout @($coffee)
-    Assert-Total $layout $store $storeTotal 300 4000 (3 * 300 / 4000) $active @('—', $pieces)
-    Assert-Total $layout $layout.Grand $visibleTotal 300 4000 (3 * 300 / 4000) $active @('—', $pieces)
+    Assert-Total $layout $store $storeTotal 300 4000 (4000 / 300) $active @('—', $pieces)
+    Assert-Total $layout $layout.Grand $visibleTotal 300 4000 (4000 / 300) $active @('—', $pieces)
     Complete-Scenario 'stock denominator and cost turnover follow the visible in-stock dates'
 }
 
@@ -570,7 +578,7 @@ function Test-FractionDisplay {
 
     # Daily sums: 300.13178, 450, 600; endpoints count half.
     $averageStock = 450.032945
-    Assert-Total $layout $layout.Grand $visibleTotal $averageStock 16000.12678 (3 * $averageStock / 16000.12678) '1 из 3 \(33[,.]33%\)' @("1${decimalPattern}53", '2')
+    Assert-Total $layout $layout.Grand $visibleTotal $averageStock 16000.12678 (16000.12678 / $averageStock) '1 из 3 \(33[,.]33%\)' @("1${decimalPattern}53", '2')
     Assert-Pattern $sheet.Cells.Item($layout.Grand, $layout.TotalCost).Text "^16${groupPattern}000${decimalPattern}13 ₸$" 'sum displays currency to two decimal places'
     Assert-Pattern $sheet.Cells.Item($layout.Grand, $layout.TotalStock).Text "^450${decimalPattern}03 ₸$" 'unrounded daily stock averages display the same cent as the site'
     Complete-Scenario 'sales, daily detail and sums retain precision while display rounds'
@@ -582,13 +590,13 @@ function Test-WideTotals {
     $quantityPattern = "123${textGroupPattern}456${textGroupPattern}789${textGroupPattern}012${decimalPattern}34"
     Assert-ProductCount $layout 4
     Assert-Equal $layout.Grand 11 'large values do not add padding rows'
-    Assert-Total $layout $layout.Grand $visibleTotal 600 0 '—' '0 из 4 \(0%\)' @('0', '0')
+    Assert-Total $layout $layout.Grand $visibleTotal 600 0 0 '0 из 4 \(0%\)' @('0', '0')
     Complete-Scenario 'cancelling amounts have one row per scope'
 
     Set-Filter $layout $itemHeader 'Продажа'
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 2
-    Assert-Total $layout $layout.Grand $visibleTotal 300 $amount (900 / $amount) '0 из 2 \(0%\)' @($quantityPattern, $quantityPattern)
+    Assert-Total $layout $layout.Grand $visibleTotal 300 $amount ($amount / 300) '0 из 2 \(0%\)' @($quantityPattern, $quantityPattern)
     $money = $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalCost)
     Assert-Pattern $money.Text "^999(?:${groupPattern}999){4}${decimalPattern}00 ₸$" 'large formatted money remains fully readable, not ####'
     $sales = @(Get-ProductRows $layout | Where-Object { $layout.Sheet.Cells.Item($_, $layout.Item).Value2 -ceq 'Продажа' })
@@ -606,7 +614,7 @@ function Test-WideTotals {
     Clear-Filter $layout
     [void]$excel.CalculateFull()
     Assert-ProductCount $layout 4
-    Assert-Total $layout $layout.Grand $visibleTotal 600 0 '—' '0 из 4 \(0%\)' @('0', '0')
+    Assert-Total $layout $layout.Grand $visibleTotal 600 0 0 '0 из 4 \(0%\)' @('0', '0')
     Complete-Scenario 'clearing filters restores cancelled amounts without changing row height'
 }
 

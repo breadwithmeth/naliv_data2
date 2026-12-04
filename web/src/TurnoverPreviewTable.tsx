@@ -18,6 +18,7 @@ import { useTurnoverPreviewViewport } from "./useTurnoverPreviewViewport";
 
 const COEFFICIENT_LABELS = { red: "Плохо", orange: "Средне", green: "Хорошо" } as const;
 const METRIC_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const COST_COEFFICIENT_FORMAT = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const STOCK_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 20 });
 const IDLE_STOCK_NOTE = "Есть остаток на конец периода; за период не зарегистрированы продажи, возвраты покупателей и поступления от поставщиков.";
 const IDLE_SHARE_NOTE = "ТБД — товары без движения: количество товаров без движения / (всего SKU / 100). Без движения: остаток на конец периода есть, а продаж, возвратов покупателей и поступлений за период нет.";
@@ -34,7 +35,7 @@ type DisplayTotal = StandardMetrics & { unit: string | null; daily: readonly { u
 const COST_COLUMNS = [
   { kind: "average", label: "Средний запас, ₸", title: "Средняя стоимость товарного запаса за период" },
   { kind: "sales", label: "Себестоимость продаж, ₸", title: "Стоимость продаж и возвратов, не розничная выручка" },
-  { kind: "turnoverDays", label: "Дни оборота по себестоимости", title: "Длительность периода × средняя стоимость запаса / себестоимость продаж" }
+  { kind: "coefficient", label: "Коэффициент оборачиваемости по себестоимости", title: "Себестоимость продаж / средний запас, ₸ за период" }
 ] as const;
 const FIXED_COLUMNS = turnoverStandardColumns([]).length + COST_COLUMNS.length;
 type GridColumn = { column: TurnoverStandardColumn; basis: "money" | "quantity"; label: string; key: string; id: string; title?: string };
@@ -138,16 +139,21 @@ function previewDate(value: string): string {
     ? new Date(number - 86_400_000).toISOString().slice(0, 10).split("-").reverse().join(".") : value;
 }
 
-function PreviewNumber({ value, rawQuantity = false }: { value: number | string | null; rawQuantity?: boolean }) {
+function PreviewNumber<Value extends number | string>({ value, format = formatMetric }: {
+  value: Value | null; format?: (value: Value) => string;
+}) {
   return value !== null && (typeof value === "string" || Number.isFinite(value))
-    ? <>{(rawQuantity ? formatQuantity : formatMetric)(value)}</>
+    ? <>{format(value)}</>
     : <span aria-label="Показатель не рассчитан" title="Показатель не рассчитан"><span aria-hidden="true">—</span><span className="turnover-visually-hidden">Показатель не рассчитан</span></span>;
 }
 
-function CoefficientCell({ value, headers }: { value: number | null; headers?: string }) {
+function CoefficientCell({ value, headers, money, blankWhenMissing }: {
+  value: number | null; headers: string; money: boolean; blankWhenMissing: boolean;
+}) {
   const band = turnoverCoefficientBand(value);
-  return <td headers={headers} className={`turnover-numeric${band ? ` turnover-coefficient-${band}` : ""}`}>
-    <PreviewNumber value={value} />{band ? <span className="turnover-visually-hidden"> — {COEFFICIENT_LABELS[band]}</span> : null}
+  return <td headers={headers} className={`turnover-numeric${money ? " turnover-money" : ""}${band ? ` turnover-coefficient-${band}` : ""}`}>
+    {blankWhenMissing && value === null ? null : <PreviewNumber value={value} format={money ? COST_COEFFICIENT_FORMAT.format : formatMetric} />}
+    {band ? <span className="turnover-visually-hidden"> — {COEFFICIENT_LABELS[band]}</span> : null}
   </td>;
 }
 
@@ -167,11 +173,13 @@ function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, only }:
       cells.push(<td key={key} headers={headers} className="turnover-idle-label" title={IDLE_STOCK_NOTE}>{TURNOVER_IDLE_LABEL}</td>);
     } else {
       cells.push(column.kind === "coefficient"
-        ? <CoefficientCell key={key} value={typeof value === "number" ? value : null} headers={headers} />
+        ? <CoefficientCell key={key} value={typeof value === "number" ? value : null} headers={headers}
+          money={isMoney} blankWhenMissing={isMoney && only === undefined} />
         : <td key={key} headers={headers} className={`turnover-numeric${isMoney ? " turnover-money" : column.kind === "day" ? " turnover-preview-day" : ""}`}>
-          <PreviewNumber value={value} rawQuantity={!isMoney && (column.kind === "day" || column.kind === "sales" || column.kind === "weighted")} />
+          <PreviewNumber value={value} format={!isMoney && (column.kind === "day" || column.kind === "sales" || column.kind === "weighted")
+            ? formatQuantity : formatMetric} />
           {isMoney && (column.kind === "average" ? metrics.partialStockCost : column.kind === "sales" && metrics.partialSalesCost) &&
-            <span className="turnover-stock-note" title="Только по известным стоимостям. Пропуски не считаются нулями; дни оборота не рассчитаны."> Неполная сумма</span>}
+            <span className="turnover-stock-note" title="Только по известным стоимостям. Пропуски не считаются нулями; коэффициент оборачиваемости по себестоимости не рассчитан."> Неполная сумма</span>}
           {isMoney && value !== null && (column.kind === "average" ? metrics.stockCostEstimated : column.kind === "sales" && metrics.periodSales.estimated) &&
             <span className="turnover-stock-note" title="Учётная цена недоступна. Для расчёта использованы закупочные цены или данные пересчёта; это не бухгалтерская себестоимость."> расчётная оценка</span>}
         </td>);

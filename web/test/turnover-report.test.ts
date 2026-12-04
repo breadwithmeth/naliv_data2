@@ -259,12 +259,46 @@ test("a category jump from the top lands below the store heading that becomes st
   assert.ok(header && target && target.y >= header.y + header.height - 1, "the newly pinned store must not cover the return button");
 });
 
-test("desktop report fits without horizontal scrolling until daily columns are opened", async t => {
+test("desktop preview fits and shows colored cost coefficients for products and all totals", async t => {
   const app = await browser.session(t, { width: 1280 });
   await app.goto();
   await setDates(app.page);
-  await ready(app, report());
+  await app.page.getByLabel("Разбить по магазинам").check();
+  const data = report();
+  data.params.profile = "summary";
+  const product = data.rows[0];
+  product.turnoverCost = 1.5;
+  product.periodSales = { ...product.periodSales, cost: 150 };
+  const second = row(1);
+  second.turnoverCost = 3.5;
+  second.periodSales.cost = 350;
+  setRows(data, [product, second]);
+  Object.assign(data.totals.overall, {
+    averageQty: 20, averageCost: 200, turnoverCost: 2.5,
+    daily: product.daily.map(day => ({ ...day, quantity: day.quantity! * 2, stockCost: day.stockCost! * 2 })),
+    periodSales: { ...second.periodSales, quantity: 50, cost: 500 }
+  });
+  data.totals.byStore = [{ storeKey: product.storeKey, byUnit: [], total: data.totals.overall }];
+  await ready(app, data);
   const dialog = await open(app.page);
+  const header = dialog.getByRole("columnheader", { name: "Коэффициент оборачиваемости по себестоимости", exact: true });
+  assert.equal(await header.getAttribute("title"), "Себестоимость продаж / средний запас, ₸ за период");
+  const headerId = await header.getAttribute("id");
+  const category = dialog.getByRole("rowheader", { name: "ИТОГО по категории, ₸", exact: true }).locator("..");
+  for (const [row, text, band, label] of [
+    [productRow(dialog, 0), "1,50", "red", "Плохо"],
+    [productRow(dialog, 1), "3,50", "green", "Хорошо"],
+    [category, "2,50", "orange", "Средне"],
+    [financialTotal(storeTotals(dialog)), "2,50", "orange", "Средне"],
+    [financialTotal(overallTotals(dialog)), "2,50", "orange", "Средне"]
+  ] as const) {
+    const coefficient = row.locator(`td.turnover-money[headers~="${headerId}"]`);
+    assert.deepEqual(await cellText(coefficient), [text]);
+    assert.match(await coefficient.getAttribute("class") ?? "", new RegExp(`\\bturnover-coefficient-${band}\\b`));
+    assert.equal((await coefficient.locator(".turnover-visually-hidden").textContent())?.trim(), `— ${label}`);
+  }
+  const snapshots = process.env.TURNOVER_LAYOUT_VISUAL_DIR;
+  if (snapshots) await app.page.screenshot({ path: join(snapshots, "preview-cost-coefficient-desktop.png"), animations: "disabled" });
   await dialog.getByRole("button", { name: "Фильтры", exact: true }).click();
   const overflow = () => viewport(dialog).evaluate(el => el.scrollWidth - el.clientWidth);
   assert.ok(await overflow() <= 1, "category controls and totals must fit the desktop table");
@@ -279,11 +313,11 @@ test("shop and report show signed known sales and stock without claiming a compl
   Object.assign(data.params, { profile: "summary", includeIncomplete: true });
   const zero = { ...row(0), averageCost: 0, periodSales: { ...row(0).periodSales, cost: 0 } };
   zero.daily = zero.daily.map(day => ({ ...day, quantity: 0, stockCost: 0 }));
-  const partial = { ...row(1), averageCost: null, turnoverCostDays: null, periodSales: { ...row(1).periodSales, cost: null } };
+  const partial = { ...row(1), averageCost: null, turnoverCost: null, turnoverCostDays: null, periodSales: { ...row(1).periodSales, cost: null } };
   partial.daily = partial.daily.map((day, index) => ({ ...day, stockCost: [null, 100, null][index],
     salesCost: [50, null, -10][index], salesQty: [5, 2, -1][index] }));
   setRows(data, [zero, partial]);
-  const total = { ...data.totals.overall, averageCost: null, turnoverCostDays: null,
+  const total = { ...data.totals.overall, averageCost: null, turnoverCost: null, turnoverCostDays: null,
     periodSales: { ...data.totals.overall.periodSales, cost: null } };
   data.totals.overall = total;
   data.totals.byStore = [{ storeKey: zero.storeKey, total, byUnit: [] }];
@@ -462,7 +496,7 @@ test("one category starts closed; original quantities precede the three stored c
   assert.deepEqual(await table.getByRole("columnheader").allTextContents(), [
     "Номенклатура", "Сумма остатков за период", "Средний товарный запас", "Коэффициент оборачиваемости",
     "Дней в периоде", "Продажи за период", "Дни оборота",
-    "Средний запас, ₸", "Себестоимость продаж, ₸", "Дни оборота по себестоимости"
+    "Средний запас, ₸", "Себестоимость продаж, ₸", "Коэффициент оборачиваемости по себестоимости"
   ]);
   assert.deepEqual(await names(dialog), ["Товар 0"]);
   await collapseAll(dialog).click();
@@ -478,14 +512,14 @@ test("one category starts closed; original quantities precede the three stored c
   assert.equal(await groups(dialog).getAttribute("aria-expanded"), "true");
   assert.equal(await products(dialog).locator(".turnover-preview-unit").textContent(), "кг");
   const product = productRow(dialog, 0);
-  assert.deepEqual(await cells(product), ["20", "10", "2,5", "3", "25", "1,2", "123,45", "150", "2,75"]);
-  assert.deepEqual(await moneyCells(product), ["123,45", "150", "2,75"]);
+  assert.deepEqual(await cells(product), ["20", "10", "2,5", "3", "25", "1,2", "123,45", "150", "1,50"]);
+  assert.deepEqual(await moneyCells(product), ["123,45", "150", "1,50"]);
   const footer = overallTotals(dialog);
   assert.equal(await footer.getByRole("row").count(), 2);
   assert.equal(await quantityTotals(footer).getByRole("rowheader").textContent(), "ИТОГО по всему отбору, шт.");
   assert.equal(await financialTotal(footer).getByRole("rowheader").textContent(), "ИТОГО по всему отбору, ₸");
   assert.deepEqual(await quantityCells(quantityTotals(footer)), ["20", "10", "2,5", "3", "25", "1,2"]);
-  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "1,2"]);
+  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "2,50"]);
   assert.doesNotMatch(await dialog.textContent() ?? "", /fd33bbe6|По стоимости|Розничная выручка|SKU|Артикул|sku-0|article-0|Подробные столбцы|Остаток на начало|Остаток на конец|Оборотов за период:|n\/a|Шкала коэффициента|\b400\b/);
   await days.click();
   assert.equal(await dialog.getByRole("button", { name: "Скрыть дни" }).getAttribute("aria-expanded"), "true");
@@ -510,8 +544,8 @@ test("default quantity selection keeps confirmed idle stock and active rows with
   const item = products(dialog).nth(0);
   assert.match(await item.innerText(), /Без движения · остаток 12 шт/);
   assert.doesNotMatch(await products(dialog).nth(1).innerText(), /Без движения/);
-  assert.deepEqual(await cells(productRow(dialog, 0)), ["20", "10", "0", "3", "0", "Без движения", "100", "0", "—"]);
-  assert.deepEqual(await cells(productRow(dialog, 1)), ["20", "10", "2,5", "3", "25", "1,2", "—", "250", "—"]);
+  assert.deepEqual(await cells(productRow(dialog, 0)), ["20", "10", "0", "3", "0", "Без движения", "100", "0", "0,00"]);
+  assert.deepEqual(await cells(productRow(dialog, 1)), ["20", "10", "2,5", "3", "25", "1,2", "—", "250", ""]);
   assert.doesNotMatch(await productRow(dialog, 1).textContent() ?? "", /Без движения/);
 });
 
@@ -546,13 +580,13 @@ for (const [from, to] of [["2026-11-01", "2026-12-01"], ["2026-10-28", "2026-11-
   });
 }
 
-test("known zero and signed returns stay numeric; missing quantity and cost use accessible dashes", async t => {
+test("zero and signed returns stay numeric; unavailable product cost coefficients stay blank", async t => {
   const data = report();
   data.params.includeIncomplete = true;
   const missing = row(2);
   missing.daily[0].quantity = null;
   Object.assign(missing, {
-    averageQty: null, turnoverQty: null, turnoverQtyDays: null, averageCost: 0, turnoverCostDays: null,
+    averageQty: null, turnoverQty: null, turnoverQtyDays: null, averageCost: 0, turnoverCost: null, turnoverCostDays: null,
     periodSales: { ...missing.periodSales, quantity: 0, cost: 0 }
   });
   const returned = {
@@ -561,12 +595,11 @@ test("known zero and signed returns stay numeric; missing quantity and cost use 
   };
   setRows(data, [missing, returned]);
   const { dialog } = await view(t, data);
-  assert.equal(await productRow(dialog, 0).locator('[aria-label="Показатель не рассчитан"]').count(), 5);
+  assert.equal(await productRow(dialog, 0).locator('[aria-label="Показатель не рассчитан"]').count(), 4);
   assert.equal((await cells(productRow(dialog, 0)))[4], "0");
   assert.equal((await cells(productRow(dialog, 1)))[4], "-3");
-  assert.deepEqual(await moneyCells(productRow(dialog, 0)), ["0", "0", "—"]);
-  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["100", "-15", "—"]);
-  assert.equal(await productRow(dialog, 1).locator('.turnover-money [aria-label="Показатель не рассчитан"]').count(), 1);
+  assert.deepEqual(await moneyCells(productRow(dialog, 0)), ["0", "0", ""]);
+  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["100", "-15", ""]);
   assert.match(await dialog.textContent() ?? "", /Включены строки без полного расчёта/);
   assert.doesNotMatch(await productRow(dialog, 1).textContent() ?? "", /нет продаж|продаж не было|истори|n\/a/);
   await dialog.getByRole("button", { name: "Показать дни (3)" }).click();
@@ -583,11 +616,11 @@ test("coefficient bands depend on raw thresholds, never the rounded display", as
   const { dialog } = await view(t, data);
   const productRows = dialog.locator("tbody tr:has(> .turnover-preview-product)");
   for (const [band, label, count] of [["red", "Плохо", 3], ["orange", "Средне", 2], ["green", "Хорошо", 2]] as const) {
-    const selected = productRows.locator(`.turnover-coefficient-${band}`);
+    const selected = productRows.locator(`.turnover-coefficient-${band}:not(.turnover-money)`);
     assert.equal(await selected.count(), count);
     assert.match(await selected.locator(".turnover-visually-hidden").first().textContent() ?? "", new RegExp(label));
   }
-  assert.equal(await productRow(dialog, 3).locator(".turnover-coefficient-red").count(), 1);
+  assert.equal(await productRow(dialog, 3).locator(".turnover-coefficient-red:not(.turnover-money)").count(), 1);
   assert.equal((await cells(productRow(dialog, 3)))[2], "2");
   assert.equal((await cells(productRow(dialog, 0)))[2], "-1");
   assert.equal(await productRows.locator('[aria-label="Показатель не рассчитан"]').count(), 3);
@@ -612,10 +645,10 @@ test("two-day selection keeps both half-endpoints and uses authoritative overall
   });
   const { dialog } = await view(t, data);
   await dialog.getByRole("button", { name: "Показать дни (2)" }).waitFor();
-  assert.deepEqual(await cells(productRow(dialog, 0)), ["150", "777", "4", "2", "25", "0,5", "100", "250", "1,2"]);
+  assert.deepEqual(await cells(productRow(dialog, 0)), ["150", "777", "4", "2", "25", "0,5", "100", "250", "2,50"]);
   const footer = overallTotals(dialog);
   assert.deepEqual(await quantityCells(quantityTotals(footer)), ["100", "50", "7", "2", "350", "0,43"]);
-  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "1,2"]);
+  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "2,50"]);
   assert.doesNotMatch(await dialog.locator("header").allTextContents().then(value => value.join(" ")) ?? "", /350/);
 });
 
@@ -649,12 +682,12 @@ test("incomplete selection hides ineligible quantity rows and withholds totals f
     { ...row(0), name: "Complete missing identity", sku: null, article: null },
     { ...row(1), name: "Unknown opening", openingQty: null },
     { ...row(2), name: "Unknown ratios", turnoverQtyDays: null },
-    { ...row(3), name: "Nonfinite cost ignored in quantity", averageCost: Infinity }
+    { ...row(3), name: "Nonfinite cost ignored in quantity", averageCost: Infinity, turnoverCost: null }
   ]);
   const { page, dialog, ...app } = await view(t, data);
   assert.deepEqual(await names(dialog), ["Complete missing identity", "Nonfinite cost ignored in quantity"]);
   assert.equal(await dialog.locator('tbody td:not(.turnover-money) [aria-label="Показатель не рассчитан"]').count(), 0);
-  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["—", "250", "1,2"]);
+  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["—", "250", ""]);
   assert.match(await dialog.textContent() ?? "", /Исключено строк без полного расчёта: 4/);
   const footer = overallTotals(dialog);
   assert.equal(await quantityTotals(footer).count(), 0);
@@ -692,7 +725,7 @@ test("missing identifiers and units stay neutral and do not add quantitative col
     assert.equal(await scope.getByRole("row").count(), 1);
     assert.equal(await quantityTotals(scope).count(), 0);
     assert.equal(await financialTotal(scope).getByRole("rowheader").textContent(), label);
-    assert.deepEqual(await moneyCells(financialTotal(scope)), ["100", "250", "1,2"]);
+    assert.deepEqual(await moneyCells(financialTotal(scope)), ["100", "250", "2,50"]);
   }
   assert.equal(await dialog.getByRole("combobox").count(), 0);
   assert.match(await dialog.getByRole("status").textContent() ?? "", /Количественный итог недоступен/);
@@ -747,12 +780,12 @@ test("every keyed unit has its own quantity total and every scope has one indepe
   }));
   data.totals.overall = {
     ...base, unit: null, daily: [], openingQty: null, closingQty: null, averageQty: null,
-    turnoverQty: null, turnoverQtyDays: null, averageCost: 1234.5, turnoverCostDays: 4.75,
+    turnoverQty: null, turnoverQtyDays: null, averageCost: 1234.5, turnoverCost: 0.2167, turnoverCostDays: 4.75,
     periodSales: { ...base.periodSales, quantity: null, cost: 267.5, revenue: 9999 }
   };
   data.totals.byStore = [
     { storeKey: "store-a",
-      total: { ...data.totals.overall, averageCost: 976.75, turnoverCostDays: null,
+      total: { ...data.totals.overall, averageCost: 976.75, turnoverCost: null, turnoverCostDays: null,
         periodSales: { ...data.totals.overall.periodSales, cost: -5.5 } },
       byUnit: data.totals.byUnit.map((unit, index) => ({
         ...unit, averageQty: unit.averageQty === null ? null : unit.averageQty / 2,
@@ -760,7 +793,7 @@ test("every keyed unit has its own quantity total and every scope has one indepe
         periodSales: { ...unit.periodSales, quantity: [108, 14, null, -10, 0, 35][index] }
       })) },
     { storeKey: "store-b", byUnit: [],
-      total: { ...base, averageCost: 0, turnoverCostDays: null,
+      total: { ...base, averageCost: 0, turnoverCost: null, turnoverCostDays: null,
         periodSales: { ...base.periodSales, cost: null, revenue: 8888, quantity: 12 } } }
   ];
 
@@ -792,7 +825,7 @@ test("every keyed unit has its own quantity total and every scope has one indepe
   ] as const;
 
   for (const [scope, label, money, units] of [
-    [overall, "ИТОГО по всему отбору", ["1 234,5", "267,5", "4,75"],
+    [overall, "ИТОГО по всему отбору", ["1 234,5", "267,5", "0,22"],
       expected.map(([unit, values]) => [unit, values] as const)],
     [firstStore, "ИТОГО по магазину", ["976,75", "-5,5", "—"],
       expected.map(([unit, , values]) => [unit, values] as const)],
@@ -1276,7 +1309,6 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
     item.periodSales.quantity = salesAt(index);
     item.averageCost = 200 + index % 11;
     item.periodSales.cost = 250 + index % 13;
-    item.turnoverCostDays = 4.15;
     item.daily = Array.from({ length: 31 }, (_, day) => ({
       date: `2026-01-${String(day + 1).padStart(2, "0")}`,
       unit: "шт.", quantity: quantity + day, stockCost: 10 * (quantity + day),
@@ -1300,7 +1332,7 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   const total = await quantityCells(quantity);
   const financial = await moneyCells(money);
   assert.deepEqual(total.slice(-3, -1), ["31", "125 030"]);
-  assert.deepEqual(financial, ["100", "280 123,25", "1,2"]);
+  assert.deepEqual(financial, ["100", "280 123,25", "2,50"]);
   const counted = new Set<string>();
   for (const block of await blocks.all()) {
     const blockStart = Number(await block.getAttribute("data-turnover-block"));
@@ -1335,7 +1367,7 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
     assert.equal(observed[32], String(40 + index % 7));
     assert.deepEqual(observed.slice(-9), [
       String(30 * (25 + index % 7)), String(20 + index % 5), "2,5", "31", String(salesAt(index)), "1,2",
-      String(200 + index % 11), String(250 + index % 13), "4,15"
+      String(200 + index % 11), String(250 + index % 13), "2,50"
     ]);
     assert.equal(await dialog.locator(".turnover-preview-product").filter({ hasText: expected[index].name }).count(), 1);
   }
@@ -1344,7 +1376,7 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   assert.equal(await dialog.locator("thead .turnover-preview-date").count(), 0);
   const firstProduct = blocks.first().locator(".turnover-preview-product").first();
   await firstProduct.waitFor({ state: "attached" });
-  assert.deepEqual(await cells(firstProduct.locator("..")), ["750", "20", "2,5", "31", "25", "1,2", "200", "250", "4,15"]);
+  assert.deepEqual(await cells(firstProduct.locator("..")), ["750", "20", "2,5", "31", "25", "1,2", "200", "250", "2,50"]);
   assert.deepEqual(await quantityCells(quantity), total.slice(-6));
   assert.deepEqual(await moneyCells(money), financial);
   assert.equal(previews.count, 1);

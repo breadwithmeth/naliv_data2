@@ -72,17 +72,38 @@ test("idle value keeps kopecks when a priced balance exceeds the numeric wire pr
 test("partial money totals don't discard an exact authoritative sales quantity", () => {
   const known = item({ periodSales: { ...item().periodSales, cost: 9007199254740992, exact: { cost: "9007199254740993.02" } } });
   const missing = item({ periodSales: { ...item().periodSales, cost: null } });
-  const complete = { averageCost: 10, periodSales: { quantity: 9007199254740992, exact: { quantity: "9007199254740993" }, cost: null }, turnoverCostDays: null };
+  const complete = { averageCost: 10, periodSales: { quantity: 9007199254740992, exact: { quantity: "9007199254740993" }, cost: null },
+    turnoverCost: null, turnoverCostDays: null };
   const subtotal = previewMoneyTotals([known, missing], 0, 2, ["2025-05-01"], complete);
   assert.equal(subtotal.partialSalesCost, true);
+  assert.equal(subtotal.turnoverCost, null);
   assert.deepEqual(subtotal.periodSales.exact, { quantity: "9007199254740993", cost: "9007199254740993.02" });
 });
 
-test("category coefficient stays below its threshold when the exact numerator rounds up as a number", () => {
+test("category coefficients stay below the threshold when exact numerators round up as numbers", () => {
   const date = "2025-05-01";
   const row = item({
-    periodSales: { ...item().periodSales, quantity: 2e16, exact: { quantity: "19999999999999998" } },
-    daily: [{ date, unit: "шт", unitKey: "pieces", quantity: 1e16, stockCost: 1, salesQty: 0, salesCost: 0, revenue: 0, weight: 1 }]
+    periodSales: { ...item().periodSales, quantity: 2e16, cost: 2e16, exact: { quantity: "19999999999999998", cost: "19999999999999998" } },
+    daily: [{ date, unit: "шт", unitKey: "pieces", quantity: 1e16, stockCost: 1e16, salesQty: 0, salesCost: 0, revenue: 0, weight: 1 }]
   });
-  assert.ok(categoryPreviewTotals([row], 0, 1, [date]).byUnit[0].turnoverQty! < 2);
+  const { total, byUnit } = categoryPreviewTotals([row], 0, 1, [date]);
+  assert.equal(byUnit[0].turnoverQty, 1.9999999999999998);
+  assert.equal(total.turnoverCost, 1.9999999999999998);
+});
+
+test("category cost turnover divides scope sales by scope stock and retains zero sales", () => {
+  const date = "2025-05-01";
+  function priced(stockCost: number, cost: number) {
+    return item({
+      periodSales: { ...item().periodSales, cost },
+      daily: [{ date, unit: "шт", quantity: 1, stockCost, salesQty: 0, salesCost: 0, revenue: 0, weight: 1 }]
+    });
+  }
+  const rows = [priced(10, 5), priced(90, 20)];
+  const { total } = categoryPreviewTotals(rows, 0, 2, [date]);
+  assert.equal(total.turnoverCost, 0.25);
+  assert.equal(total.turnoverCostDays, 4);
+  for (const [stock, cost, coefficient] of [[10, 0, 0], [10, -1, null], [0, 1, null]] as const) {
+    assert.equal(categoryPreviewTotals([priced(stock, cost)], 0, 1, [date]).total.turnoverCost, coefficient);
+  }
 });

@@ -474,22 +474,33 @@ test("default turnover population is filtered before daily, grouping and totals,
         const headers = sheet.getRow(1).values as ExcelJS.CellValue[];
         const costColumn = headers.indexOf("Себестоимость продаж, ₸");
         assert.ok(costColumn > 0);
+        const coefficientColumn = headers.indexOf("Коэффициент оборачиваемости по себестоимости");
+        assert.ok(coefficientColumn > 0);
+        assert.equal(headers.includes("Дни оборота по себестоимости"), false);
         assert.equal(headers.includes("Источник стоимости"), false);
         let product: ExcelJS.Row | undefined;
-        let visibleTotal = 0;
+        let visibleTotal: ExcelJS.Row | undefined;
         sheet.eachRow(row => {
           if (row.getCell(itemColumn).value === "complete") {
             assert.equal(product, undefined, "The selected product must appear only once");
             product = row;
           }
-          if (row.getCell(itemColumn - 1).value === "Всего") visibleTotal++;
+          if (row.getCell(itemColumn - 1).value === "Всего") {
+            assert.equal(visibleTotal, undefined, "One total for visible products");
+            visibleTotal = row;
+          }
         });
         assert.ok(product, "Missing the selected product");
         assert.equal(product.hidden, false);
         if (splitStores) assert.equal(product.getCell(1).value, "Shop");
         const cost = product.getCell(costColumn);
         assert.equal(cost.result ?? cost.value, 60);
-        assert.equal(visibleTotal, 1, "One total for visible products");
+        assert.ok(visibleTotal, "Missing the total for visible products");
+        for (const row of [product, visibleTotal]) {
+          const coefficient = row.getCell(coefficientColumn);
+          assert.equal(coefficient.numFmt, "0.00");
+          assert.equal(coefficient.result, 0.6);
+        }
       }
     });
     for (const profile of ["summary", "full"] as const) for (const groupBy of ["sku", "store", "category", "brand", "day"] as const) {
