@@ -1,5 +1,5 @@
 import type ExcelJS from "exceljs";
-import { ZERO_AMOUNT, addTurnoverAmounts, amountNumber, getTurnoverAmount, type Decimal } from "./turnover-decimal.js";
+import { D, ZERO_AMOUNT, addTurnoverAmounts, amountNumber, getTurnoverAmount, type Decimal } from "./turnover-decimal.js";
 import { TurnoverExactFilterAmounts } from "./turnover-exact-filter-amounts.js";
 import { turnoverUnitDisplayName, turnoverUnitLabels } from "./turnover-presentation.js";
 import { previewUnitKey } from "./turnover-scope-totals.js";
@@ -8,14 +8,15 @@ import type { TurnoverReport, TurnoverRow } from "./turnover-types.js";
 const NOT_CALCULATED = "Не рассчитано";
 const PARTIAL = "Частично: ";
 const ESTIMATED = " · оценка";
-const STORE_TOTAL = "Итого по магазину";
-const FILTER_TOTAL = "Итого по фильтру";
-const AMOUNT_FORMAT = "#,##0.00";
+const SEPARATOR = " · ";
+const EMPTY = "Нет позиций";
+const CURRENCY = " ₸";
+const AMOUNT_FORMAT = '#,##0.00" ₸"';
 
-// The same hidden columns can carry summary cells once the product range ends.
 const productField = { visible: 0, idle: 1, cost: 2, partial: 3, estimated: 4, unit: 5, quantity: 6, priced: 7 } as const;
-const summaryField = { count: 0, store: 1, label: 2, money: 3, idle: 4, units: 5, rank: 6, match: 7,
-  rawCost: 8, kind: 9, displayKind: 10, storeLabel: 11, categoryLabel: 12, unitStart: 13 } as const;
+// Inline subtotals lie inside higher-level product ranges. Keep all of their
+// scratch cells beyond the product fields, even when they use the same rows.
+const summaryField = { count: 8, rawCost: 9, unitStart: 10 } as const;
 type CellResult = string | number;
 type Amount = { total: Decimal; known: number };
 type Bounds = { first: number; last: number };
@@ -24,8 +25,8 @@ type Scope = Bounds & {
   count: number; idle: number; money: Amount;
   partial: boolean; estimated: boolean; priced: boolean; units: Map<number, UnitAmount>;
 };
-type Category = { key: string | null; label: string; scope: Scope };
-type Store = { key: string | null; label: string; scope: Scope; categories: Category[] };
+type Layout = { item: number; quantity?: number; money?: number };
+type Sale = { value: Decimal | null; partial: boolean; estimated: boolean; priced: boolean };
 type Measure = { value: CellResult; formula: string };
 
 function amount(): Amount {
@@ -47,8 +48,17 @@ function recordAmount(entry: Amount, exact: Decimal | null) {
   entry.total = addTurnoverAmounts(entry.total, exact);
 }
 
+function literal(text: string) {
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
 function comma(value: string) {
   return value.replace(".", ",");
+}
+
+function fixedHundredths(value: Decimal) {
+  const rounded = value.toFixed(2, D.ROUND_HALF_UP);
+  return rounded === "-0.00" ? "0.00" : rounded;
 }
 
 function ifNonempty(count: string, formula: string, empty = '""') {
@@ -67,95 +77,84 @@ function writeAmount(row: ExcelJS.Row, column: number, value: Decimal, arithmeti
   }
 }
 
+function record(entry: Scope, row: number, idle: boolean, sale: Sale | undefined, id: number | undefined, quantity: Decimal | null) {
+  entry.first ||= row;
+  entry.last = row;
+  entry.count++;
+  if (idle) entry.idle++;
+  if (sale) {
+    entry.partial ||= sale.partial;
+    entry.estimated ||= sale.estimated;
+    entry.priced ||= sale.priced;
+    recordAmount(entry.money, sale.value);
+  }
+  if (id !== undefined) {
+    let unit = entry.units.get(id);
+    if (!unit) entry.units.set(id, unit = { count: 0, first: row, last: row, ...amount() });
+    unit.last = row;
+    unit.count++;
+    recordAmount(unit, quantity);
+  }
+}
+
 export class TurnoverFilterSummary {
-  private readonly visibleColumns: readonly number[];
   private readonly hiddenLetters: readonly string[];
   private readonly sortId: string;
   private readonly sortIdRange: string;
-  private readonly exactMoney: TurnoverExactFilterAmounts;
-  private readonly exactQuantity: TurnoverExactFilterAmounts;
+  private readonly exactMoney?: TurnoverExactFilterAmounts;
+  private readonly exactQuantity?: TurnoverExactFilterAmounts;
   private readonly certified: boolean;
   private readonly unitIndexes = new Map<string | null, number>();
   private readonly unitLabels: string[] = [];
-  private readonly stores: Store[] = [];
   private readonly overall = scope();
-  private store?: Store;
-  private category?: Category;
+  private store?: Scope;
+  private category = scope();
 
   constructor(
     private readonly sheet: ExcelJS.Worksheet,
     report: TurnoverReport,
     private readonly firstHelper: number,
-    private readonly grouped: boolean,
-    private readonly splitStores: boolean
+    splitStores: boolean,
+    private readonly layout: Layout
   ) {
     this.certified = report.idleStockCertified === true;
-    const canonicalLabels = turnoverUnitLabels(report.totals.byUnit);
-    for (const row of report.rows) {
-      const key = previewUnitKey(row);
-      if (this.unitIndexes.has(key)) continue;
-      this.unitIndexes.set(key, this.unitLabels.length + 1);
-      this.unitLabels.push(key === null ? "Без единицы" : key === "unit:pieces" ? "шт" :
-        canonicalLabels.get(key) ?? turnoverUnitDisplayName(row.unit, key));
+    if (splitStores) this.store = scope();
+    if (layout.quantity !== undefined) {
+      const canonicalLabels = turnoverUnitLabels(report.totals.byUnit);
+      for (const row of report.rows) {
+        const key = previewUnitKey(row);
+        if (this.unitIndexes.has(key)) continue;
+        this.unitIndexes.set(key, this.unitLabels.length + 1);
+        this.unitLabels.push(key === null ? "Без единицы" : key === "unit:pieces" ? "шт" :
+          canonicalLabels.get(key) ?? turnoverUnitDisplayName(row.unit, row.daily[0]?.unitKey));
+      }
     }
-    const columns: number[] = [];
-    const widths = [29, 24, 24, 22, 32];
-    for (let index = 1; columns.length < widths.length; index++) {
-      const column = sheet.getColumn(index);
-      if (column.hidden) continue;
-      column.width = Math.max(column.width ?? 0, widths[columns.length]!);
-      columns.push(index);
-    }
-    this.visibleColumns = columns;
-    this.hiddenLetters = Array.from({ length: summaryField.unitStart + this.unitLabels.length }, (_, offset) => {
-      const column = sheet.getColumn(this.firstHelper + offset);
+    this.hiddenLetters = Array.from({ length: summaryField.unitStart + 2 * this.unitLabels.length }, (_, offset) => {
+      const column = sheet.getColumn(firstHelper + offset);
       column.hidden = true;
       return column.letter;
     });
-    this.exactMoney = new TurnoverExactFilterAmounts(sheet, firstHelper + this.hiddenLetters.length, report);
-    this.exactQuantity = new TurnoverExactFilterAmounts(sheet, this.exactMoney.nextColumn, report, "quantity");
-    this.sortId = `$${sheet.getColumn(firstHelper - 1).letter}`;
-    const positionLimit = Math.min(1048576, 1 + report.rows.length * (splitStores ? 3 : 2));
-    this.sortIdRange = `${this.sortId}$2:${this.sortId}$${positionLimit}`;
-    if (grouped) {
-      sheet.properties.outlineLevelRow = 1;
-      sheet.properties.outlineProperties = { ...sheet.properties.outlineProperties, summaryBelow: true };
+    const next = firstHelper + this.hiddenLetters.length;
+    if (layout.money !== undefined) this.exactMoney = new TurnoverExactFilterAmounts(sheet, next, report);
+    if (layout.quantity !== undefined) {
+      this.exactQuantity = new TurnoverExactFilterAmounts(sheet, this.exactMoney?.nextColumn ?? next, report, "quantity");
     }
+    this.sortId = `$${sheet.getColumn(firstHelper - 1).letter}`;
+    const positionLimit = Math.min(1048576, Math.max(2, 1 + report.rows.length * (splitStores ? 6 : 3)));
+    this.sortIdRange = `${this.sortId}$2:${this.sortId}$${positionLimit}`;
   }
 
-  product(target: ExcelJS.Row, source: TurnoverRow, sale: { value: Decimal | null; partial: boolean; estimated: boolean; priced: boolean }) {
-    const { value: cost, partial, estimated, priced } = sale;
-    const storeKey = this.splitStores ? source.storeKey : null;
-    if (!this.store || this.store.key !== storeKey) {
-      const label = !this.splitStores ? "" : storeKey === null ? "Магазин не определён" : source.storeName || "Магазин без названия";
-      this.store = { key: storeKey, label, scope: scope(), categories: [] };
-      this.stores.push(this.store);
-      this.category = undefined;
-    }
-    if (!this.category || this.category.key !== source.rootGroupKey) {
-      const label = source.rootGroupKey === null ? "Без группы" : source.rootGroupName || "Группа без названия";
-      this.category = { key: source.rootGroupKey, label, scope: scope() };
-      this.store.categories.push(this.category);
-    }
-    const id = this.unitIndexes.get(previewUnitKey(source))!;
-    const quantity = getTurnoverAmount(source.periodSales, "quantity");
-    const idle = this.certified && source.idleStock === true;
-    for (const entry of [this.category.scope, this.store.scope, this.overall]) {
-      entry.first ||= target.number;
-      entry.last = target.number;
-      entry.count++;
-      if (idle) entry.idle++;
-      entry.partial ||= partial;
-      entry.estimated ||= estimated;
-      entry.priced ||= priced;
-      recordAmount(entry.money, cost);
-      const unit = entry.units.get(id) ?? { count: 0, first: target.number, last: 0, ...amount() };
-      if (!unit.count) entry.units.set(id, unit);
-      unit.last = target.number;
-      unit.count++;
-      recordAmount(unit, quantity);
-    }
+  product(target: ExcelJS.Row, source: TurnoverRow, sale: Sale) {
     const original = target.number;
+    const key = this.exactQuantity ? previewUnitKey(source) : null;
+    const id = this.exactQuantity ? this.unitIndexes.get(key)! : undefined;
+    const quantity = key === null ? null : getTurnoverAmount(source.periodSales, "quantity");
+    const idle = this.certified && source.idleStock === true;
+    const valued = this.exactMoney ? sale : undefined;
+    record(this.category, original, idle, valued, id, quantity);
+    if (this.store) record(this.store, original, idle, valued, id, quantity);
+    record(this.overall, original, idle, valued, id, quantity);
+
     const position = `${this.sortId}$${original}`;
     // Sort moves the position ID with the visible data, not this shadow row.
     // Reuse the direct reference without a lookup when the product has not moved.
@@ -164,59 +163,37 @@ export class TurnoverFilterSummary {
       result: 1
     });
     if (idle) this.helper(target, productField.idle, 1);
-    if (cost !== null) {
-      writeAmount(target, this.firstHelper + productField.cost, cost, this.exactMoney);
-      if (partial) this.helper(target, productField.partial, 1);
+    if (this.exactMoney) {
+      if (sale.value !== null) {
+        writeAmount(target, this.firstHelper + productField.cost, sale.value, this.exactMoney);
+        if (sale.partial) this.helper(target, productField.partial, 1);
+      }
+      if (sale.estimated) this.helper(target, productField.estimated, 1);
+      if (sale.priced) this.helper(target, productField.priced, 1);
     }
-    if (estimated) this.helper(target, productField.estimated, 1);
-    if (priced) this.helper(target, productField.priced, 1);
-    this.helper(target, productField.unit, id);
-    if (quantity !== null) writeAmount(target, this.firstHelper + productField.quantity, quantity, this.exactQuantity, id - 1);
+    if (id !== undefined && this.exactQuantity) {
+      this.helper(target, productField.unit, id);
+      if (quantity !== null) writeAmount(target, this.firstHelper + productField.quantity, quantity, this.exactQuantity, id - 1);
+    }
   }
 
-  finish(): void {
-    // Desktop Excel extends an AutoFilter into adjacent nonempty rows on open,
-    // even when the worksheet XML gives the correct ref. End the data region.
+  endCategory(store: string | undefined, group: string) {
+    const row = this.writeScope(this.category, "Итого по категории", store, group);
+    this.category = scope();
+    return row;
+  }
+
+  endStore(store: string) {
+    const row = this.writeScope(this.store!, "Итого по магазину", store);
+    this.store = scope();
+    return row;
+  }
+
+  finish() {
+    // Desktop Excel can extend an AutoFilter into adjacent nonempty rows on
+    // open. Keep the always-visible total in a separate data region.
     this.sheet.addRow([]).commit();
-    const title = this.sheet.addRow(["Итоги по видимым строкам"]);
-    title.font = { bold: true, size: 12 };
-    title.height = 24;
-    title.commit();
-    const header = this.sheet.addRow([]);
-    this.style(header, true, 32);
-    for (const [index, label] of ["Магазин", "Категория / итог", "Себестоимость продаж, ₸", "ТБД", "Продажи по единицам"].entries()) {
-      header.getCell(this.visibleColumns[index]!).value = label;
-      header.getCell(this.visibleColumns[index]!).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2E8F0" } };
-    }
-    header.getCell(this.visibleColumns[3]!).note = this.splitStores
-      ? "Количество позиций без движения / количество видимых позиций (магазин × SKU)."
-      : "Количество SKU без движения / количество видимых SKU.";
-    for (const [index, label] of this.unitLabels.entries()) this.helper(header, summaryField.unitStart + index, label);
-    let size = 1;
-    for (const store of this.stores) size += store.categories.length + Number(this.splitStores);
-    if (!this.grouped) this.helper(header, summaryField.rank, 0);
-    header.commit();
-    let offset = 0;
-    const end = header.number + size;
-    for (const store of this.stores) {
-      for (const category of store.categories) {
-        this.writeScope(category.scope, store.label, category.label, "category", header.number, end, ++offset);
-      }
-      if (this.splitStores) this.writeScope(store.scope, store.label, STORE_TOTAL, "store", header.number, end, ++offset);
-    }
-    this.writeScope(this.overall, "", FILTER_TOTAL, "grand", header.number, end, ++offset);
-    // A filtered category can move into the row previously used for a store.
-    // Style the *displayed* row kind, never a caption or an original row number.
-    const first = header.number + 1;
-    const right = this.sheet.getColumn(this.visibleColumns.at(-1)!).letter;
-    this.sheet.addConditionalFormatting({
-      ref: `A${first}:${right}${end}`,
-      rules: [1, 2].map(level => ({
-        type: "expression", priority: 4 + level,
-        formulae: [`${this.ref(summaryField.displayKind, first)}=${level}`],
-        style: { font: { bold: true }, fill: { type: "pattern", pattern: "solid", bgColor: { argb: level === 2 ? "FFCBD5E1" : "FFF1F5F9" } } }
-      }))
-    });
+    return this.writeScope(this.overall, "Итого по видимым товарам");
   }
 
   private helper(row: ExcelJS.Row, offset: number, value: ExcelJS.CellValue) {
@@ -224,89 +201,44 @@ export class TurnoverFilterSummary {
   }
 
   private ref(offset: number, row: number) {
-    return `$${this.hiddenLetters[offset]}${row}`;
+    return `$${this.hiddenLetters[offset]}$${row}`;
   }
 
   private span(field: number, { first, last }: Bounds) {
     return `${this.ref(field, first)}:${this.ref(field, last)}`;
   }
 
-  private writeScope(entry: Scope, store: string, label: string, kind: "category" | "store" | "grand", header: number, end: number, offset: number) {
+  private writeScope(entry: Scope, label: string, store?: string, group?: string) {
     const row = this.sheet.addRow([]);
-    const { number } = row;
-    const grand = kind === "grand";
-    const count = this.ref(summaryField.count, number);
-    this.helper(row, summaryField.count, entry.count ? { formula: `SUM(${this.span(productField.visible, entry)})`, result: entry.count } : 0);
-    const money = this.money(row, entry, count);
-    const idle = this.idle(entry, count, grand);
-    const units = this.quantities(row, entry, header);
-    this.helper(row, summaryField.storeLabel, store);
-    this.helper(row, summaryField.categoryLabel, label);
-    const storeLabel = this.ref(summaryField.storeLabel, number);
-    const categoryLabel = this.ref(summaryField.categoryLabel, number);
-    const cells: Measure[] = [
-      { formula: store ? ifNonempty(count, storeLabel) : '""', value: store },
-      { formula: grand ? categoryLabel : ifNonempty(count, categoryLabel), value: label }, money, idle, units
-    ];
-    let height = Math.min(409, Math.max(32, 14 * (entry.units.size + 1)));
-    const level = grand ? 2 : kind === "store" ? 1 : 0;
-    if (!this.grouped) {
-      // Strictly increasing ranks: the candidate ordinal breaks ties in
-      // the visible prefix count, avoiding any duplicate-match semantics.
-      const stride = end - header + 1;
-      const eligible = grand ? `${stride}` : `${stride}*--(${count}>0)`;
-      this.helper(row, summaryField.rank, {
-        formula: `${this.ref(summaryField.rank, number - 1)}+1+${eligible}`, result: offset * (stride + 1)
-      });
-      const ranks = `${this.ref(summaryField.rank, header)}:${this.ref(summaryField.rank, end)}`;
-      const selected = this.ref(summaryField.match, number);
-      const search = offset * stride;
-      this.helper(row, summaryField.match, { formula: `IF(${search}>${this.ref(summaryField.rank, end)},0,MATCH(${search - 1},${ranks},1))`, result: offset });
-      this.helper(row, summaryField.kind, level);
-      const kinds = `${this.ref(summaryField.kind, header + 1)}:${this.ref(summaryField.kind, end)}`;
-      this.helper(row, summaryField.displayKind, { formula: `IF(${selected}=0,0,INDEX(${kinds},${selected}))`, result: level });
-      for (let i = 0; i < cells.length; i++) {
-        const field = summaryField.store + i;
-        const { formula, value } = cells[i]!;
-        this.helper(row, field, { formula, result: value });
-        const values = `${this.ref(field, header + 1)}:${this.ref(field, end)}`;
-        this.display(row, i, ifNonempty(selected, `INDEX(${values},${selected})`), value);
-      }
-      height = Math.min(409, Math.max(32, 14 * (this.overall.units.size + 1)));
-    } else {
-      this.helper(row, summaryField.displayKind, level);
-      cells.forEach(({ formula, value }, index) => this.display(row, index, formula, value));
-      if (kind === "category") {
-        row.outlineLevel = 1;
-        row.hidden = true;
-        Object.defineProperty(row, "collapsed", { value: false });
-      } else if (kind === "store" || (grand && !this.splitStores && entry.count > 0)) {
-        // As for the worksheet column outline, the collapse marker is on the
-        // visible subtotal, not each hidden category member.
-        Object.defineProperty(row, "collapsed", { value: true });
-      }
+    const { item, money, quantity } = this.layout;
+    const count = this.ref(summaryField.count, row.number);
+    if (entry.count) this.helper(row, summaryField.count, { formula: `SUM(${this.span(productField.visible, entry)})`, result: entry.count });
+    if (store !== undefined) row.getCell(1).value = store;
+    if (group !== undefined) row.getCell(item - 1).value = group;
+    row.font = { bold: true };
+    const idle = this.idle(entry, count);
+    this.display(row, item, { formula: `${literal(label + SEPARATOR)}&${idle.formula}`, value: `${label}${SEPARATOR}${idle.value}` });
+    if (money !== undefined && this.exactMoney && entry.count) {
+      this.display(row, money, this.money(row, entry, count, this.exactMoney)).numFmt = AMOUNT_FORMAT;
     }
-    this.style(row, this.grouped && (grand || kind === "store"), height);
+    if (quantity !== undefined && this.exactQuantity && entry.units.size) {
+      this.display(row, quantity, this.quantities(row, entry, this.exactQuantity));
+    }
+    if (store !== undefined && group === undefined) {
+      row.border = { top: { style: "thin", color: { argb: "FF9CA3AF" } } };
+    }
     row.commit();
+    return row.number;
   }
 
-  private display(row: ExcelJS.Row, index: number, formula: string, result: CellResult) {
-    const cell = row.getCell(this.visibleColumns[index]!);
-    cell.value = { formula, result };
-    if (index === 2) cell.numFmt = AMOUNT_FORMAT;
+  private display(row: ExcelJS.Row, index: number, { formula, value }: Measure) {
+    const cell = row.getCell(index);
+    cell.value = { formula, result: value };
+    cell.alignment = { shrinkToFit: true, vertical: "middle" };
+    return cell;
   }
 
-  private style(row: ExcelJS.Row, strong: boolean, height: number) {
-    row.height = height;
-    for (const index of this.visibleColumns) {
-      const cell = row.getCell(index);
-      cell.alignment = { wrapText: true, vertical: "middle" };
-      if (strong) cell.font = { bold: true };
-    }
-  }
-
-  private money(row: ExcelJS.Row, entry: Scope, count: string): Measure {
-    if (!entry.count) return { formula: '""', value: "" };
+  private money(row: ExcelJS.Row, entry: Scope, count: string, arithmetic: TurnoverExactFilterAmounts): Measure {
     const range = this.span(productField.cost, entry);
     const visible = this.span(productField.visible, entry);
     const eligible = `${visible},1`;
@@ -315,62 +247,76 @@ export class TurnoverFilterSummary {
     const estimated = `SUMIFS(${this.span(productField.estimated, entry)},${eligible})>0`;
     const raw = this.ref(summaryField.rawCost, row.number);
     const exact = excelValue(entry.money.total);
+    const limb = entry.money.known && arithmetic.usesLimbs()
+      ? arithmetic.formula(row, entry.first, entry.last, 0, { visible }) : undefined;
     if (entry.money.known) {
-      const formula = this.exactMoney.usesLimbs() ? this.exactMoney.formula(row, entry.first, entry.last, 0, { visible })
-        : `SUMIFS(${range},${eligible})/1E${this.exactMoney.places()}`;
+      const formula = limb?.raw ?? `SUMIFS(${range},${eligible})/1E${arithmetic.places()}`;
       this.helper(row, summaryField.rawCost, { formula, result: exact });
     }
-    const fmt = `IF(ISNUMBER(${raw}),TEXT(${raw},"0.00"),${raw})`;
-    const labels = `IF(${partial},"${PARTIAL}","")&${fmt}&IF(${estimated},"${ESTIMATED}","")`;
+    const numeric = `TEXT(${raw},"0.00")`;
+    const fmt = limb ? `IF(ISNUMBER(${raw}),${numeric},${limb.rounded})` : numeric;
+    const labels = `IF(${partial},"${PARTIAL}","")&${fmt}&"${CURRENCY}"&IF(${estimated},"${ESTIMATED}","")`;
     const usable = `AND(${known}>0,OR(NOT(${partial}),SUMIFS(${this.span(productField.priced, entry)},${eligible})>0))`;
-    const formula = ifNonempty(count, `IF(${usable},IF(OR(${partial},${estimated}),${labels},${raw}),"${NOT_CALCULATED}")`);
-    const value = !entry.money.known || (entry.partial && !entry.priced) ? NOT_CALCULATED : entry.partial || entry.estimated
-      ? `${entry.partial ? PARTIAL : ""}${typeof exact === "number" ? comma(entry.money.total.toFixed(2)) : exact}${entry.estimated ? ESTIMATED : ""}` : exact;
+    const formula = ifNonempty(count,
+      `IF(${usable},IF(OR(${partial},${estimated},NOT(ISNUMBER(${raw}))),${labels},${raw}),"${NOT_CALCULATED}")`);
+    const isPartial = entry.partial || entry.money.known < entry.count;
+    const value = !entry.money.known || (isPartial && !entry.priced) ? NOT_CALCULATED
+      : isPartial || entry.estimated || typeof exact === "string"
+        ? `${isPartial ? PARTIAL : ""}${typeof exact === "number" ? comma(fixedHundredths(entry.money.total)) : fixedHundredths(entry.money.total)}${CURRENCY}${entry.estimated ? ESTIMATED : ""}`
+        : exact;
     return { formula, value };
   }
 
-  private idle(entry: Scope, count: string, grand: boolean): Measure {
-    const empty = grand ? '"Нет позиций"' : '""';
-    if (!entry.count) return { formula: empty, value: "Нет позиций" };
+  private idle(entry: Scope, count: string): Measure {
+    const empty = literal(EMPTY);
+    if (!entry.count) return { formula: empty, value: EMPTY };
     if (!this.certified) return { formula: ifNonempty(count, '"ТБД не рассчитан"', empty), value: "ТБД не рассчитан" };
     const idle = `SUMIFS(${this.span(productField.idle, entry)},${this.span(productField.visible, entry)},1)`;
+    const percent = comma(String(Number((100 * entry.idle / entry.count).toFixed(2))));
     return {
-      formula: ifNonempty(count, `${idle}&" из "&${count}&" ("&TEXT(${idle}/${count},"0.00%")&")"`, empty),
-      value: `${entry.idle} из ${entry.count} (${comma((100 * entry.idle / entry.count).toFixed(2))}%)`
+      formula: ifNonempty(count, `"ТБД: "&${idle}&" из "&${count}&" ("&ROUND(100*${idle}/${count},2)&"%)"`, empty),
+      value: `ТБД: ${entry.idle} из ${entry.count} (${percent}%)`
     };
   }
 
-  private quantities(row: ExcelJS.Row, entry: Scope, header: number): Measure {
-    if (!entry.units.size) return { formula: '""', value: "" };
+  private quantities(row: ExcelJS.Row, entry: Scope, arithmetic: TurnoverExactFilterAmounts): Measure {
     const unknownUnit = this.unitIndexes.get(null);
     const first = summaryField.unitStart;
-    const knownValues: string[] = [];
+    const values: string[] = [];
     for (const [id, unit] of entry.units) {
       const visible = this.span(productField.visible, unit);
       const units = this.span(productField.unit, unit);
-      const quantity = this.span(productField.quantity, unit);
-      const count = `COUNTIFS(${units},${id},${visible},1)`;
+      const eligible = `${units},${id},${visible},1`;
+      const count = `COUNTIFS(${eligible})`;
       const label = this.unitLabels[id - 1]!;
-      const labelRef = this.ref(first + id - 1, header);
-      const field = first + knownValues.length;
-      if (unknownUnit === id) {
-        const text = `${label}: количество не суммируется`;
-        this.helper(row, field, { formula: ifNonempty(count, `${labelRef}&": количество не суммируется"`), result: text });
-        knownValues.push(text);
+      const field = first + values.length;
+      if (unknownUnit === id || !unit.known) {
+        const value = `${label}: ${unknownUnit === id ? "количество не суммируется" : "не рассчитано"}`;
+        this.helper(row, field, { formula: ifNonempty(count, literal(value)), result: value });
+        values.push(value);
         continue;
       }
-      const eligible = `${units},${id},${visible},1`;
+      const quantity = this.span(productField.quantity, unit);
       const known = `COUNTIFS(${eligible},${quantity},"<>")`;
       const slot = id - 1;
-      const raw = unit.known && this.exactQuantity.usesLimbs(slot) ? this.exactQuantity.formula(row, unit.first, unit.last, slot, { units, visible, id })
-        : `SUMIFS(${quantity},${eligible})/1E${this.exactQuantity.places(slot)}`;
-      const value = unit.known ? `${unit.known < unit.count ? PARTIAL : ""}${comma(unit.total.toFixed())} ${label}` : `${label}: ${NOT_CALCULATED.toLocaleLowerCase("ru")}`;
+      const exact = excelValue(unit.total);
+      const limb = arithmetic.usesLimbs(slot)
+        ? arithmetic.formula(row, unit.first, unit.last, slot, { units, visible, id }) : undefined;
+      const rawField = field + this.unitLabels.length;
+      if (!limb) this.helper(row, rawField, { formula: `SUMIFS(${quantity},${eligible})/1E${arithmetic.places(slot)}`, result: exact });
+      const raw = limb?.raw ?? this.ref(rawField, row.number);
+      const rounded = `ROUND(${raw},2)`;
+      const format = `IF(${rounded}=ROUND(${rounded},0),"0",IF(${rounded}=ROUND(${rounded},1),"0.0","0.00"))`;
+      const formatted = `TEXT(${rounded},${format})`;
+      const fmt = limb ? `IF(ISNUMBER(${raw}),${formatted},${limb.rounded})` : formatted;
+      const decimals = fixedHundredths(unit.total).replace(/\.?0+$/, "");
+      const display = typeof exact === "number" ? comma(decimals) : decimals;
+      const value = `${unit.known < unit.count ? PARTIAL : ""}${display} ${label}`;
       this.helper(row, field, { formula: ifNonempty(count, ifNonempty(known,
-        `IF(${known}<${count},"${PARTIAL}","")&${raw}&" "&${labelRef}`,
-        `${labelRef}&": не рассчитано"`)), result: value });
-      knownValues.push(value);
+        `IF(${known}<${count},"${PARTIAL}","")&${fmt}&${literal(` ${label}`)}`, literal(`${label}: не рассчитано`))), result: value });
+      values.push(value);
     }
-    const refs = `${this.ref(first, row.number)}:${this.ref(first + knownValues.length - 1, row.number)}`;
-    return { formula: `_xlfn.TEXTJOIN(CHAR(10),TRUE,${refs})`, value: knownValues.join("\n") };
+    const refs = `${this.ref(first, row.number)}:${this.ref(first + values.length - 1, row.number)}`;
+    return { formula: `_xlfn.TEXTJOIN("${SEPARATOR}",TRUE,${refs})`, value: values.join(SEPARATOR) };
   }
 }

@@ -18,8 +18,9 @@ import { TurnoverFilterSummary } from "./turnover-filter-summary.js";
 const MAIN_UNITS = "рассчет оборачиваемости";
 const MAIN_MONEY = "рассчет оборачиваемости ";
 const SALES_SHEET = "Продажи за период ";
-const QUANTITY_FORMAT = "#,##0.###";
-const MONEY_FORMAT = "#,##0.00";
+const QUANTITY_FORMAT = "#,##0.##";
+const MONEY_FORMAT = '#,##0.00" ₸"';
+const PARTIAL_MONEY_FORMAT = '"Частично: "#,##0.00" ₸";"Частично: "-#,##0.00" ₸";"Частично: "0.00" ₸";"Частично: "@" ₸"';
 const MARGINS = { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 };
 export const turnoverCostEstimateLabel = "В т. ч. расчётная оценка";
 type PageSetupWithCopies = ExcelJS.PageSetup & { copies?: number };
@@ -281,7 +282,15 @@ function calculationHeader(column: TurnoverStandardColumn, basis: Basis): string
   return column.label;
 }
 
-async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport, days: string[], basis: Basis, signal: AbortSignal, totalsMatchRows: boolean, grouped: boolean) {
+// Optional decimal places in Excel can leave a trailing separator on integers.
+function formatWholeQuantity(cell: ExcelJS.Cell) {
+  if (cell.numFmt !== QUANTITY_FORMAT) return;
+  const value = cell.result ?? cell.value;
+  if (typeof value === "number" && (Number.isInteger(value) || (Math.abs(value - Math.round(value)) < 0.01 &&
+      new D(value).toDecimalPlaces(2, D.ROUND_HALF_UP).isInteger()))) cell.numFmt = "#,##0";
+}
+
+async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport, days: string[], basis: Basis, signal: AbortSignal, totalsMatchRows: boolean) {
   const splitStores = report.params.profile !== "sample";
   const itemColumn = splitStores ? 3 : 2;
   const identity = [...(splitStores ? ["Магазин"] : []), "Группа", "Номенклатура", "Ед. учёта"];
@@ -314,11 +323,9 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   const salesReference = `'${SALES_SHEET}'!${columnLetter(identity.length + (money ? 2 : 1))}`;
   const views: ExcelJS.AddWorksheetOptions["views"] = [{ state: "frozen", xSplit: itemColumn, ySplit: 1 }];
   const main = workbook.addWorksheet(money ? MAIN_MONEY : MAIN_UNITS, {
-    views, properties: { outlineLevelCol: 1, outlineLevelRow: grouped ? 1 : 0, outlineProperties: { summaryBelow: true, summaryRight: true } }
+    views, properties: { outlineLevelCol: 1, outlineProperties: { summaryBelow: true, summaryRight: true } }
   }) as StreamingSheet;
-  const sales = workbook.addWorksheet(SALES_SHEET, {
-    views, properties: { outlineLevelRow: grouped ? 1 : 0, outlineProperties: { summaryBelow: true, summaryRight: true } }
-  }) as StreamingSheet;
+  const sales = workbook.addWorksheet(SALES_SHEET, { views }) as StreamingSheet;
   const measureFormat = money ? MONEY_FORMAT : QUANTITY_FORMAT;
   main.columns = [...identityColumns, ...columns.map((column, index) => {
     if (column.kind === "day") return { width: 11, hidden: true, outlineLevel: 1, style: { numFmt: measureFormat } };
@@ -347,9 +354,12 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   if (salesCostSource) salesLabels.push("Источник стоимости");
   const mainId = mainLabels.length + 1, salesId = salesLabels.length + 1;
   main.getColumn(mainId).hidden = sales.getColumn(salesId).hidden = true;
-  const mainSummary = new TurnoverFilterSummary(main, report, mainId + 1, grouped, splitStores);
-  const salesSummary = new TurnoverFilterSummary(sales, report, salesId + 1, grouped, splitStores);
-  const limit = Math.min(1048576, Math.max(2, 1 + report.rows.length * (splitStores ? 3 : 2)));
+  const mainSummary = new TurnoverFilterSummary(main, report, mainId + 1, splitStores,
+    { item: itemColumn, ...(money ? { money: metric("sales") } : { quantity: metric("sales") }) });
+  const salesSummary = new TurnoverFilterSummary(sales, report, salesId + 1, splitStores,
+    { item: itemColumn, quantity: identity.length + 1, money: identity.length + 2 });
+  // A split position can have two headers, two subtotals and a store separator.
+  const limit = Math.min(1048576, Math.max(2, 1 + report.rows.length * (splitStores ? 6 : 3)));
   const sourceCol = columnLetter(identity.length + (money ? 2 : 1)), sourceId = columnLetter(salesId);
   const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, salesReference, unavailable, costSource,
     salesKeys: `'${SALES_SHEET}'!$${sourceId}$2:$${sourceId}$${limit}`, salesKey: `'${SALES_SHEET}'!$${sourceId}`,
@@ -359,7 +369,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   mainHeader.commit();
   addHeader(sales, salesLabels).commit();
   const unitLabels = turnoverUnitLabels(report.totals.byUnit);
-  let firstProduct = 0, lastProduct = 1;
+  let firstProduct = 0, lastProduct = 1, filterEnd = 1;
   const addProduct = (entry: RowInput, source?: TurnoverRow) => {
     const alignedDaily = entry.row.daily.length === days.length && entry.row.daily.every((day, index) => day.date === days[index]);
     if (source && !alignedDaily) throw new Error("Для сводного отчёта нужны дневные остатки за весь период");
@@ -382,6 +392,8 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     const salesRow = sales.addRow(salesValues);
     const mainRow = main.addRow([]);
     mainRow.values = mainCellValues(entry, calculation, mainRow.number, salesRow.number, alignedDaily, money ? salesCost : salesQty, source !== undefined);
+    formatWholeQuantity(salesRow.getCell(identity.length + 1));
+    if (!money) mainRow.eachCell(formatWholeQuantity);
     if (source && contribution) {
       mainRow.getCell(mainId).value = mainRow.number;
       salesRow.getCell(salesId).value = salesRow.number;
@@ -399,7 +411,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
         : "Неполная сумма: только по известным стоимостям продаж.";
       const target = salesRow.getCell(identity.length + 2);
       target.note = note;
-      target.numFmt = '"Частично: "#,##0.00;"Частично: "-#,##0.00;"Частично: "0.00;"Частично: "@';
+      target.numFmt = PARTIAL_MONEY_FORMAT;
       if (money) {
         const linked = mainRow.getCell(refs.sales);
         linked.note = note;
@@ -409,7 +421,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     if (money && entry.partialStock) {
       const average = mainRow.getCell(refs.average);
       average.note = "Неполная сумма: только по известным стоимостям остатков.";
-      average.numFmt = '"Частично: "#,##0.00;"Частично: "-#,##0.00;"Частично: "0.00;"Частично: "@';
+      average.numFmt = PARTIAL_MONEY_FORMAT;
     }
     if (entry[basis]) styleTurnoverCoefficient(mainRow.getCell(refs.coefficient), money ? entry.row.turnoverCost : entry.row.turnoverQty);
     if (source) {
@@ -436,23 +448,39 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     }
     addProduct({ row, quantity: true, money: true,
       context: [...(store === undefined ? [] : [store]), group, row.name, turnoverUnitDisplayName(row.unit)] }, row);
+    const next = report.rows[i + 1];
+    const lastInStore = splitStores && (!next || next.storeKey !== row.storeKey);
+    if (!next || lastInStore || next.rootGroupKey !== row.rootGroupKey) {
+      mainSummary.endCategory(store, group);
+      filterEnd = salesSummary.endCategory(store, group);
+    }
+    if (lastInStore) {
+      mainSummary.endStore(store!);
+      filterEnd = salesSummary.endStore(store!);
+      if (next) {
+        main.addRow([]).commit();
+        sales.addRow([]).commit();
+      }
+    }
     if ((i + 1) % 1024 === 0) {
       await setImmediate();
       if (workbook.stream.writableNeedDrain) await once(workbook.stream, "drain", { signal });
     }
   }
-  main.autoFilter = `A1:${columnLetter(mainId)}${lastProduct}`;
-  sales.autoFilter = `A1:${columnLetter(salesId)}${lastProduct}`;
+  main.autoFilter = `A1:${columnLetter(mainId)}${filterEnd}`;
+  sales.autoFilter = `A1:${columnLetter(salesId)}${filterEnd}`;
   if (firstProduct) formatTurnoverCoefficientRange(main, refs.coefficient, firstProduct, lastProduct);
   mainSummary.finish();
   salesSummary.finish();
 
   // These are server totals for the original export, not totals for visible rows.
   for (const sheet of [main, sales]) {
-    const heading = sheet.addRow(["Итого по всей выгрузке — без учёта фильтра"]);
-    heading.getCell(1).font = { bold: true };
-    heading.getCell(1).alignment = { vertical: "middle", wrapText: true };
-    heading.height = 36;
+    const heading = sheet.addRow([]);
+    const cell = heading.getCell(itemColumn);
+    cell.value = "Итого по всей выгрузке — без учёта фильтра";
+    cell.font = { bold: true };
+    cell.alignment = { vertical: "middle", shrinkToFit: true };
+    heading.height = 18;
     heading.commit();
   }
   const authoritative = report.totals.overall;
@@ -499,7 +527,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   await finishSheet(workbook, sales, signal);
 }
 
-export async function writeTurnoverSampleWorkbook(report: TurnoverReport, output: Writable, summaryLayout: "flat" | "grouped" = "flat"): Promise<void> {
+export async function writeTurnoverSampleWorkbook(report: TurnoverReport, output: Writable): Promise<void> {
   const source = report;
   report = completeTurnoverReport(source);
   if (output.destroyed) throw new Error("Excel download was closed");
@@ -516,7 +544,7 @@ export async function writeTurnoverSampleWorkbook(report: TurnoverReport, output
   workbook.zip.once("error", onError);
   const interrupted = once(canceled.signal, "abort");
   try {
-    await createSheets(workbook, report, days, basis, canceled.signal, report === source, summaryLayout === "grouped");
+    await createSheets(workbook, report, days, basis, canceled.signal, report === source);
     canceled.signal.throwIfAborted();
     await Promise.race([
       workbook.commit(),

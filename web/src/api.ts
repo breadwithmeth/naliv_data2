@@ -1346,10 +1346,8 @@ export const api = {
       cache: "no-store"
     });
   },
-  turnoverWorkbook(filters: TurnoverRequest & { summaryLayout?: "flat" | "grouped" }, signal?: AbortSignal, transfer?: ReportTransfer) {
-    const params = turnoverParams(filters);
-    if (filters.summaryLayout === "grouped") params.set("summaryLayout", filters.summaryLayout);
-    return downloadWorkbook(`/api/reports/turnover.xlsx?${params}`, signal, transfer);
+  turnoverWorkbook(filters: TurnoverRequest, signal?: AbortSignal, transfer?: ReportTransfer) {
+    return downloadWorkbook(`/api/reports/turnover.xlsx?${turnoverParams(filters)}`, signal, transfer);
   },
   yearComparison(filters: YearComparisonRequest, signal?: AbortSignal) {
     const params = yearComparisonParams(filters);

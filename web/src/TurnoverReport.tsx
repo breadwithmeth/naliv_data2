@@ -218,7 +218,6 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
   const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [state, setState] = useState<ReportState>({ status: "idle" });
   const [excel, setExcel] = useState<DownloadState>({ status: "idle" });
-  const [groupExcelSummaries, setGroupExcelSummaries] = useState(false);
   const [view, setView] = useState<"unopened" | "open" | "closed">("unopened");
   const jsonController = useRef<AbortController | null>(null);
   const excelController = useRef<AbortController | null>(null);
@@ -322,10 +321,8 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
     const transfer = new ReportTransfer();
     setExcel({ status: "loading", transfer });
     try {
-      const result = await api.turnoverWorkbook({
-        ...ready.request, generation: ready.report.generation,
-        summaryLayout: groupExcelSummaries ? "grouped" : undefined
-      }, requestController.signal, transfer);
+      const result = await api.turnoverWorkbook({ ...ready.request, generation: ready.report.generation },
+        requestController.signal, transfer);
       if (!isCurrent()) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
@@ -451,10 +448,6 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
           <button type="button" className="turnover-button" disabled={downloading} onClick={() => void download()}>
             <Download size={17} aria-hidden="true" />{downloading ? "Формируем Excel…" : "Скачать Excel"}
           </button>
-          <label className="turnover-check">
-            <input type="checkbox" checked={groupExcelSummaries} disabled={downloading} onChange={(event) => setGroupExcelSummaries(event.target.checked)} />
-            <span>Сгруппировать итоги по категориям (Excel 2)</span>
-          </label>
           {downloading && <button type="button" className="turnover-button" onClick={cancelExcel}>Отменить</button>}
           <p className="turnover-note" role="status">{period} · строк: {formatNumber(ready.report.rows.length)}</p>
           {excel.status === "loading" && <ReportProgress transfer={excel.transfer} excel />}

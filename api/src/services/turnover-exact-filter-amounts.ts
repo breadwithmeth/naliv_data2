@@ -47,20 +47,20 @@ function reportWidths(report: TurnoverReport) {
 }
 
 /** Excel adds each signed six-digit limb exactly: even 1,048,576 rows fit in 13 digits.
- * Helpers are allocated only when ordinary Excel numbers cannot represent every subset.
- * Product limbs and (below the AutoFilter) summary scratch cells reuse the same columns. */
+ * Products share a limb bank. Subtotals within the product range use separate scratch columns. */
 export class TurnoverExactFilterAmounts {
   private readonly sizes: readonly Width[];
   private readonly starts: number[] = [];
   readonly nextColumn: number;
 
   constructor(sheet: ExcelJS.Worksheet, private readonly firstColumn: number, report: TurnoverReport,
-    measure: Measure = "cost") {
+    private readonly measure: Measure = "cost") {
     this.sizes = reportWidths(report)[measure];
     let column = firstColumn;
+    for (const { limbs } of this.sizes) column = Math.max(column, firstColumn + limbs);
     for (const { limbs } of this.sizes) {
       this.starts.push(column);
-      if (limbs) column += 3 * limbs + 8;
+      if (limbs) column += 3 * limbs + 14;
     }
     this.nextColumn = column;
     for (let col = firstColumn; col < this.nextColumn; col++) sheet.getColumn(col).hidden = true;
@@ -80,18 +80,18 @@ export class TurnoverExactFilterAmounts {
     }
   }
 
-  /** Returns a cell reference, not an inlined expression; each bounded sum occurs once.
-   * The result is numeric where safe, otherwise exact decimal text with a dot separator. */
-  formula(row: ExcelJS.Row, first: number, last: number, slot = 0, unit?: UnitFilter): string {
+  /** Sum each limb once. Keep the raw result exact; round only the separate
+   * display text used when the raw amount is too precise to store as a number. */
+  formula(row: ExcelJS.Row, first: number, last: number, slot = 0, unit?: UnitFilter) {
     const { limbs: n, places } = this.sizes[slot]!;
     if (!n || !unit) throw new Error("Exact subtotal requires a digit range and visibility mask");
     const start = this.starts[slot]!;
-    const ref = (i: number) => row.getCell(start + i).address;
+    const ref = (i: number) => `$${row.worksheet.getColumn(start + i).letter}$${row.number}`;
     const set = (i: number, formula: string) => { row.getCell(start + i).value = { formula }; return ref(i); };
     const sign = `${ref(n - 1)}<0`;
     for (let i = 0; i < n; i++) {
       const letter = row.worksheet.getColumn(this.firstColumn + i).letter;
-      const range = `${letter}${first}:${letter}${last}`;
+      const range = `$${letter}$${first}:$${letter}$${last}`;
       const subtotal = unit.units ? `SUMIFS(${range},${unit.units},${unit.id},${unit.visible},1)` : `SUMIF(${unit.visible},1,${range})`;
       const carry = i ? `INT(${ref(i - 1)}/${BASE})` : "0";
       set(i, `${subtotal}+${carry}`);
@@ -106,7 +106,8 @@ export class TurnoverExactFilterAmounts {
       digits = set(2 * n + i, digits ? `${digits}&${word}` : word);
     }
     const integer = set(3 * n, places ? `LEFT(${digits},LEN(${digits})-${places})` : digits);
-    const whole = set(3 * n + 1, `IF(SUBSTITUTE(${integer},"0","")="","0",MID(${integer},FIND(LEFT(TRIM(SUBSTITUTE(${integer},"0"," ")),1),${integer}),LEN(${integer})))`);
+    const trimLeadingZeros = (ref: string) => `IF(SUBSTITUTE(${ref},"0","")="","0",MID(${ref},FIND(LEFT(TRIM(SUBSTITUTE(${ref},"0"," ")),1),${ref}),LEN(${ref})))`;
+    const whole = set(3 * n + 1, trimLeadingZeros(integer));
     const fraction = places ? set(3 * n + 2, `RIGHT(${digits},${places})`) : undefined;
     let decimal = whole;
     if (fraction) {
@@ -125,6 +126,30 @@ export class TurnoverExactFilterAmounts {
     const lastDigit = set(3 * n + 6, `IF(${nonzero}="",1,FIND("#",SUBSTITUTE(${digits},${tail},"#",${occurrences})))`);
     const length = `${lastDigit}-${firstDigit}+1`, exponent = `LEN(${digits})-${firstDigit}-${places}`;
     const number = `IF(${sign},-1,1)*VALUE(MID(${digits},${firstDigit},${length})&"E"&(LEN(${digits})-${lastDigit}-${places}))`;
-    return set(3 * n + 7, `IF(${nonzero}="",0,IF(AND(${length}<=15,${exponent}>=-307,${exponent}<=307),${number},${text}))`);
+    const raw = set(3 * n + 7, `IF(${nonzero}="",0,IF(AND(${length}<=15,${exponent}>=-307,${exponent}<=307),${number},${text}))`);
+
+    // Work on strings of digits so a carry through e.g. 999999.999 never
+    // converts the large integer part to an Excel number. The extra leading
+    // zero guarantees a non-nine digit even when every retained digit is 9.
+    const drop = places - 2;
+    const scaled = set(3 * n + 8, drop > 0
+      ? `"0"&LEFT(${digits},LEN(${digits})-${drop})`
+      : `"0"&${digits}&"${"0".repeat(-drop)}"`);
+    let cents = scaled;
+    if (drop > 0) {
+      const carryDigit = set(3 * n + 9, `RIGHT(TRIM(SUBSTITUTE(${scaled},"9"," ")),1)`);
+      const occurrences = `LEN(${scaled})-LEN(SUBSTITUTE(${scaled},${carryDigit},""))`;
+      const carryAt = set(3 * n + 10, `FIND("#",SUBSTITUTE(${scaled},${carryDigit},"#",${occurrences}))`);
+      const roundDigit = `MID(${digits},LEN(${digits})-${drop}+1,1)`;
+      cents = set(3 * n + 11,
+        `IF(VALUE(${roundDigit})<5,${scaled},LEFT(${scaled},${carryAt}-1)&(VALUE(${carryDigit})+1)&REPT("0",LEN(${scaled})-${carryAt}))`);
+    }
+    const roundedWhole = set(3 * n + 12, `LEFT(${cents},LEN(${cents})-2)`);
+    const hundredths = `RIGHT(${cents},2)`;
+    const roundedFraction = this.measure === "cost" ? `"."&${hundredths}`
+      : `IF(${hundredths}="00","",IF(RIGHT(${hundredths},1)="0","."&LEFT(${hundredths},1),"."&${hundredths}))`;
+    const rounded = set(3 * n + 13,
+      `IF(AND(${sign},SUBSTITUTE(${cents},"0","")<>""),"-","")&${trimLeadingZeros(roundedWhole)}&${roundedFraction}`);
+    return { raw, rounded };
   }
 }

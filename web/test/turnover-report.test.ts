@@ -62,7 +62,6 @@ after(async () => { await browser?.close(); });
 const loadButton = (page: Page) => page.getByRole("button", { name: "Загрузить отчёт", exact: true });
 const openButton = (page: Page) => page.getByRole("button", { name: "Открыть отчёт", exact: true });
 const excelButton = (page: Page) => page.getByRole("button", { name: "Скачать Excel", exact: true });
-const excelLayout = (page: Page) => page.getByRole("checkbox", { name: /Сгруппировать итоги по категориям \(Excel 2\)/ });
 const closeButton = (dialog: Locator) => dialog.getByRole("button", { name: "Закрыть", exact: true });
 const expandAll = (dialog: Locator) => dialog.getByRole("button", { name: "Раскрыть всё", exact: true });
 const collapseAll = (dialog: Locator) => dialog.getByRole("button", { name: "Свернуть всё", exact: true });
@@ -1557,7 +1556,7 @@ test("Excel cancel and error preserve the JSON; a collapsed report still downloa
   assert.equal(workbooks.count, 3);
 });
 
-test("Excel layout changes only the workbook request for network and store-split reports", async t => {
+test("standard Excel download preserves the loaded selection for network and store-split reports", async t => {
   const workbook = new ExcelJS.Workbook();
   workbook.addWorksheet("Продажи за период").addRow(["Товар 0", 25]);
   const body = Buffer.from(await workbook.xlsx.writeBuffer());
@@ -1572,34 +1571,27 @@ test("Excel layout changes only the workbook request for network and store-split
     const preview = await ready(app, data);
     const expected = query(preview);
     assert.equal(expected.get("profile"), profile);
-    assert.equal(expected.has("summaryLayout"), false);
     expected.set("generation", data.generation);
 
-    const layout = excelLayout(page);
-    await layout.waitFor();
-    assert.equal(await layout.isChecked(), false);
-    for (const [index, grouped] of [false, true].entries()) {
-      if (grouped) {
-        await layout.press("Space");
-        assert.equal(await layout.isChecked(), true);
-        assert.equal(await split.isChecked(), profile === "summary");
-        assert.equal(await openButton(page).isEnabled(), true);
-        expected.set("summaryLayout", "grouped");
-      }
-      const download = page.waitForEvent("download");
-      await excelButton(page).click();
-      const request = await workbooks.at(index);
-      assert.deepEqual([...query(request)].sort(), [...expected].sort());
-      await request.fulfill({ contentType: workbookMime, body,
-        headers: { "content-disposition": 'attachment; filename="turnover.xlsx"' } });
-      assert.equal((await download).suggestedFilename(), "turnover.xlsx");
-    }
+    const actions = page.locator(".turnover-download-actions");
+    assert.equal(await actions.getByRole("checkbox").count(), 0, "there is no workbook layout to choose");
+    const downloadEvent = page.waitForEvent("download");
+    await excelButton(page).click();
+    const request = await workbooks.at(0);
+    assert.deepEqual([...query(request)].sort(), [...expected].sort());
+    await request.fulfill({ contentType: workbookMime, body,
+      headers: { "content-disposition": 'attachment; filename="turnover.xlsx"' } });
+    const downloaded = await downloadEvent;
+    assert.equal(downloaded.suggestedFilename(), "turnover.xlsx");
+    const result = new ExcelJS.Workbook();
+    await result.xlsx.readFile(await downloaded.path());
+    assert.deepEqual(result.getWorksheet("Продажи за период")?.getRow(1).values, [, "Товар 0", 25]);
     assert.equal(previews.count, 1);
-    assert.equal(workbooks.count, 2);
+    assert.equal(workbooks.count, 1);
   }
 });
 
-test("Excel layout control fits the report actions on mobile, tablet and desktop", async t => {
+test("standard report actions fit on mobile, tablet and desktop", async t => {
   const app = await session(t);
   const { page } = app;
   const errors: string[] = [];
@@ -1613,10 +1605,10 @@ test("Excel layout control fits the report actions on mobile, tablet and desktop
       if (snapshots) {
         await page.screenshot({ path: join(snapshots, `${width}-${colorScheme}.png`), fullPage: true, animations: "disabled" });
       }
-      const layout = excelLayout(page);
-      await layout.waitFor();
-      const bounds = await layout.boundingBox();
-      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width, `${width} ${colorScheme}: checkbox is on screen`);
+      for (const action of [openButton(page), excelButton(page)]) {
+        const bounds = await action.boundingBox();
+        assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width, `${width} ${colorScheme}: report action is on screen`);
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${width} ${colorScheme}: viewport fits`);
     }
   }

@@ -124,10 +124,6 @@ export const turnoverQuerySchema = z.object({
   } : { defaults: { ...DEFAULT_NORMS }, categories: {} }
 }));
 
-export const turnoverWorkbookQuerySchema = turnoverQuerySchema.and(z.object({
-  summaryLayout: z.enum(["flat", "grouped"]).optional()
-}));
-
 type Item = TurnoverCatalogNode & {
   article: string | null; code: string | null; group: string | null; brand: string | null; unit: string | null;
   minimums: Record<string, number | null>;
