@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { EventEmitter } from "node:events";
 import type { Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
-import type { TurnoverMode, TurnoverReport, TurnoverRow, TurnoverSales, TurnoverTotal, TurnoverUnitTotal } from "./turnover-types.js";
+import type { TurnoverMode, TurnoverReport, TurnoverRow, TurnoverSales, TurnoverTotal } from "./turnover-types.js";
 import type { TurnoverStandardColumn, TurnoverStandardMetrics } from "./turnover-presentation.js";
 import { formatTurnoverCoefficientRange, styleTurnoverCoefficient } from "./turnover-coefficient-workbook.js";
 import {
@@ -11,8 +11,9 @@ import {
   turnoverStandardDisplayValue, turnoverStandardValue, turnoverUnitDisplayName, turnoverUnitLabels
 } from "./turnover-presentation.js";
 import { completeTurnoverReport, TURNOVER_COEFFICIENT_THRESHOLDS } from "./turnover-domain.js";
-import { D, amountNumber, multiplyTurnoverAmounts, type Decimal } from "./turnover-decimal.js";
-import { categoryPreviewTotals, previewIdleTotals, previewMoneyTotals } from "./turnover-scope-totals.js";
+import { D, amountNumber, multiplyTurnoverAmounts, turnoverAmounts, type Decimal } from "./turnover-decimal.js";
+import { knownPeriodSalesCost, previewIdleTotals, previewMoneyTotals } from "./turnover-scope-totals.js";
+import { TurnoverFilterSummary } from "./turnover-filter-summary.js";
 
 const MAIN_UNITS = "рассчет оборачиваемости";
 const MAIN_MONEY = "рассчет оборачиваемости ";
@@ -44,9 +45,6 @@ function setFullPageSetup(sheet: ExcelJS.Worksheet) {
   printable.copies = 4;
 }
 
-type LayoutEntry = { kind: "section"; label: string; column: number; store?: string } | { kind: "product"; row: TurnoverRow }
-  | { kind: "category"; group: string; store: string | null; start: number; end: number }
-  | { kind: "total"; label: string; store: string | null; start: number; end: number; row?: TurnoverTotal; byUnit?: readonly TurnoverUnitTotal[] };
 type Basis = Exclude<TurnoverMode, "both">;
 type FormulaColumns = { fullFirst: string; halfFirst: string; halfLast: string; fullLast: string;
   weighted: string; average: string; coefficient: string; periodDays: string; sales: string };
@@ -58,7 +56,7 @@ type RowInput = { row: CalculationRow; quantity: boolean; money: boolean; contex
   partialStock?: boolean; partialSales?: boolean };
 type CalculationLayout = {
   columns: readonly TurnoverStandardColumn[]; refs: FormulaColumns; basis: Basis; periodDays: number;
-  salesReference: string; unavailable: "n/a" | null;
+  salesReference: string; salesKeys: string; salesValues: string; salesKey: string; unavailable: "n/a" | null;
   costSource: boolean;
 };
 type StreamingSheet = ExcelJS.Worksheet & { commit(): void };
@@ -81,36 +79,6 @@ function storeLabel(row: TurnoverRow) {
 
 function groupLabel(row: TurnoverRow) {
   return row.rootGroupKey === null ? "Без группы" : row.rootGroupName || "Группа без названия";
-}
-
-function* reportLayout(report: TurnoverReport, splitStores: boolean): Generator<LayoutEntry> {
-  const storeTotals = new Map(report.totals.byStore.map(total => [total.storeKey, total]));
-  let storeStart = 0, groupStart = 0;
-  for (let index = 0; index < report.rows.length; index++) {
-    const row = report.rows[index]!;
-    const previous = report.rows[index - 1];
-    const storeChanged = splitStores && row.storeKey !== previous?.storeKey;
-    const store = splitStores ? storeLabel(row) : null;
-    if (storeChanged) {
-      storeStart = index;
-      yield { kind: "section", label: store!, column: 1 };
-    }
-    if (storeChanged || row.rootGroupKey !== previous?.rootGroupKey) {
-      groupStart = index;
-      yield { kind: "section", label: groupLabel(row), column: splitStores ? 2 : 1, store: store ?? undefined };
-    }
-    yield { kind: "product", row };
-    const next = report.rows[index + 1];
-    const storeEnds = splitStores && row.storeKey !== next?.storeKey;
-    if (storeEnds || row.rootGroupKey !== next?.rootGroupKey) {
-      yield { kind: "category", group: groupLabel(row), store, start: groupStart, end: index + 1 };
-    }
-    if (storeEnds) {
-      const total = storeTotals.get(row.storeKey);
-      yield { kind: "total", label: "ИТОГО по магазину", store, start: storeStart, end: index + 1, row: total?.total, byUnit: total?.byUnit };
-    }
-  }
-  yield { kind: "total", label: "ИТОГО", store: null, start: 0, end: report.rows.length, row: report.totals.overall, byUnit: report.totals.byUnit };
 }
 
 function numeric(value: number | null | undefined): value is number {
@@ -140,7 +108,7 @@ function excelCalculatedAmount(value: Decimal): number | string {
 }
 
 function mainCellValues(
-  entry: RowInput, layout: CalculationLayout, rowNumber: number, salesRow: number, alignedDaily: boolean, salesAmount: number | string | null
+  entry: RowInput, layout: CalculationLayout, rowNumber: number, salesRow: number, alignedDaily: boolean, salesAmount: number | string | null, product: boolean
 ): ExcelJS.CellValue[] {
   const { row, context: values } = entry;
   const { columns, refs, basis, periodDays, unavailable, salesReference } = layout;
@@ -229,8 +197,14 @@ function mainCellValues(
       }
       case "sales": {
         if (typeof salesAmount === "string") break;
-        const source = `${salesReference}${salesRow}`;
-        formula = `IF(ISNUMBER(${source}),${source},${missing})`;
+        const direct = `${salesReference}${salesRow}`;
+        const directValue = `IF(ISNUMBER(${direct}),${direct},${missing})`;
+        if (product) {
+          // The sales sheet can be sorted independently. Follow the sortable
+          // position ID, not a possibly homonymous SKU or its old coordinates.
+          const found = `INDEX(${layout.salesValues},MATCH(${salesRow},${layout.salesKeys},0))`;
+          formula = `IF(${layout.salesKey}$${salesRow}=${salesRow},${directValue},IF(ISNUMBER(${found}),${found},${missing}))`;
+        } else formula = directValue;
         break;
       }
       case "turnoverDays": {
@@ -307,7 +281,7 @@ function calculationHeader(column: TurnoverStandardColumn, basis: Basis): string
   return column.label;
 }
 
-async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport, days: string[], basis: Basis, signal: AbortSignal, totalsMatchRows: boolean) {
+async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport, days: string[], basis: Basis, signal: AbortSignal, totalsMatchRows: boolean, grouped: boolean) {
   const splitStores = report.params.profile !== "sample";
   const itemColumn = splitStores ? 3 : 2;
   const identity = [...(splitStores ? ["Магазин"] : []), "Группа", "Номенклатура", "Ед. учёта"];
@@ -326,7 +300,8 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   const storeTotals = report.totals.byStore;
   const salesCostSource = hasEstimatedSalesCost(report.totals.overall.periodSales)
     || (splitStores && storeTotals.some(({ total }) => hasEstimatedSalesCost(total.periodSales)))
-    || report.rows.some(row => hasEstimatedSalesCost(row.periodSales));
+    || report.rows.some(row => hasEstimatedSalesCost(row.periodSales) || (row.periodSales.cost === null &&
+      row.periodSales.exact?.cost === undefined && row.daily.some(day => day.salesCostEstimated && (day.salesCost !== null || day.exact?.salesCost !== undefined))));
   const hasVisibleStockSource = (row: TurnoverTotal) =>
     (row.stockCostEstimated && (numeric(row.averageCost) || row.exact?.averageCost !== undefined)) ||
     row.daily.some(day => day.stockCostEstimated && (numeric(day.stockCost) || day.exact?.stockCost !== undefined));
@@ -337,12 +312,13 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   );
   const unavailable = report.params.includeIncomplete ? "n/a" : null;
   const salesReference = `'${SALES_SHEET}'!${columnLetter(identity.length + (money ? 2 : 1))}`;
-  const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, salesReference, unavailable, costSource };
   const views: ExcelJS.AddWorksheetOptions["views"] = [{ state: "frozen", xSplit: itemColumn, ySplit: 1 }];
   const main = workbook.addWorksheet(money ? MAIN_MONEY : MAIN_UNITS, {
-    views, properties: { outlineLevelCol: 1, outlineProperties: { summaryBelow: true, summaryRight: true } }
+    views, properties: { outlineLevelCol: 1, outlineLevelRow: grouped ? 1 : 0, outlineProperties: { summaryBelow: true, summaryRight: true } }
   }) as StreamingSheet;
-  const sales = workbook.addWorksheet(SALES_SHEET, { views }) as StreamingSheet;
+  const sales = workbook.addWorksheet(SALES_SHEET, {
+    views, properties: { outlineLevelRow: grouped ? 1 : 0, outlineProperties: { summaryBelow: true, summaryRight: true } }
+  }) as StreamingSheet;
   const measureFormat = money ? MONEY_FORMAT : QUANTITY_FORMAT;
   main.columns = [...identityColumns, ...columns.map((column, index) => {
     if (column.kind === "day") return { width: 11, hidden: true, outlineLevel: 1, style: { numFmt: measureFormat } };
@@ -354,9 +330,9 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   if (costSource) main.getColumn(identity.length + columns.length + 1).width = 38;
   // Excel needs a single collapse flag on the visible summary column to the right of the hidden detail.
   // Override only these instances; ExcelJS derives the flag from outlineLevel on the detail columns.
-  const detail = { get: () => false };
+  const expandedDetail = { get: () => false };
   for (let index = firstDay; index < firstSummary; index++) {
-    Object.defineProperty(main.getColumn(index), "collapsed", detail);
+    Object.defineProperty(main.getColumn(index), "collapsed", expandedDetail);
   }
   Object.defineProperty(main.getColumn(firstSummary), "collapsed", { get: () => true });
   sales.columns = [...identityColumns, { width: 16, style: { numFmt: QUANTITY_FORMAT } }, { width: 25, style: { numFmt: MONEY_FORMAT } }];
@@ -367,18 +343,33 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
   const { poorStart, mediumStart, goodStart } = TURNOVER_COEFFICIENT_THRESHOLDS;
   const mainLabels = [...identity, ...columns.map(column => calculationHeader(column, basis))];
   if (costSource) mainLabels.push("Источник стоимости");
+  const salesLabels = [...identity, "Кол-во", "Продажи за период по себестоимости, ₸"];
+  if (salesCostSource) salesLabels.push("Источник стоимости");
+  const mainId = mainLabels.length + 1, salesId = salesLabels.length + 1;
+  main.getColumn(mainId).hidden = sales.getColumn(salesId).hidden = true;
+  const mainSummary = new TurnoverFilterSummary(main, report, mainId + 1, grouped, splitStores);
+  const salesSummary = new TurnoverFilterSummary(sales, report, salesId + 1, grouped, splitStores);
+  const limit = Math.min(1048576, Math.max(2, 1 + report.rows.length * (splitStores ? 3 : 2)));
+  const sourceCol = columnLetter(identity.length + (money ? 2 : 1)), sourceId = columnLetter(salesId);
+  const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, salesReference, unavailable, costSource,
+    salesKeys: `'${SALES_SHEET}'!$${sourceId}$2:$${sourceId}$${limit}`, salesKey: `'${SALES_SHEET}'!$${sourceId}`,
+    salesValues: `'${SALES_SHEET}'!$${sourceCol}$2:$${sourceCol}$${limit}` };
   const mainHeader = addHeader(main, mainLabels);
   mainHeader.getCell(refs.coefficient).note = `Коэффициент: Плохо [${poorStart}; ${mediumStart}) · Средне [${mediumStart}; ${goodStart}) · Хорошо ≥ ${goodStart}`;
   mainHeader.commit();
-  const salesLabels = [...identity, "Кол-во", "Продажи за период по себестоимости, ₸"];
-  if (salesCostSource) salesLabels.push("Источник стоимости");
   addHeader(sales, salesLabels).commit();
   const unitLabels = turnoverUnitLabels(report.totals.byUnit);
-  let firstCoefficientRow: number | undefined;
-  let lastCoefficientRow = 0, lastRow = 1, beforeOverall = 1;
-  const addProduct = (entry: RowInput, footer = false) => {
+  let firstProduct = 0, lastProduct = 1;
+  const addProduct = (entry: RowInput, source?: TurnoverRow) => {
     const alignedDaily = entry.row.daily.length === days.length && entry.row.daily.every((day, index) => day.date === days[index]);
-    if (!footer && !alignedDaily) throw new Error("Для сводного отчёта нужны дневные остатки за весь период");
+    if (source && !alignedDaily) throw new Error("Для сводного отчёта нужны дневные остатки за весь период");
+    const contribution = source ? knownPeriodSalesCost(source, days) : null;
+    if (contribution?.partial && contribution.value !== null) {
+      const fields = turnoverAmounts({ cost: contribution.value });
+      const periodSales = { ...entry.row.periodSales, ...fields, estimated: contribution.estimated ? true as const : undefined,
+        exact: { ...entry.row.periodSales.exact, ...fields.exact } };
+      entry = { ...entry, partialSales: true, row: { ...entry.row, periodSales, turnoverCost: null, turnoverCostDays: null } };
+    }
     const { quantity, cost, exact, estimated } = entry.row.periodSales;
     const salesQty = entry.quantity ? excelTurnoverAmount(quantity, exact?.quantity) : null;
     const salesCost = entry.money ? excelTurnoverAmount(cost, exact?.cost) : null;
@@ -390,19 +381,25 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     if (salesCostSource && estimated && salesCost !== null) salesValues.push(turnoverCostEstimateLabel);
     const salesRow = sales.addRow(salesValues);
     const mainRow = main.addRow([]);
-    mainRow.values = mainCellValues(entry, calculation, mainRow.number, salesRow.number, alignedDaily, money ? salesCost : salesQty);
-    if (footer) for (const row of [mainRow, salesRow]) {
+    mainRow.values = mainCellValues(entry, calculation, mainRow.number, salesRow.number, alignedDaily, money ? salesCost : salesQty, source !== undefined);
+    if (source && contribution) {
+      mainRow.getCell(mainId).value = mainRow.number;
+      salesRow.getCell(salesId).value = salesRow.number;
+      mainSummary.product(mainRow, source, contribution);
+      salesSummary.product(salesRow, source, contribution);
+    } else for (const row of [mainRow, salesRow]) {
       row.font = { name: "Calibri", size: 11, bold: true };
       row.eachCell(cell => { cell.border = { top: { style: "thin", color: { argb: "FF9CA3AF" } } }; });
       if (entry.row.unit === null) row.getCell(itemColumn).note = "Количество в итогах не складывается: разные или неизвестные единицы.";
     }
+    // Excel applies the fourth format section to exact amounts stored as text.
     if (entry.partialSales) {
       const note = hasEstimatedSalesCost(entry.row.periodSales)
         ? "Неполная сумма: только по известным стоимостям продаж, в т. ч. расчётная оценка."
         : "Неполная сумма: только по известным стоимостям продаж.";
       const target = salesRow.getCell(identity.length + 2);
       target.note = note;
-      target.numFmt = '"Частично: "#,##0.00';
+      target.numFmt = '"Частично: "#,##0.00;"Частично: "-#,##0.00;"Частично: "0.00;"Частично: "@';
       if (money) {
         const linked = mainRow.getCell(refs.sales);
         linked.note = note;
@@ -412,131 +409,97 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverReport,
     if (money && entry.partialStock) {
       const average = mainRow.getCell(refs.average);
       average.note = "Неполная сумма: только по известным стоимостям остатков.";
-      average.numFmt = '"Частично: "#,##0.00';
+      average.numFmt = '"Частично: "#,##0.00;"Частично: "-#,##0.00;"Частично: "0.00;"Частично: "@';
     }
     if (entry[basis]) styleTurnoverCoefficient(mainRow.getCell(refs.coefficient), money ? entry.row.turnoverCost : entry.row.turnoverQty);
-    firstCoefficientRow ??= mainRow.number;
-    lastCoefficientRow = mainRow.number;
-    lastRow = mainRow.number;
+    if (source) {
+      firstProduct ||= mainRow.number;
+      lastProduct = mainRow.number;
+    }
     mainRow.commit();
     salesRow.commit();
+    return mainRow.number;
   };
-  const addIdle = (label: string, store: string | null, group: string | null, start: number, end: number, overall = false) => {
-    if (start === end || (report.idleStockCertified !== true && !(overall && report.idleStockCertified === false))) return;
-    const context = [...(splitStores ? [store] : []), group, label, null];
-    const mainRow = main.addRow(context), salesRow = sales.addRow(context);
-    const excluded = overall ? report.excludedIncompleteRows ?? 0 : 0;
-    const totals = report.idleStockCertified ? previewIdleTotals(report.rows, start, end) : null;
-    for (const [row, column] of [[mainRow, firstSummary], [salesRow, identity.length + 1]] as const) {
-      row.font = { name: "Calibri", size: 11, bold: true };
-      row.getCell(itemColumn).alignment = { wrapText: true, vertical: "middle" };
-      if (!totals) {
-        row.getCell(column).value = "ТБД не рассчитан";
-        row.getCell(itemColumn).note = "Не подтверждена полная загрузка продаж, возвратов, чеков или поступлений за период.";
-        row.commit();
-        continue;
-      }
-      const noun = overall && splitStores ? "позиций (магазин × SKU)" : "SKU";
-      const counts = `Без движения: ${totals.idle} из ${totals.skus} ${noun}`;
-      const qty = totals.byUnit.map(unit => {
-        const value = unit.exact?.quantity ?? unit.quantity;
-        return `${value === null ? "—" : String(value).replace(".", ",")} ${unitLabels.get(unit.unitKey) ?? turnoverUnitDisplayName(unit.unit, unit.unitKey)}`;
-      });
-      if (totals.unknownUnit) qty.push(`${totals.unknownUnit} без единицы`);
-      const unavailableCost = totals.idle > 0 && totals.stockCost === null && totals.exact?.stockCost === undefined;
-      const notes = [totals.partialStockCost && "Неполная сумма", totals.stockCostEstimated && "расчётная оценка",
-        unavailableCost && "Стоимость не рассчитана", excluded > 0 && `без учёта ${excluded} строк без полного расчёта`]
-        .filter(Boolean).join(" · ");
-      const percentage = row.getCell(row === mainRow ? column + 3 : column);
-      percentage.value = totals.idle / totals.skus;
-      percentage.numFmt = '"ТБД "0.00%';
-      const cost = row.getCell(row === mainRow ? column + 4 : column + 1);
-      cost.value = excelTurnoverAmount(totals.stockCost, totals.exact?.stockCost);
-      cost.numFmt = '#,##0.00" ₸"';
-      const stock = row.getCell(itemColumn + 1);
-      stock.value = row === mainRow ? (qty.length ? qty.join(" · ") : null) : [`${totals.idle} из ${totals.skus}`, ...qty].join("\n");
-      stock.alignment = { wrapText: true, vertical: "middle" };
-      row.height = stock.value !== null || notes ? Math.min(96, 18 + 14 * (qty.length + 1)) : 30;
-      if (row === mainRow) {
-        row.getCell(column).value = totals.idle;
-        row.getCell(column).numFmt = '"Без движения: "0';
-        row.getCell(column + 1).value = totals.skus;
-        row.getCell(column + 1).numFmt = '"Из "0';
-        row.getCell(column + 5).value = notes || null;
-        row.getCell(column + 5).alignment = { wrapText: true, vertical: "middle" };
-      } else if (notes) {
-        cost.note = notes;
-      }
-      row.getCell(itemColumn).note = [
-        counts, qty.length && `Остаток: ${qty.join(" · ")}`, notes,
-        overall && "Весь выгруженный отбор; фильтры листа не меняют итог."
-      ].filter(Boolean).join("\n");
-      row.commit();
-    }
-    lastRow = mainRow.number;
-  };
-  let written = 0;
-  for (const entry of reportLayout(report, splitStores)) {
+  for (let i = 0; i < report.rows.length; i++) {
     signal.throwIfAborted();
-    if (entry.kind === "section") {
-      lastRow = sectionRow(main, entry.label, entry.column, entry.store);
-      sectionRow(sales, entry.label, entry.column, entry.store);
-    } else if (entry.kind === "category") {
-      const { group, store, start, end } = entry;
-      const { total, byUnit } = categoryPreviewTotals(report.rows, start, end, days, money);
-      const label = "ИТОГО по категории";
-      const prefix = [...(splitStores ? [store] : []), group, label];
-      if (!money) for (const unit of byUnit) {
-        addProduct({ row: unit, quantity: true, money: false,
-          context: [...prefix, unitLabels.get(unit.unitKey) ?? turnoverUnitDisplayName(unit.unit, unit.unitKey)] }, true);
-      }
-      addProduct({ row: total, quantity: false, money: true, context: [...prefix, "₸"],
-        partialStock: total.partialStockCost, partialSales: total.partialSalesCost }, true);
-      addIdle("ТБД по категории", store, group, start, end);
-    } else if (entry.kind === "total") {
-      const overall = entry.store === null;
-      if (overall) beforeOverall = lastRow;
-      if (entry.row) {
-        const authoritative = entry.row;
-        const values = totalsMatchRows && entry.start < entry.end
-          ? previewMoneyTotals(report.rows, entry.start, entry.end, days, authoritative) : null;
-        const scopeTotal = values && values !== authoritative
-          ? { ...authoritative, ...values,
-            turnoverCost: values.partialStockCost || values.partialSalesCost ? null : authoritative.turnoverCost,
-            periodSales: { ...authoritative.periodSales, ...values.periodSales } } : authoritative;
-        // The standard quantity sheet still needs the monetary scope row on its sales sheet.
-        for (const total of turnoverStandardTotalRows(entry.label, scopeTotal, entry.byUnit ?? [], money ? "money" : "both", unitLabels)) {
-          const unit = total.row.unit === null ? null : turnoverUnitDisplayName(total.row.unit, total.key);
-          const context = [...(splitStores ? [entry.store] : []), null, total.label, unit];
-          const quantity = money ? total.row.unit !== null : total.quantity;
-          addProduct({ row: total.row, quantity, money: total.money, context,
-            partialStock: total.money && values?.partialStockCost, partialSales: total.money && values?.partialSalesCost }, true);
-        }
-      }
-      addIdle(overall ? "ТБД по всему отбору" : "ТБД по магазину", entry.store, null, entry.start, entry.end, overall);
-    } else {
-      const row = entry.row;
-      const context = [...(splitStores ? [storeLabel(row)] : []), groupLabel(row), row.name, turnoverUnitDisplayName(row.unit)];
-      addProduct({ row, quantity: true, money: true, context });
+    const row = report.rows[i]!, previous = report.rows[i - 1];
+    const storeChanged = splitStores && (!previous || previous.storeKey !== row.storeKey);
+    const store = splitStores ? storeLabel(row) : undefined;
+    if (storeChanged) {
+      sectionRow(main, store!, 1);
+      sectionRow(sales, store!, 1);
     }
-    if (++written % 1024 === 0) {
+    const group = groupLabel(row);
+    if (storeChanged || !previous || previous.rootGroupKey !== row.rootGroupKey) {
+      sectionRow(main, group, splitStores ? 2 : 1, store);
+      sectionRow(sales, group, splitStores ? 2 : 1, store);
+    }
+    addProduct({ row, quantity: true, money: true,
+      context: [...(store === undefined ? [] : [store]), group, row.name, turnoverUnitDisplayName(row.unit)] }, row);
+    if ((i + 1) % 1024 === 0) {
       await setImmediate();
-      signal.throwIfAborted();
       if (workbook.stream.writableNeedDrain) await once(workbook.stream, "drain", { signal });
     }
   }
-  if (beforeOverall > 1) {
-    main.autoFilter = `A1:${columnLetter(mainLabels.length)}${beforeOverall}`;
-    sales.autoFilter = `A1:${columnLetter(salesLabels.length)}${beforeOverall}`;
+  main.autoFilter = `A1:${columnLetter(mainId)}${lastProduct}`;
+  sales.autoFilter = `A1:${columnLetter(salesId)}${lastProduct}`;
+  if (firstProduct) formatTurnoverCoefficientRange(main, refs.coefficient, firstProduct, lastProduct);
+  mainSummary.finish();
+  salesSummary.finish();
+
+  // These are server totals for the original export, not totals for visible rows.
+  for (const sheet of [main, sales]) {
+    const heading = sheet.addRow(["Итого по всей выгрузке — без учёта фильтра"]);
+    heading.getCell(1).font = { bold: true };
+    heading.getCell(1).alignment = { vertical: "middle", wrapText: true };
+    heading.height = 36;
+    heading.commit();
   }
-  if (firstCoefficientRow !== undefined) {
-    formatTurnoverCoefficientRange(main, refs.coefficient, firstCoefficientRow, lastCoefficientRow);
+  const authoritative = report.totals.overall;
+  const values = totalsMatchRows && report.rows.length
+    ? previewMoneyTotals(report.rows, 0, report.rows.length, days, authoritative) : null;
+  const total = values && values !== authoritative
+    ? { ...authoritative, ...values,
+      turnoverCost: values.partialStockCost || values.partialSalesCost ? null : authoritative.turnoverCost,
+      periodSales: { ...authoritative.periodSales, ...values.periodSales } } : authoritative;
+  let firstTotal = 0, lastTotal = 0;
+  for (const footer of turnoverStandardTotalRows("ИТОГО", total, report.totals.byUnit, money ? "money" : "both", unitLabels)) {
+    const unit = footer.row.unit === null ? null : turnoverUnitDisplayName(footer.row.unit, footer.key);
+    lastTotal = addProduct({ row: footer.row, quantity: money ? footer.row.unit !== null : footer.quantity, money: footer.money,
+      context: [...(splitStores ? [null] : []), null, footer.label, unit],
+      partialStock: footer.money && values?.partialStockCost, partialSales: footer.money && values?.partialSalesCost });
+    firstTotal ||= lastTotal;
+  }
+  if (firstTotal) formatTurnoverCoefficientRange(main, refs.coefficient, firstTotal, lastTotal);
+  const idle = report.idleStockCertified ? previewIdleTotals(report.rows, 0, report.rows.length) : null;
+  const idleText = !report.rows.length ? "Нет позиций" : !idle ? "ТБД не рассчитан"
+    : `${idle.idle} из ${idle.skus} (${idle.share!.toLocaleString("ru-RU", { maximumFractionDigits: 2 })}%)`;
+  const detail: string[] = [];
+  if (idle) {
+    detail.push(splitStores ? "Позиция — магазин × SKU." : "Позиция — SKU.");
+    const quantities = idle.byUnit.map(unit => {
+      const value = unit.exact?.quantity ?? unit.quantity;
+      return `${String(value ?? "—").replace(".", ",")} ${unitLabels.get(unit.unitKey) ?? turnoverUnitDisplayName(unit.unit, unit.unitKey)}`;
+    });
+    if (idle.unknownUnit) quantities.push(`${idle.unknownUnit} без единицы`);
+    if (quantities.length) detail.push(`Остаток: ${quantities.join(" · ")}`);
+    const cost = idle.exact?.stockCost ?? idle.stockCost;
+    if (cost !== null) detail.push(`Стоимость остатка: ${idle.partialStockCost ? "Частично: " : ""}${String(cost).replace(".", ",")} ₸${idle.stockCostEstimated ? " (расчётная оценка)" : ""}`);
+    else if (idle.idle) detail.push("Стоимость остатка не рассчитана.");
+  } else if (report.rows.length) detail.push("Полнота данных о движении не подтверждена.");
+  if (report.excludedIncompleteRows) detail.push(`Без учёта ${report.excludedIncompleteRows} строк без полного расчёта.`);
+  for (const sheet of [main, sales]) {
+    const row = sheet.addRow(["ТБД по всему отбору"]);
+    row.font = { bold: true };
+    row.getCell(itemColumn).value = idleText;
+    row.getCell(itemColumn).note = [...detail, "Фильтры листа не меняют этот итог."].join("\n");
+    row.commit();
   }
   await finishSheet(workbook, main, signal);
   await finishSheet(workbook, sales, signal);
 }
 
-export async function writeTurnoverSampleWorkbook(report: TurnoverReport, output: Writable): Promise<void> {
+export async function writeTurnoverSampleWorkbook(report: TurnoverReport, output: Writable, summaryLayout: "flat" | "grouped" = "flat"): Promise<void> {
   const source = report;
   report = completeTurnoverReport(source);
   if (output.destroyed) throw new Error("Excel download was closed");
@@ -553,7 +516,7 @@ export async function writeTurnoverSampleWorkbook(report: TurnoverReport, output
   workbook.zip.once("error", onError);
   const interrupted = once(canceled.signal, "abort");
   try {
-    await createSheets(workbook, report, days, basis, canceled.signal, report === source);
+    await createSheets(workbook, report, days, basis, canceled.signal, report === source, summaryLayout === "grouped");
     canceled.signal.throwIfAborted();
     await Promise.race([
       workbook.commit(),

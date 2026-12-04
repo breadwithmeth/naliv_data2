@@ -162,7 +162,7 @@ test("default turnover population is filtered before daily, grouping and totals,
   // This test exercises the module-loading boundary: configuration must exist
   // before Prisma/config singletons are loaded, and all SQL is replaced below.
   const { prisma } = await import("../src/prisma.js");
-  const { getTurnoverPreview, getTurnoverReport, turnoverQuerySchema } = await import("../src/services/turnover.js");
+  const { getTurnoverPreview, getTurnoverReport, turnoverQuerySchema, turnoverWorkbookQuerySchema } = await import("../src/services/turnover.js");
   const { deliverTurnover } = await import("../src/services/turnover-delivery.js");
   const request = { from: "2026-11-01", to: "2026-11-04", mode: "both" as const };
   assert.equal(turnoverQuerySchema.parse(request).sort, "turnover");
@@ -458,6 +458,31 @@ test("default turnover population is filtered before daily, grouping and totals,
       assert.ok(metadata["X-Report-Generated-At"]);
       assert.equal(generatedAt, metadata["X-Report-Generated-At"]);
       assert.equal(book.getWorksheet("Оборачиваемость")!.getCell("T5").value, 60);
+
+      const standard = { ...request, profile: "sample", sku: "complete" };
+      const network = JSON.parse((await download("turnover-preview", standard)).bytes.toString());
+      const selected = { ...standard, generation: network.generation };
+      const networkWithLayout = JSON.parse((await download("turnover-preview", { ...selected, summaryLayout: "grouped" })).bytes.toString());
+      assert.equal(networkWithLayout.generation, network.generation);
+      for (const grouped of [false, true]) {
+        const layoutQuery = turnoverWorkbookQuerySchema.parse(grouped ? { ...selected, summaryLayout: "grouped" } : selected);
+        const result = await download("turnover-xlsx", layoutQuery);
+        assert.equal(result.metadata["X-Report-Rows"], "1");
+        const standardBook = new ExcelJS.Workbook();
+        await standardBook.xlsx.load(result.bytes);
+        const label = standardBook.worksheets[0]!.getRow(1).getCell(1).value;
+        assert.equal(label, "Группа", "a workbook layout must not add the store dimension");
+        for (const sheet of standardBook.worksheets) {
+          const products: ExcelJS.Row[] = [];
+          sheet.eachRow(row => { if (row.getCell(2).value === "complete") products.push(row); });
+          assert.equal(products.length, 1);
+          assert.equal(products[0]!.outlineLevel, 0, "collapsing summaries must never hide product rows");
+          const categories: ExcelJS.Row[] = [];
+          sheet.eachRow(row => { if (row.outlineLevel > 0) categories.push(row); });
+          assert.equal(categories.length, grouped ? 1 : 0);
+          if (grouped) assert.equal(categories[0]!.hidden, true);
+        }
+      }
     });
     for (const profile of ["summary", "full"] as const) for (const groupBy of ["sku", "store", "category", "brand", "day"] as const) {
       const report = await getTurnoverReport({ ...request, profile, groupBy }, reloadReader);

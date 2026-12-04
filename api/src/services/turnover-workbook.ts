@@ -465,10 +465,12 @@ async function writeAnalyticalTurnoverWorkbook(report: TurnoverReport, output: W
   }
 }
 
-export async function writeTurnoverWorkbook(report: TurnoverReport, output: Writable): Promise<void> {
+export async function writeTurnoverWorkbook(
+  report: TurnoverReport, output: Writable, summaryLayout: "flat" | "grouped" = "flat"
+): Promise<void> {
   if (report.params.profile === "sample"
     || (report.params.profile === "summary" && report.params.groupBy === "sku" && report.params.sort === "name")) {
-    await writeTurnoverSampleWorkbook(report, output);
+    await writeTurnoverSampleWorkbook(report, output, summaryLayout);
     return;
   }
   await writeAnalyticalTurnoverWorkbook(completeTurnoverReport(report), output);

@@ -20,6 +20,25 @@ export type PreviewMoney = ExactFields & {
   partialStockCost?: boolean; partialSalesCost?: boolean;
 };
 
+/** A known period price wins. Otherwise only dated, valued sales contribute;
+ * zero on a day with no sales is not evidence of a price for unvalued sales. */
+export function knownPeriodSalesCost(row: Pick<TurnoverRow, "periodSales" | "daily">, dates: readonly string[]) {
+  const period = getTurnoverAmount(row.periodSales, "cost");
+  if (period !== null) return { value: period, partial: false, estimated: row.periodSales.estimated === true,
+    priced: !period.isZero() || !!getTurnoverAmount(row.periodSales, "quantity")?.abs().gt(0) };
+  let sum = zero, priced = false, estimated = false;
+  for (let i = 0; i < dates.length; i++) {
+    const day = row.daily[i];
+    if (!day || day.date !== dates[i]) continue;
+    const value = getTurnoverAmount(day, "salesCost");
+    if (value === null) continue;
+    sum = addTurnoverAmounts(sum, value);
+    estimated ||= day.salesCostEstimated === true;
+    priced ||= !value.isZero() || !!getTurnoverAmount(day, "salesQty")?.abs().gt(0);
+  }
+  return { value: priced ? sum : null, partial: true, estimated: priced && estimated, priced };
+}
+
 export function previewMoneyTotals(
   rows: readonly Pick<TurnoverRow, "periodSales" | "daily">[], start: number, end: number, dates: readonly string[],
   complete?: PreviewMoney, includeCalendar = false
@@ -34,34 +53,24 @@ export function previewMoneyTotals(
   let sales = zero;
   for (let index = start; index < end; index++) {
     const row = rows[index]!;
-    const periodCost = needsSales ? getTurnoverAmount(row.periodSales, "cost") : null;
     if (needsSales) {
-      if (periodCost !== null) {
-        sales = addTurnoverAmounts(sales, periodCost)!;
-        salesEstimated ||= row.periodSales.estimated === true;
-        hasPricedSales ||= !periodCost.isZero() || !!getTurnoverAmount(row.periodSales, "quantity")?.abs().gt(0);
-      } else missingSales = true;
+      const contribution = knownPeriodSalesCost(row, dates);
+      if (contribution.value !== null) sales = addTurnoverAmounts(sales, contribution.value);
+      missingSales ||= contribution.partial;
+      hasPricedSales ||= contribution.priced;
+      salesEstimated ||= contribution.estimated;
     }
-    if (!needsStock && periodCost !== null) continue;
+    if (!needsStock) continue;
     const samples = row.daily;
     for (let day = 0; day < dates.length; day++) {
       const sample = samples[day]?.date === dates[day] ? samples[day] : undefined;
-      if (needsStock) {
-        const cost = sample ? getTurnoverAmount(sample, "stockCost") : null;
-        const daily = stock[day]!;
-        if (cost === null) missingStock = daily.missing = true;
-        else {
-          daily.cost = addTurnoverAmounts(daily.cost, cost)!;
-          daily.estimated ||= sample?.stockCostEstimated === true;
-          hasPricedStock ||= !cost.isZero();
-        }
-      }
-      if (needsSales && periodCost === null && sample) {
-        const dayCost = getTurnoverAmount(sample, "salesCost");
-        if (dayCost === null) continue;
-        sales = addTurnoverAmounts(sales, dayCost)!;
-        salesEstimated ||= sample.salesCostEstimated === true;
-        hasPricedSales ||= !dayCost.isZero() || !!getTurnoverAmount(sample, "salesQty")?.abs().gt(0);
+      const cost = sample ? getTurnoverAmount(sample, "stockCost") : null;
+      const daily = stock[day]!;
+      if (cost === null) missingStock = daily.missing = true;
+      else {
+        daily.cost = addTurnoverAmounts(daily.cost, cost)!;
+        daily.estimated ||= sample?.stockCostEstimated === true;
+        hasPricedStock ||= !cost.isZero();
       }
     }
   }

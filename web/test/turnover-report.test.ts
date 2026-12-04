@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { after, before, test, type TestContext } from "node:test";
 import ExcelJS from "exceljs";
 import type { Locator, Page, Route } from "playwright";
@@ -61,6 +62,7 @@ after(async () => { await browser?.close(); });
 const loadButton = (page: Page) => page.getByRole("button", { name: "Загрузить отчёт", exact: true });
 const openButton = (page: Page) => page.getByRole("button", { name: "Открыть отчёт", exact: true });
 const excelButton = (page: Page) => page.getByRole("button", { name: "Скачать Excel", exact: true });
+const excelLayout = (page: Page) => page.getByRole("checkbox", { name: /Сгруппировать итоги по категориям \(Excel 2\)/ });
 const closeButton = (dialog: Locator) => dialog.getByRole("button", { name: "Закрыть", exact: true });
 const expandAll = (dialog: Locator) => dialog.getByRole("button", { name: "Раскрыть всё", exact: true });
 const collapseAll = (dialog: Locator) => dialog.getByRole("button", { name: "Свернуть всё", exact: true });
@@ -1553,6 +1555,72 @@ test("Excel cancel and error preserve the JSON; a collapsed report still downloa
   assert.deepEqual(downloads, [filename]);
   assert.equal(previews.count, 1);
   assert.equal(workbooks.count, 3);
+});
+
+test("Excel layout changes only the workbook request for network and store-split reports", async t => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet("Продажи за период").addRow(["Товар 0", 25]);
+  const body = Buffer.from(await workbook.xlsx.writeBuffer());
+  for (const profile of ["sample", "summary"] as const) {
+    const app = await session(t);
+    const { page, previews, workbooks } = app;
+    const split = page.getByLabel("Разбить по магазинам");
+    if (profile === "summary") await split.check();
+    const data = report();
+    data.params.profile = profile;
+    data.generation = "d".repeat(64);
+    const preview = await ready(app, data);
+    const expected = query(preview);
+    assert.equal(expected.get("profile"), profile);
+    assert.equal(expected.has("summaryLayout"), false);
+    expected.set("generation", data.generation);
+
+    const layout = excelLayout(page);
+    await layout.waitFor();
+    assert.equal(await layout.isChecked(), false);
+    for (const [index, grouped] of [false, true].entries()) {
+      if (grouped) {
+        await layout.press("Space");
+        assert.equal(await layout.isChecked(), true);
+        assert.equal(await split.isChecked(), profile === "summary");
+        assert.equal(await openButton(page).isEnabled(), true);
+        expected.set("summaryLayout", "grouped");
+      }
+      const download = page.waitForEvent("download");
+      await excelButton(page).click();
+      const request = await workbooks.at(index);
+      assert.deepEqual([...query(request)].sort(), [...expected].sort());
+      await request.fulfill({ contentType: workbookMime, body,
+        headers: { "content-disposition": 'attachment; filename="turnover.xlsx"' } });
+      assert.equal((await download).suggestedFilename(), "turnover.xlsx");
+    }
+    assert.equal(previews.count, 1);
+    assert.equal(workbooks.count, 2);
+  }
+});
+
+test("Excel layout control fits the report actions on mobile, tablet and desktop", async t => {
+  const app = await session(t);
+  const { page } = app;
+  const errors: string[] = [];
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  await ready(app, report());
+  const snapshots = process.env.TURNOVER_LAYOUT_VISUAL_DIR;
+  for (const width of [375, 768, 1280]) {
+    await page.setViewportSize({ width, height: 820 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      if (snapshots) {
+        await page.screenshot({ path: join(snapshots, `${width}-${colorScheme}.png`), fullPage: true, animations: "disabled" });
+      }
+      const layout = excelLayout(page);
+      await layout.waitFor();
+      const bounds = await layout.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width, `${width} ${colorScheme}: checkbox is on screen`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, `${width} ${colorScheme}: viewport fits`);
+    }
+  }
+  assert.deepEqual(errors, []);
 });
 
 test("a changed report revision offers a fresh preview instead of retrying a stale download", async t => {
