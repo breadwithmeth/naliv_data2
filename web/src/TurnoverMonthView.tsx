@@ -27,12 +27,12 @@ type MonthSection = (typeof splitSections)[number][0];
 function Money({ value }: { value: MonthAmount }) {
   const text = value.value ?? (value.known !== null && Number(value.known) !== 0 ? value.known : null);
   return <><span>{text === null ? "—" : formatMoney(text)}</span>
-    {value.missing > 0 && <small>Неполная сумма · {number.format(value.missing)} пропусков данных</small>}
+    {value.missing > 0 && <small>Неполная сумма · {number.format(value.missing)} пропусков цены</small>}
     {value.estimated > 0 && <small>Содержит расчётную оценку</small>}</>;
 }
 
-function MetricTable({ metrics }: { metrics: MonthMetrics }) {
-  return <table className="turnover-month-summary"><caption>Итоги по выбранным параметрам, ₸</caption><tbody>
+function MetricTable({ metrics, scoped }: { metrics: MonthMetrics; scoped: boolean }) {
+  return <table className="turnover-month-summary"><caption>{scoped ? "Итоги по выбранным параметрам, ₸" : "Сеть · ₸"}</caption><tbody>
     {labels.map(([key, label]) => <tr key={key}><th scope="row">{label}</th><td><Money value={metrics[key]} /></td></tr>)}
     <tr><th scope="row">Оборачиваемость, дней</th><td>{metrics.turnoverDays !== null ? formatMoney(metrics.turnoverDays)
       : metrics.average.value === null || metrics.netCost.value === null ? "Не рассчитана: неполная стоимость" : "—"}</td></tr>
@@ -118,7 +118,6 @@ function ItemDetail({ period, sku, onClose }: { period: TurnoverMonthReport; sku
     <button type="button" className="turnover-button" onClick={onClose}>Закрыть детализацию SKU</button>
     {state.error ? <p role="alert">{state.error}</p> : !report ? <p role="status">Загружаем подтверждённые исходные строки…</p> : <>
       <h3>{report.name}</h3><p>{report.sku} · {report.unit ?? "Единица не указана"}</p>
-      <p>Детализация товара по всем точкам выбранного отбора.</p>
       <MoneyRows rows={report.stores} />
       <UnitRows rows={report.stores} heading={`Магазин · ${report.unit ?? "единица не указана"}`} />
       <DailyRows days={report.daily} unit={report.unit} />
@@ -138,7 +137,7 @@ function ItemDetail({ period, sku, onClose }: { period: TurnoverMonthReport; sku
 }
 
 export function TurnoverMonthView({ report }: { report: TurnoverMonthReport }) {
-  const [section, setSection] = useState<MonthSection>(report.filters.splitByStore ? "storeSkus" : "stores");
+  const [section, setSection] = useState<MonthSection>("stores");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [sku, setSku] = useState<string | null>(null);
@@ -151,13 +150,16 @@ export function TurnoverMonthView({ report }: { report: TurnoverMonthReport }) {
   const firstRow = page * PAGE_SIZE;
   const visibleSections = report.filters.splitByStore ? splitSections : sections;
   const hasSelection = report.stores.length > 0 || report.skus.length > 0;
+  // Without a narrowed selection the report keeps its original network wording.
+  const { store, category, storeScope, excludeZero, warehouse, brand, sku: onlySku, search: onlySearch } = report.filters;
+  const scoped = store.length > 0 || category.length > 0 || storeScope !== "retail" || excludeZero
+    || Boolean(warehouse || brand || onlySku || onlySearch);
   return <div className="turnover-preview-scroll turnover-month" tabIndex={0} aria-label="Полный ноябрь: суммы, остатки и детализация">
     <p className="turnover-month-status"><strong>1–30 ноября 2026 · 30 дней</strong> · {report.status === "complete" ? (labels.some(([key]) => report.metrics[key].estimated > 0) ? "Полный · содержит расчётную оценку" : "Полный") : "Полный период · есть неподтверждённые данные"}</p>
-    <p>Остаток на начало: 01.11 00:00 · на конец: 01.12 00:00. Покрытие источников: розница, чеки и поставки — 30/30 дней, остатки — 31/31 снимок.</p>
-    <MetricTable metrics={report.metrics} />
-    <details className="turnover-month-method"><summary>Методика и ограничения</summary><p>{report.method}</p><ul>{report.warnings.map(value => <li key={value}>{value}</li>)}</ul></details>
+    <p>Остаток на начало: 01.11 00:00 · на конец: 01.12 00:00. Розница, чеки и поставки: 30/30 дней · остатки: 31/31 снимок.</p>
+    <MetricTable metrics={report.metrics} scoped={scoped} />
+    <details className="turnover-month-method"><summary>{scoped ? "Методика и ограничения" : "Методика и ограничения · видны для всей сети"}</summary><p>{report.method}</p><ul>{report.warnings.map(value => <li key={value}>{value}</li>)}</ul></details>
     {!hasSelection ? <p role="status">Нет товаров по выбранным параметрам.</p> : <>
-      {!report.filters.includeIncomplete && <p>Флажок «Включить строки без полного расчёта» выключен: такие строки не показываются в списках, но всегда учтены в итогах.</p>}
       <div className="turnover-month-controls" role="group" aria-label="Разделы ноябрьского отчёта">
         {visibleSections.map(([key, label]) => <button type="button" key={key} className="turnover-button" aria-pressed={section === key}
           onClick={() => { if (section !== key) { setSection(key); setPage(0); } }}>{label}</button>)}
@@ -171,10 +173,11 @@ export function TurnoverMonthView({ report }: { report: TurnoverMonthReport }) {
       : section === "stores" ? <MoneyRows rows={report.stores} /> : section === "units" ? <UnitRows rows={report.units} /> : section === "days" ? <DailyRows days={report.daily} />
       : report.skus.length === 0 ? <p role="status">Нет видимых строк по товарам.</p> : <>
         <label className="turnover-month-search">Поиск SKU / товара<input type="search" value={search} onChange={event => { setSearch(event.target.value); setPage(0); }} /></label>
-        <p>Найдено: {number.format(rows.length)}. Поиск в списке не меняет итоги отчёта.</p>
+        <p>Найдено: {number.format(rows.length)}. Сетевая сводка и её пропуски не меняются при поиске.</p>
         {rows.length > 0 ? <MoneyRows rows={rows.slice(firstRow, firstRow + PAGE_SIZE)} onItem={setSku} />
           : <p role="status">Нет товаров по поиску в списке. Измените запрос.</p>}
-        <RowPager page={page} total={rows.length} onPage={setPage} />
+        <div className="turnover-month-controls"><button type="button" className="turnover-button" disabled={!page} onClick={() => setPage(p => p - 1)}>Предыдущие товары</button>
+          <span>{page + 1} / {Math.max(1, Math.ceil(rows.length / PAGE_SIZE))}</span><button type="button" className="turnover-button" disabled={(page + 1) * PAGE_SIZE >= rows.length} onClick={() => setPage(p => p + 1)}>Следующие товары</button></div>
       </>}
     </>}
   </div>;

@@ -445,7 +445,7 @@ export function TurnoverReport({ dateRange, onDateRangeChange }: {
           </button>
           {downloading && <button type="button" className="turnover-button" onClick={cancelExcel}>Отменить</button>}
           <p className="turnover-note" role="status">{period} · {"kind" in ready.report
-            ? ready.report.filters.splitByStore ? `видимых строк: ${formatNumber(ready.report.storeSkus.length)}` : `товаров в списке: ${formatNumber(ready.report.skus.length)}`
+            ? `строк: ${formatNumber(ready.report.filters.splitByStore ? ready.report.storeSkus.length : ready.report.skus.length)}`
             : `строк: ${formatNumber(ready.report.rows.length)}`}</p>
           {excel.status === "loading" && <ReportProgress transfer={excel.transfer} excel />}
         </> : current?.status === "loading" ? <>

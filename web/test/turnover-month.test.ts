@@ -72,7 +72,7 @@ test("filtered November opens the store/SKU split and keeps its scope and missin
     excludeZero: "true", includeIncomplete: "true"
   })) assert.equal(params.get(key), value, key);
   await request.fulfill({ json: report });
-  await page.getByText(/видимых строк: 101/).waitFor();
+  await page.getByText(/строк: 101/).waitFor();
   await page.getByRole("button", { name: "Открыть отчёт", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByText("Полный период · есть неподтверждённые данные", { exact: false }).waitFor();
@@ -82,6 +82,8 @@ test("filtered November opens the store/SKU split and keeps its scope and missin
   assert.match(await summary.locator('tr').nth(1).textContent() ?? "", /25,5.*Неполная сумма.*расчётную оценку/);
   assert.match(await summary.textContent() ?? "", /236,75/);
   const split = dialog.getByRole("button", { name: "Товары по магазинам", exact: true });
+  assert.equal(await dialog.getByRole("button", { name: "Магазины", exact: true }).getAttribute("aria-pressed"), "true");
+  await split.click();
   assert.equal(await split.getAttribute("aria-pressed"), "true");
   const splitRows = dialog.locator(".turnover-month-table tbody tr");
   assert.equal(await splitRows.count(), 100);
@@ -89,7 +91,7 @@ test("filtered November opens the store/SKU split and keeps its scope and missin
   const preciseCells = splitRows.nth(1).locator("td");
   assert.equal((await preciseCells.nth(5).locator("span").textContent())?.replace(/\s/g, ""), "9007199254740993,1");
   assert.equal((await preciseCells.nth(3).locator("small").last().textContent())?.replace(/\s/g, ""), "9007199254740993,125");
-  assert.match(await preciseCells.nth(9).textContent() ?? "", /Неполная сумма.*пропусков данных/);
+  assert.match(await preciseCells.nth(9).textContent() ?? "", /Неполная сумма.*пропусков цены/);
   await dialog.getByRole("button", { name: "Следующие строки", exact: true }).click();
   assert.equal(await splitRows.count(), 1);
   assert.match(await splitRows.first().textContent() ?? "", /Товар 101.*Физическая точка.*кг.*3,125.*1,25.*Неполное количество/);
@@ -137,7 +139,7 @@ test("filtered November opens the store/SKU split and keeps its scope and missin
   assert.ok(await page.getByRole("button", { name: "Открыть отчёт", exact: true }).isHidden());
   await page.getByRole("button", { name: "Загрузить отчёт", exact: true }).click();
   await (await session.previews.at(1)).fulfill({ json: aggregateReport });
-  await page.getByText(/товаров в списке: 101/).waitFor();
+  await page.getByText(/строк: 101/).waitFor();
   await page.getByRole("button", { name: "Открыть отчёт", exact: true }).click();
   assert.equal(await split.count(), 0);
   await dialog.getByRole("button", { name: "SKU", exact: true }).click();
@@ -164,6 +166,7 @@ test("hiding all incomplete November detail rows leaves selected-scope aggregate
   } });
   await page.getByRole("button", { name: "Открыть отчёт", exact: true }).click();
   const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Товары по магазинам", exact: true }).click();
   await dialog.getByText("Нет видимых строк «магазин × товар».", { exact: true }).waitFor();
   assert.match(await dialog.locator(".turnover-month-summary").textContent() ?? "", /236,75.*Неполная сумма/);
   await dialog.getByRole("button", { name: "Магазины", exact: true }).click();
@@ -185,4 +188,27 @@ test("complete opening-only estimates remain visibly estimated", async t => {
     opening: { ...known("5"), estimated: 1 }, closing: known("5"), average: known("5"), netCost: known("5") } } });
   await page.getByRole("button", { name: "Открыть отчёт", exact: true }).click();
   assert.match(await page.locator(".turnover-month-status").textContent() ?? "", /Полный · содержит расчётную оценку/);
+});
+
+test("an unfiltered November report keeps its original wording and opens on the stores tab", async t => {
+  const browser = await startTurnoverBrowser();
+  t.after(() => browser.close());
+  const session = await browser.session(t);
+  await session.goto();
+  const { page } = session;
+  await page.locator('.turnover-form input[type="date"]').nth(0).fill(report.from);
+  await page.locator('.turnover-form input[type="date"]').nth(1).fill("2026-11-30");
+  await page.getByRole("button", { name: "Загрузить отчёт", exact: true }).click();
+  await (await session.previews.at(0)).fulfill({ json: { ...report, filters: defaultFilters, storeSkus: [] } });
+  await page.getByRole("button", { name: "Открыть отчёт", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  assert.equal(await dialog.locator(".turnover-month-summary caption").textContent(), "Сеть · ₸");
+  assert.equal(await dialog.locator(".turnover-month-method summary").textContent(), "Методика и ограничения · видны для всей сети");
+  assert.match(await dialog.textContent() ?? "", /Розница, чеки и поставки: 30\/30 дней · остатки: 31\/31 снимок\./);
+  assert.equal(await dialog.getByRole("button", { name: "Магазины", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await dialog.getByRole("button", { name: "Товары по магазинам", exact: true }).count(), 0);
+  assert.doesNotMatch(await dialog.textContent() ?? "", /Флажок «Включить строки без полного расчёта»/);
+  await dialog.getByRole("button", { name: "SKU", exact: true }).click();
+  assert.match(await dialog.textContent() ?? "", /Сетевая сводка и её пропуски не меняются при поиске\./);
+  assert.match(await dialog.textContent() ?? "", /1 \/ 2/);
 });
