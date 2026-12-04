@@ -1681,6 +1681,33 @@ test("the ТБД label does not make idle product cells bold", async t => {
   assert.equal(await weight(dialog.locator(".turnover-idle-total-label")), "700");
 });
 
+test("totals open as the familiar list; the block view is opt-in and survives a reload", async t => {
+  const data = idleReport();
+  const app = await view(t, data);
+  const { dialog, page } = app;
+  const table = dialog.locator("table.turnover-preview-table");
+  const isBlocks = (scope: Locator) => scope.evaluate(element => element.classList.contains("turnover-totals-blocks"));
+  const background = (locator: Locator) => locator.first().evaluate(element => getComputedStyle(element).backgroundColor);
+  assert.equal(await isBlocks(table), false);
+  await expandAll(dialog).click();
+  const categoryRow = dialog.locator("tr.turnover-total-category.turnover-quantity-total");
+  const listBackground = await background(categoryRow);
+  await dialog.getByRole("button", { name: /^Итоги/ }).click();
+  assert.equal(await dialog.getByRole("radio", { name: "Список", exact: true }).isChecked(), true);
+  await dialog.getByRole("radio", { name: "Блоки по уровням", exact: true }).check();
+  assert.equal(await isBlocks(table), true);
+  assert.notEqual(await background(categoryRow), listBackground);
+  assert.equal((await dialog.getByRole("button", { name: /^Итоги/ }).textContent())?.trim(), "Итоги");
+
+  await page.reload();
+  await loadButton(page).waitFor();
+  await setDates(page, data.params.from, "2026-11-03");
+  await page.getByLabel("Разбить по магазинам").check();
+  await ready(app, data);
+  const again = await open(page);
+  assert.equal(await isBlocks(again.locator("table.turnover-preview-table")), true);
+});
+
 test("totals hide by level and by kind, the choice survives a page reload and can be reset", async t => {
   const data = idleReport();
   const app = await view(t, data);

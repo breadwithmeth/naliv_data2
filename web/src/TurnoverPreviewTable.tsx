@@ -76,6 +76,25 @@ function writeTotalsView(view: TotalsView) {
   }
 }
 
+type TotalsStyle = "list" | "blocks";
+const TOTALS_STYLE_KEY = "turnover.preview.totals.style.v1";
+
+function readTotalsStyle(): TotalsStyle {
+  try {
+    return globalThis.localStorage?.getItem(TOTALS_STYLE_KEY) === "blocks" ? "blocks" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+function writeTotalsStyle(style: TotalsStyle) {
+  try {
+    globalThis.localStorage?.setItem(TOTALS_STYLE_KEY, style);
+  } catch {
+    // The choice then lasts only for this page.
+  }
+}
+
 function percent(value: number | null) {
   return value === null ? "—" : `${METRIC_FORMAT.format(value)} %`;
 }
@@ -288,6 +307,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [totalsView, setTotalsView] = useState(readTotalsView);
   const [totalsOpen, setTotalsOpen] = useState(false);
+  const [totalsStyle, setTotalsStyle] = useState(readTotalsStyle);
   if (view.report !== report) setView({ report, expanded: EMPTY_EXPANSION, showDays: false, filters: EMPTY_FILTERS });
   const { showDays, filters } = view;
   const filterCount = countFilters(filters);
@@ -363,7 +383,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   // Only options shown in the panel count, so «скрыто» can always be cleared there.
   const hiddenTotals = (Object.entries(totalsView) as [keyof TotalsView, boolean][])
     .filter(([key, shown]) => !shown && (key !== "store" || splitStores)).length;
-  const totalsLayout = `${Object.values(totalsView).join()}:${idleCertified}`;
+  const totalsLayout = `${Object.values(totalsView).join()}:${idleCertified}:${totalsStyle}`;
   const multiStore = splitStores && original.stores.length > 1;
   const idleNoun = multiStore ? "позиций (магазин × SKU)" : "SKU";
   function changeTotals(next: TotalsView) {
@@ -507,6 +527,11 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
       </button> : null}
     </div> : null}
     {totalsOpen ? <div className="turnover-preview-filters turnover-totals-panel" id={totalsId} role="group" aria-label="Настройка итогов">
+      <fieldset className="turnover-totals-group"><legend>Вид итогов</legend>
+        {([["list", "Список"], ["blocks", "Блоки по уровням"]] as const).map(([key, label]) =>
+          <label className="turnover-check" key={key}><input type="radio" name={`${totalsId}-style`} checked={totalsStyle === key}
+            onChange={() => { setTotalsStyle(key); writeTotalsStyle(key); }} /><span>{label}</span></label>)}
+      </fieldset>
       <fieldset className="turnover-totals-group"><legend>Где показывать итоги</legend>
         {([["category", "По категориям"], ...(splitStores ? [["store", "По магазинам"]] as const : []), ["overall", "По всему отбору"]] as const).map(([key, label]) =>
           <label className="turnover-check" key={key}><input type="checkbox" checked={totalsView[key]}
@@ -559,7 +584,7 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
         {context.store ? <div className="turnover-preview-store" aria-hidden="true"><span className="turnover-section-label">{context.store}</span></div> : null}
         {pinned ? <div className="turnover-preview-group">{categoryToggle(pinned, true)}</div> : null}
       </div>
-      <table ref={table} id={tableId} className={`turnover-preview-table${splitStores ? " turnover-by-store" : ""}`}
+      <table ref={table} id={tableId} className={`turnover-preview-table${splitStores ? " turnover-by-store" : ""}${totalsStyle === "blocks" ? " turnover-totals-blocks" : ""}`}
         style={{ "--turnover-metric-count": FIXED_COLUMNS, "--turnover-day-column-count": columns.length - FIXED_COLUMNS } as CSSProperties}>
         <caption className="turnover-visually-hidden">Оборачиваемость: количество в единицах товара и стоимость в тенге</caption>
         <colgroup>
