@@ -20,7 +20,7 @@ function row(index = 0): TurnoverPreviewRow {
     periodSales: { quantity: 25, cost: 250, revenue: 400, averageDailyQty: 12.5, averageDailyCost: 125 },
     turnoverQty: 2.5, turnoverQtyDays: 1.2, turnoverCost: 2.5, turnoverCostDays: 1.2,
     daily: [8, 10, 12].map((quantity, day) => ({ date: `2026-11-0${day + 1}`, unit: "шт.", quantity, stockCost: quantity * 10, salesQty: 0, salesCost: 0, revenue: 0, weight: day === 1 ? 1 : 0.5 })),
-    stockDays: 1, risks: [], primaryAction: null
+    purchaseQty: 4, purchaseCost: 200, stockDays: 1, risks: [], primaryAction: null
   };
 }
 
@@ -323,12 +323,12 @@ test("shop and report show signed known sales and stock without claiming a compl
   data.totals.overall = total;
   data.totals.byStore = [{ storeKey: zero.storeKey, total, byUnit: [] }];
   const { dialog } = await view(t, data);
-  const expected = ["100 Неполная сумма", "40 Неполная сумма", "120 Неполная сумма"];
+  const expected = ["100 Неполная сумма", "40 Неполная сумма", "120 Неполная сумма", "", "400", "—"];
   assert.deepEqual(await moneyCells(financialTotal(storeTotals(dialog))), expected);
   assert.deepEqual(await moneyCells(financialTotal(overallTotals(dialog))), expected);
   const category = dialog.getByRole("rowheader", { name: "ИТОГО по категории, ₸", exact: true }).locator("..");
   assert.deepEqual(await moneyCells(category), expected);
-  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["—", "—", ""]);
+  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["—", "—", "", "4", "200", ""]);
 });
 
 test("builder keeps advanced filters closed, applies inclusive dates and does not calculate on input", async t => {
@@ -496,7 +496,7 @@ test("the three cost metrics follow the original quantity columns", async t => {
   assert.deepEqual(await table.getByRole("columnheader").allTextContents(), [
     "Номенклатура", "Сумма остатков за период", "Средний товарный запас", "Коэффициент оборачиваемости",
     "Дней в периоде", "Продажи за период", "Дни оборота",
-    "Средний запас, ₸", "Себестоимость продаж, ₸", "Излишек запаса, ₸"
+    "Средний запас, ₸", "Себестоимость продаж, ₸", "Излишек запаса, ₸", "Закуп, шт", "Закуп, ₸", "Рентабельность, %"
   ]);
   assert.deepEqual(await names(dialog), ["Товар 0"]);
   await collapseAll(dialog).click();
@@ -512,14 +512,14 @@ test("the three cost metrics follow the original quantity columns", async t => {
   assert.equal(await groups(dialog).getAttribute("aria-expanded"), "true");
   assert.equal(await products(dialog).locator(".turnover-preview-unit").textContent(), "кг");
   const product = productRow(dialog, 0);
-  assert.deepEqual(await cells(product), ["20", "10", "2,5", "3", "25", "1,2", "123,45", "150", "75,5"]);
-  assert.deepEqual(await moneyCells(product), ["123,45", "150", "75,5"]);
+  assert.deepEqual(await cells(product), ["20", "10", "2,5", "3", "25", "1,2", "123,45", "150", "75,5", "4", "200", "-25,00 %"]);
+  assert.deepEqual(await moneyCells(product), ["123,45", "150", "75,5", "4", "200", "-25,00 %"]);
   const footer = overallTotals(dialog);
   assert.equal(await footer.getByRole("row").count(), 2);
   assert.equal(await quantityTotals(footer).getByRole("rowheader").textContent(), "ИТОГО по всему отбору, шт.");
   assert.equal(await financialTotal(footer).getByRole("rowheader").textContent(), "ИТОГО по всему отбору, ₸");
-  assert.deepEqual(await quantityCells(quantityTotals(footer)), ["20", "10", "2,5", "3", "25", "1,2"]);
-  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "75,5"]);
+  assert.deepEqual(await quantityCells(quantityTotals(footer)), ["20", "10", "2,5", "3", "25", "1,2", "4"]);
+  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "75,5", "", "200", "-25,00 %"]);
   assert.doesNotMatch(await dialog.textContent() ?? "", /fd33bbe6|По стоимости|Розничная выручка|SKU|Артикул|sku-0|article-0|Подробные столбцы|Остаток на начало|Остаток на конец|Оборотов за период:|n\/a|Шкала коэффициента|\b400\b/);
   await days.click();
   assert.equal(await dialog.getByRole("button", { name: "Скрыть дни" }).getAttribute("aria-expanded"), "true");
@@ -544,8 +544,8 @@ test("default quantity selection keeps confirmed idle stock and active rows with
   const item = products(dialog).nth(0);
   assert.match(await item.innerText(), /Без движения · остаток 12 шт/);
   assert.doesNotMatch(await products(dialog).nth(1).innerText(), /Без движения/);
-  assert.deepEqual(await cells(productRow(dialog, 0)), ["20", "10", "0", "3", "0", "Без движения", "100", "0", "120"]);
-  assert.deepEqual(await cells(productRow(dialog, 1)), ["20", "10", "2,5", "3", "25", "1,2", "—", "250", "0"]);
+  assert.deepEqual(await cells(productRow(dialog, 0)), ["20", "10", "0", "3", "0", "Без движения", "100", "0", "120", "4", "200", "-100,00 %"]);
+  assert.deepEqual(await cells(productRow(dialog, 1)), ["20", "10", "2,5", "3", "25", "1,2", "—", "250", "0", "4", "200", "25,00 %"]);
   assert.doesNotMatch(await productRow(dialog, 1).textContent() ?? "", /Без движения/);
 });
 
@@ -598,8 +598,8 @@ test("returns do not increase excess and a missing closing cost leaves product e
   assert.equal(await productRow(dialog, 0).locator('[aria-label="Показатель не рассчитан"]').count(), 4);
   assert.equal((await cells(productRow(dialog, 0)))[4], "0");
   assert.equal((await cells(productRow(dialog, 1)))[4], "-3");
-  assert.deepEqual(await moneyCells(productRow(dialog, 0)), ["0", "0", ""]);
-  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["100", "-15", "120"]);
+  assert.deepEqual(await moneyCells(productRow(dialog, 0)), ["0", "0", "", "4", "200", "-100,00 %"]);
+  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["100", "-15", "120", "4", "200", "-107,50 %"]);
   assert.match(await dialog.textContent() ?? "", /Включены строки без полного расчёта/);
   assert.doesNotMatch(await productRow(dialog, 1).textContent() ?? "", /нет продаж|продаж не было|истори|n\/a/);
   await dialog.getByRole("button", { name: "Показать дни (3)" }).click();
@@ -645,10 +645,10 @@ test("two-day selection keeps both half-endpoints and uses authoritative overall
   });
   const { dialog } = await view(t, data);
   await dialog.getByRole("button", { name: "Показать дни (2)" }).waitFor();
-  assert.deepEqual(await cells(productRow(dialog, 0)), ["150", "777", "4", "2", "25", "0,5", "100", "250", "0"]);
+  assert.deepEqual(await cells(productRow(dialog, 0)), ["150", "777", "4", "2", "25", "0,5", "100", "250", "0", "4", "200", "25,00 %"]);
   const footer = overallTotals(dialog);
-  assert.deepEqual(await quantityCells(quantityTotals(footer)), ["100", "50", "7", "2", "350", "0,43"]);
-  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "0"]);
+  assert.deepEqual(await quantityCells(quantityTotals(footer)), ["100", "50", "7", "2", "350", "0,43", "4"]);
+  assert.deepEqual(await moneyCells(financialTotal(footer)), ["100", "250", "0", "", "200", "25,00 %"]);
   assert.doesNotMatch(await dialog.locator("header").allTextContents().then(value => value.join(" ")) ?? "", /350/);
 });
 
@@ -687,12 +687,12 @@ test("incomplete selection hides ineligible quantity rows and withholds totals f
   const { page, dialog, ...app } = await view(t, data);
   assert.deepEqual(await names(dialog), ["Complete missing identity", "Nonfinite cost ignored in quantity"]);
   assert.equal(await dialog.locator('tbody td:not(.turnover-money) [aria-label="Показатель не рассчитан"]').count(), 0);
-  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["—", "250", "0"]);
+  assert.deepEqual(await moneyCells(productRow(dialog, 1)), ["—", "250", "0", "4", "200", "25,00 %"]);
   assert.match(await dialog.textContent() ?? "", /Исключено строк без полного расчёта: 4/);
   const footer = overallTotals(dialog);
   assert.equal(await quantityTotals(footer).count(), 0);
   assert.equal(await financialTotal(footer).locator('[aria-label="Показатель не рассчитан"]').count(), 2);
-  assert.deepEqual(await moneyCells(financialTotal(footer)), ["—", "—", "0"]);
+  assert.deepEqual(await moneyCells(financialTotal(footer)), ["—", "—", "0", "", "400", "25,00 %"]);
   assert.match(await dialog.getByRole("status").textContent() ?? "", /Количественный итог недоступен/);
   await closeButton(dialog).click();
   await page.getByText("Дополнительные настройки", { exact: true }).click();
@@ -717,7 +717,7 @@ test("missing identifiers and units stay neutral and do not add quantitative col
   assert.match(await dialog.textContent() ?? "", /Магазин не определён.*Группа без названия/s);
   assert.doesNotMatch(await dialog.textContent() ?? "", /SKU:|Артикул:|n\/a|Stale store name/);
   assert.equal(await dialog.getByRole("columnheader", { name: /^(Магазин|Единица)$/ }).count(), 0);
-  assert.equal((await cells(productRow(dialog, 0))).length, 9);
+  assert.equal((await cells(productRow(dialog, 0))).length, 12);
   for (const [scope, label] of [
     [overallTotals(dialog), "ИТОГО по всему отбору, ₸"],
     [storeTotals(dialog), "ИТОГО по магазину, ₸"]
@@ -725,12 +725,12 @@ test("missing identifiers and units stay neutral and do not add quantitative col
     assert.equal(await scope.getByRole("row").count(), 1);
     assert.equal(await quantityTotals(scope).count(), 0);
     assert.equal(await financialTotal(scope).getByRole("rowheader").textContent(), label);
-    assert.deepEqual(await moneyCells(financialTotal(scope)), ["100", "250", "0"]);
+    assert.deepEqual(await moneyCells(financialTotal(scope)), ["100", "250", "0", "", "200", "25,00 %"]);
   }
   assert.equal(await dialog.getByRole("combobox").count(), 0);
   assert.match(await dialog.getByRole("status").textContent() ?? "", /Количественный итог недоступен/);
   for (const span of await dialog.locator('th[scope="rowgroup"]').evaluateAll(headers => headers.map(header => (header as HTMLTableCellElement).colSpan))) {
-    assert.equal(span, 10);
+    assert.equal(span, 13);
   }
 });
 
@@ -749,7 +749,7 @@ test("an opted-in homogeneous server unit named N/A² still has scoped quantity 
     [storeTotals(dialog), "ИТОГО по магазину"]
   ] as const) {
     assert.equal(await quantityTotals(scope).getByRole("rowheader").textContent(), `${label}, N/A²`);
-    assert.deepEqual(await quantityCells(quantityTotals(scope)), ["20", "10", "2,5", "3", "25", "1,2"]);
+    assert.deepEqual(await quantityCells(quantityTotals(scope)), ["20", "10", "2,5", "3", "25", "1,2", "4"]);
     assert.equal(await financialTotal(scope).getByRole("rowheader").textContent(), `${label}, ₸`);
   }
 });
@@ -825,11 +825,11 @@ test("every keyed unit has its own quantity total and every scope has one indepe
   ] as const;
 
   for (const [scope, label, money, units] of [
-    [overall, "ИТОГО по всему отбору", ["1 234,5", "267,5", "0 Неполная сумма"],
+    [overall, "ИТОГО по всему отбору", ["1 234,5", "267,5", "0 Неполная сумма", "", "1 400", "—"],
       expected.map(([unit, values]) => [unit, values] as const)],
-    [firstStore, "ИТОГО по магазину", ["976,75", "-5,5", "0"],
+    [firstStore, "ИТОГО по магазину", ["976,75", "-5,5", "0", "", "1 200", "25,00 %"],
       expected.map(([unit, , values]) => [unit, values] as const)],
-    [secondStore, "ИТОГО по магазину", ["0", "—", "—"],
+    [secondStore, "ИТОГО по магазину", ["0", "—", "—", "", "200", "—"],
       [["шт.", ["8", "4", "10", "6", "12", "20", "10", "2,5", "3", "12", "1,2"]]]]
   ] as const) {
     assert.equal(await scope.getByRole("row").count(), units.length + 1);
@@ -838,9 +838,11 @@ test("every keyed unit has its own quantity total and every scope has one indepe
     for (const [unit, values] of units) {
       const total = scope.getByRole("rowheader", { name: `${label}, ${unit}`, exact: true }).locator("..");
       assert.equal(await total.count(), 1);
-      assert.deepEqual(await quantityCells(total), values);
+      const shown = await quantityCells(total);
+      assert.deepEqual(shown.slice(0, -1), values);
       assert.deepEqual(await cellText(total.locator('td[colspan="3"]')), [""]);
-      assert.equal(await total.locator('[aria-label="Показатель не рассчитан"]').count(), values.filter(value => value === "—").length);
+      assert.equal(await total.locator('[aria-label="Показатель не рассчитан"]').count(),
+        values.filter(value => value === "—").length + Number(shown.at(-1) === "—"));
     }
     const financial = financialTotal(scope);
     assert.equal(await financial.getByRole("rowheader").textContent(), `${label}, ₸`);
@@ -1331,8 +1333,8 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   const money = financialTotal(footer);
   const total = await quantityCells(quantity);
   const financial = await moneyCells(money);
-  assert.deepEqual(total.slice(-3, -1), ["31", "125 030"]);
-  assert.deepEqual(financial, ["100", "280 123,25", "0"]);
+  assert.deepEqual(total.slice(-4, -2), ["31", "125 030"]);
+  assert.deepEqual(financial, ["100", "280 123,25", "0", "", "1 000 000", "28,00 %"]);
   const counted = new Set<string>();
   for (const block of await blocks.all()) {
     const blockStart = Number(await block.getAttribute("data-turnover-block"));
@@ -1365,9 +1367,9 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
     const observed = await cells(item);
     assert.equal(observed[0], String(10 + index % 7));
     assert.equal(observed[32], String(40 + index % 7));
-    assert.deepEqual(observed.slice(-9), [
+    assert.deepEqual(observed.slice(-12), [
       String(30 * (25 + index % 7)), String(20 + index % 5), "2,5", "31", String(salesAt(index)), "1,2",
-      String(200 + index % 11), String(250 + index % 13), "0"
+      String(200 + index % 11), String(250 + index % 13), "0", "4", "200", `${((50 + index % 13) / 2).toFixed(2).replace(".", ",")} %`
     ]);
     assert.equal(await dialog.locator(".turnover-preview-product").filter({ hasText: expected[index].name }).count(), 1);
   }
@@ -1376,8 +1378,8 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   assert.equal(await dialog.locator("thead .turnover-preview-date").count(), 0);
   const firstProduct = blocks.first().locator(".turnover-preview-product").first();
   await firstProduct.waitFor({ state: "attached" });
-  assert.deepEqual(await cells(firstProduct.locator("..")), ["750", "20", "2,5", "31", "25", "1,2", "200", "250", "0"]);
-  assert.deepEqual(await quantityCells(quantity), total.slice(-6));
+  assert.deepEqual(await cells(firstProduct.locator("..")), ["750", "20", "2,5", "31", "25", "1,2", "200", "250", "0", "4", "200", "25,00 %"]);
+  assert.deepEqual(await quantityCells(quantity), total.slice(-7));
   assert.deepEqual(await moneyCells(money), financial);
   assert.equal(previews.count, 1);
 });
@@ -1770,21 +1772,21 @@ test("ТБД is calculated separately for every category, every store and the wh
   data.excludedIncompleteRows = 3;
   const { dialog } = await view(t, data);
   assert.deepEqual(await idleTexts(dialog), [
-    "ТБД по категории ТБД 33,33 % без движения: 1 из 3 SKU остаток: 4 шт 100 ₸",
-    "ТБД по категории ТБД 100 % без движения: 1 из 1 SKU остаток: 7 шт 400 ₸",
-    "ТБД по магазину ТБД 50 % без движения: 2 из 4 SKU остаток: 11 шт 500 ₸",
-    "ТБД по категории ТБД 0 % без движения: 0 из 2 SKU",
-    "ТБД по магазину ТБД 0 % без движения: 0 из 2 SKU",
-    "ТБД по всему отбору ТБД 33,33 % без движения: 2 из 6 позиций (магазин × SKU) остаток: 11 шт 500 ₸"
+    "ТБД по категории ТБД 33,33 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан без движения: 1 из 3 SKU остаток: 4 шт 100 ₸",
+    "ТБД по категории ТБД 100 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан без движения: 1 из 1 SKU остаток: 7 шт 400 ₸",
+    "ТБД по магазину ТБД 50 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан без движения: 2 из 4 SKU остаток: 11 шт 500 ₸",
+    "ТБД по категории ТБД 0 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан без движения: 0 из 2 SKU",
+    "ТБД по магазину ТБД 0 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан без движения: 0 из 2 SKU",
+    "ТБД по всему отбору ТБД 33,33 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан без движения: 2 из 6 позиций (магазин × SKU) остаток: 11 шт 500 ₸"
   ]);
   assert.match(await groups(dialog).first().innerText(), /без движения: 1 · ТБД 33,33 %/);
   const summary = dialog.locator(".turnover-idle-summary");
   assert.match(await summary.locator("summary").innerText(),
-    /ТБД 33,33 % · без движения 2 из 6 позиций \(магазин × SKU\) · сумма остатков 500\s₸ · без учёта 3 строк без полного расчёта/);
+    /ТБД 33,33 % · без движения 2 из 6 позиций \(магазин × SKU\) · за прошлый месяц не рассчитан · за прошлый квартал не рассчитан · сумма остатков 500\s₸ · без учёта 3 строк без полного расчёта/);
   await summary.locator("summary").click();
   const stores = summary.locator("tbody tr");
-  assert.deepEqual(await cellText(stores.nth(0).locator("th, td")), ["Магазин A", "2", "4", "50 %", "500"]);
-  assert.deepEqual(await cellText(stores.nth(1).locator("th, td")), ["Магазин B", "0", "2", "0 %", "—"]);
+  assert.deepEqual(await cellText(stores.nth(0).locator("th, td")), ["Магазин A", "2", "4", "50 %", "не рассчитан", "не рассчитан", "500"]);
+  assert.deepEqual(await cellText(stores.nth(1).locator("th, td")), ["Магазин B", "0", "2", "0 %", "не рассчитан", "не рассчитан", "—"]);
   await summary.getByRole("button", { name: "Магазин B", exact: true }).click();
   await dialog.locator("tr[data-turnover-boundary=store]").nth(1).waitFor();
 });
@@ -1860,7 +1862,7 @@ test("a view filter changes the shown rows but not the ТБД of a category head
   await dialog.getByRole("button", { name: /^Фильтры/ }).click();
   await dialog.getByRole("checkbox", { name: "Без движения", exact: true }).check();
   assert.match(await groups(dialog).first().innerText(), /1 · без движения: 1 · ТБД 33,33 %/);
-  assert.deepEqual((await idleTexts(dialog)).slice(0, 1), ["ТБД по категории ТБД 33,33 % без движения: 1 из 3 SKU остаток: 4 шт 100 ₸"]);
+  assert.deepEqual((await idleTexts(dialog)).slice(0, 1), ["ТБД по категории ТБД 33,33 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан без движения: 1 из 3 SKU остаток: 4 шт 100 ₸"]);
 
   await dialog.getByRole("button", { name: /^Итоги/ }).click();
   await dialog.getByRole("checkbox", { name: "По магазинам", exact: true }).uncheck();
@@ -1963,4 +1965,95 @@ test("ТБД is withheld, never shown as zero, when absence of movement is not c
   await dialog.getByRole("button", { name: /^Итоги/ }).click();
   assert.equal(await dialog.getByRole("checkbox", { name: "Товары без движения (ТБД)", exact: true }).isDisabled(), true);
   assert.ok(await dialog.locator("tr.turnover-quantity-total").count() > 0);
+});
+
+function purchaseReport(): TurnoverPreview {
+  const data = report();
+  data.params.profile = "summary";
+  const priced = (index: number, group: string, sales: number, qty: number | null, cost: number | null) => ({
+    ...row(index), rootGroupKey: group, rootGroupName: `Группа ${group}`, purchaseQty: qty, purchaseCost: cost,
+    periodSales: { ...row(index).periodSales, cost: sales }
+  });
+  setRows(data, [priced(0, "g1", 250, 4, 200), priced(1, "g1", 100, 8, 400), priced(2, "g1", 50, 0, 0), priced(3, "g2", 90, null, null)]);
+  data.totals.byStore = [{ storeKey: "store-a", byUnit: [], total: data.totals.overall }];
+  return data;
+}
+
+test("purchase and profitability show per product, with a negative result and a blank when nothing was bought", async t => {
+  const { dialog } = await view(t, purchaseReport());
+  const last = async (row: Locator) => (await cells(row)).slice(-3);
+  assert.deepEqual(await last(productRow(dialog, 0)), ["4", "200", "25,00 %"]);
+  assert.deepEqual(await last(productRow(dialog, 1)), ["8", "400", "-75,00 %"]);
+  assert.deepEqual(await last(productRow(dialog, 2)), ["0", "0", ""], "no purchase: profitability stays blank");
+  assert.deepEqual(await last(productRow(dialog, 3)), ["", "—", ""], "unknown purchase is not a zero");
+});
+
+test("scope totals divide summed sales cost by summed purchase and never average the row percentages", async t => {
+  const { dialog } = await view(t, purchaseReport());
+  const category = dialog.getByRole("rowheader", { name: "ИТОГО по категории, ₸", exact: true }).locator("..");
+  const withUnits = dialog.locator("tr.turnover-total-category.turnover-quantity-total");
+  const last = async (row: Locator, count: number) => (await cells(row)).slice(-count);
+  const quantityOf = async (row: Locator) => (await quantityCells(row)).at(-1);
+  // (250 + 100 + 50 − 600) / 600 × 100; the mean of the row percentages 25 and −75 would be −25.
+  assert.deepEqual(await last(category.first(), 3), ["", "600", "-33,33 %"]);
+  assert.equal(await quantityOf(withUnits.first()), "12", "purchase quantity totals per unit like sales quantity");
+  assert.deepEqual(await last(category.nth(1), 2), ["—", "—"], "a category without a known purchase has no total");
+  const store = financialTotal(storeTotals(dialog));
+  assert.deepEqual(await last(store, 2), ["600 Неполная сумма", "—"], "an unknown product makes the scope partial");
+  assert.deepEqual(await last(financialTotal(overallTotals(dialog)), 2), ["600 Неполная сумма", "—"]);
+});
+
+test("the purchase block and its help entries stay readable at three widths", async t => {
+  const { page, dialog } = await view(t, purchaseReport());
+  const header = dialog.getByRole("columnheader", { name: "Рентабельность, %", exact: true });
+  assert.equal(await header.getAttribute("title"), "(Себестоимость продаж − Закуп) / Закуп × 100. Если закупа за период не было — пусто");
+  const snapshots = process.env.TURNOVER_LAYOUT_VISUAL_DIR;
+  for (const width of [375, 768, 1280]) {
+    await page.setViewportSize({ width, height: 820 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await header.scrollIntoViewIfNeeded();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      if (snapshots) await page.screenshot({ path: join(snapshots, `preview-purchase-${width}-${colorScheme}.png`), animations: "disabled" });
+    }
+  }
+  await dialog.getByRole("button", { name: "Как считаются показатели", exact: true }).click();
+  const help = page.getByRole("dialog", { name: "Как считаются показатели", exact: true });
+  for (const name of ["Закуп, шт", "Закуп, ₸", "Рентабельность, %", "Доля товаров без движения за прошлый календарный месяц и за прошлый квартал"]) {
+    assert.equal(await help.locator("li > strong", { hasText: name }).count(), 1, name);
+  }
+  assert.match(await help.textContent() ?? "", /\(Себестоимость продаж − Закуп\) \/ Закуп × 100\. Если закупа за период не было — пусто/);
+});
+
+function priorIdleReport(): TurnoverPreview {
+  const data = idleReport();
+  const [month, quarter] = [[true, false, false, true, false, null], [false, false, false, false, false, false]];
+  data.rows.forEach((item, index) => { item.idlePrevMonth = month[index] as boolean | null; item.idlePrevQuarter = quarter[index]; });
+  data.idleWindows = {
+    month: { from: "2026-10-01", to: "2026-11-01", certified: true },
+    quarter: { from: "2026-07-01", to: "2026-10-01", certified: false }
+  };
+  return data;
+}
+
+test("prior-period ТБД is shown for a certified window, as «не рассчитан» for an uncertified one or an unproven row", async t => {
+  const { dialog } = await view(t, priorIdleReport());
+  const texts = (await idleTexts(dialog)).map(text => text.replace(/ без движения.*$/, ""));
+  assert.deepEqual(texts, [
+    "ТБД по категории ТБД 33,33 % за прошлый месяц 33,33 % · за прошлый квартал не рассчитан",
+    "ТБД по категории ТБД 100 % за прошлый месяц 100 % · за прошлый квартал не рассчитан",
+    "ТБД по магазину ТБД 50 % за прошлый месяц 50 % · за прошлый квартал не рассчитан",
+    "ТБД по категории ТБД 0 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан",
+    "ТБД по магазину ТБД 0 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан",
+    "ТБД по всему отбору ТБД 33,33 % за прошлый месяц не рассчитан · за прошлый квартал не рассчитан"
+  ], "a quarter that is all false but uncertified must not read as 0 %; one null row makes its scopes unproven");
+  const summary = dialog.locator(".turnover-idle-summary");
+  assert.match((await summary.locator("summary").innerText()).replace(/\s+/g, " "),
+    /за прошлый месяц не рассчитан · за прошлый квартал не рассчитан/);
+  await summary.locator("summary").click();
+  const stores = summary.locator("tbody tr");
+  assert.deepEqual(await cellText(summary.locator("thead th")),
+    ["Магазин", "Без движения", "Всего SKU", "ТБД", "ТБД, прошлый месяц", "ТБД, прошлый квартал", "Сумма остатков товаров без движения, ₸"]);
+  assert.deepEqual((await cellText(stores.nth(0).locator("th, td"))).slice(4, 6), ["2 из 4 (50 %)", "не рассчитан"]);
+  assert.deepEqual((await cellText(stores.nth(1).locator("th, td"))).slice(4, 6), ["не рассчитан", "не рассчитан"]);
 });

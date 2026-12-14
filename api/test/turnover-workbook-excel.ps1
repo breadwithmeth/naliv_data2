@@ -22,6 +22,9 @@ $mainQty = 'Продажи за период'
 $mainCost = 'Себестоимость продаж, ₸'
 $stockHeader = 'Средний запас, ₸'
 $excessHeader = 'Излишек запаса, ₸'
+$purchaseHeader = 'Закуп, ₸'
+$profitHeader = 'Рентабельность, %'
+$idleTitle = 'ТБД по периодам'
 $notCalculated = 'Не рассчитано'
 $noBreakSpace = [string][char]160
 $script:scenarios = 0
@@ -65,6 +68,8 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
         Quantity = $fields[$mainQty]; Cost = $fields[$mainCost]; Money = $Money;
         Stock = if ($Money) { $fields['Средний товарный запас, ₸'] } else { $fields[$stockHeader] };
         Excess = if ($Money) { $fields['Коэффициент оборачиваемости'] } else { $fields[$excessHeader] };
+        Purchase = if ($Money) { $null } else { $fields[$purchaseHeader] };
+        Profit = if ($Money) { $null } else { $fields[$profitHeader] };
         BodyEnd = $range.Rows.Count;
         ProductNames = $ProductNames; FilterWidth = $width; UsedWidth = $used.Column + $used.Columns.Count - 1;
         Last = $used.Row + $used.Rows.Count - 1 }
@@ -72,6 +77,12 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
         throw "Missing product or cost headings: $($Sheet.Name)"
     }
     Assert-Equal ([bool]$layout.Quantity) (-not $Money) 'only quantity basis has the quantity sales heading'
+    Assert-Equal ([bool]$layout.Purchase) (-not $Money) 'only quantity basis has the purchase columns'
+    Assert-Equal ([bool]$layout.Profit) (-not $Money) 'only quantity basis has the profitability column'
+    if (-not $Money) {
+        Assert-Equal $fields.ContainsKey('Закуп, шт') $true 'purchase quantity column'
+        Assert-Equal $Sheet.Cells.Item(1, $layout.Profit).Comment.Text() "(Себестоимость продаж − Закуп) / Закуп × 100. Если закупа за период не было — пусто" 'profitability header note'
+    }
     Assert-Equal ($fields.ContainsKey('Источник стоимости')) $false 'no provenance column'
     Assert-Equal $Sheet.Cells.Item(1, $width).Value2 $null 'sortable ID has no public heading'
     for ($col = $width; $col -le $layout.UsedWidth; $col++) {
@@ -115,6 +126,8 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     $layout.TotalStock = $layout.Stock
     $layout.TotalCost = $layout.Cost
     $layout.TotalExcess = $layout.Excess
+    $layout.TotalPurchase = $layout.Purchase
+    $layout.TotalProfit = $layout.Profit
     $firstMetric = if ($Money) { $fields['Сумма остатков за период, ₸'] } else { $fields['Сумма остатков за период'] }
     $unitSlots = @($firstMetric..($firstMetric + 5) | Where-Object { $_ -notin @($layout.Stock, $layout.Cost, $layout.Excess) })
     $layout.UnitColumns = @($unitSlots | Select-Object -First $units.Count)
@@ -128,6 +141,7 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     $headers[$excessHeader] = $layout.TotalExcess
     for ($i = 0; $i -lt $units.Count; $i++) { $headers["Продано, $($units[$i])"] = $layout.UnitColumns[$i] }
     if ($layout.Store) { $headers['Магазин'] = $layout.Store }
+    if (-not $Money) { $headers[$purchaseHeader] = $layout.TotalPurchase; $headers[$profitHeader] = $layout.TotalProfit }
     foreach ($entry in $headers.GetEnumerator()) {
         Assert-Equal $Sheet.Columns.Item($entry.Value).Hidden $false "summary column $($entry.Key) is visible"
         Assert-Label $Sheet.Cells.Item($layout.SummaryHeader, $entry.Value) $entry.Key "grid heading $($entry.Key)"
@@ -152,7 +166,11 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
         }
     }
     $layout.Grand = $row
-    Assert-Equal $layout.Last $layout.Grand "$($Sheet.Name) compact grid ends at its one grand total; no trailing space or second footer"
+    $layout.IdleTitle = $layout.Grand + 2
+    $layout.IdleFirst = if ($layout.Store) { $layout.Store } else { $layout.Category }
+    $layout.IdleRows = $(if ($layout.Store) { $storeGroups.Count } else { 0 }) + 1
+    Assert-Equal $layout.Last ($layout.IdleTitle + 1 + $layout.IdleRows) "$($Sheet.Name) the period idle table is the only content after the grand total"
+    Assert-BlankRow $layout ($layout.Grand + 1)
     Assert-Label $Sheet.Cells.Item($layout.Grand, $layout.Category) $visibleTotal 'grand total label'
     if ($layout.Store) { Assert-Equal $Sheet.Cells.Item($layout.Grand, $layout.Store).Value2 $null 'grand total has no store' }
     return $layout
@@ -164,6 +182,51 @@ function Assert-Label($Cell, [string]$Expected, [string]$Context) {
     Assert-Equal $Cell.Font.Size 11 "$Context original font size"
     Assert-Equal $Cell.ShrinkToFit $false "$Context no font shrinking"
     Assert-Equal $Cell.HasFormula $false "$Context label does not change with filters"
+}
+
+function Assert-IdleTable($Layout) {
+    $sheet = $Layout.Sheet
+    $expected = $Layout.IdleExpected
+    Assert-Label $sheet.Cells.Item($Layout.IdleTitle, 1) $idleTitle 'period idle table title'
+    $headerRow = $Layout.IdleTitle + 1
+    $first = $Layout.IdleFirst
+    for ($i = 0; $i -lt $expected.Header.Count; $i++) {
+        $cell = $sheet.Cells.Item($headerRow, $first + $i)
+        Assert-Equal $cell.Value2 $expected.Header[$i] "idle table heading $i"
+        Assert-Equal $cell.HasFormula $false "idle table heading $i is static"
+    }
+    Assert-Equal $sheet.Rows.Item($headerRow).RowHeight 30 'idle table header row height'
+    Assert-Equal $expected.Rows.Count $Layout.IdleRows 'one expectation per idle table row'
+    for ($line = 0; $line -lt $expected.Rows.Count; $line++) {
+        $row = $headerRow + 1 + $line
+        Assert-Equal $sheet.Rows.Item($row).EntireRow.Hidden $false "idle table row $row stays visible under every filter"
+        Assert-Equal $sheet.Rows.Item($row).RowHeight 15 "idle table row $row is one line"
+        for ($i = 0; $i -lt $expected.Rows[$line].Count; $i++) {
+            $cell = $sheet.Cells.Item($row, $first + $i)
+            Assert-Equal $cell.Value2 $expected.Rows[$line][$i] "idle table row $row cell $i does not follow the product filter"
+            Assert-Equal $cell.HasFormula $false "idle table row $row cell $i is a static result"
+            Assert-Equal $cell.HorizontalAlignment -4131 "idle table row $row cell $i is left-aligned"
+            Assert-Equal $cell.Text $expected.Rows[$line][$i] "idle table row $row cell $i is readable"
+        }
+    }
+}
+
+function Get-IdleExpectation([string]$Fixture, [bool]$Split) {
+    $month = 'Прошлый месяц (01.08.2026–31.08.2026)'
+    $quarter = 'Прошлый квартал (01.04.2026–30.06.2026)'
+    $none = 'Не рассчитан'
+    $header = @($month, $quarter)
+    $rows = switch -Regex ($Fixture) {
+        '-(uncertified|exact)$' { @(@('Астана', '1 из 2 (50%)', '1 из 2 (50%)'), @('Павлодар', $none, $none), @($visibleTotal, $none, $none)) }
+        '-network$' { @(,@($none, $none)) }
+        '-chronological$' { @(@('Астана', '1 из 2 (50%)', '0 из 2 (0%)'), @($visibleTotal, '1 из 2 (50%)', '0 из 2 (0%)')) }
+        '-wide$' { @(@('Астана', '4 из 4 (100%)', '0 из 4 (0%)'), @($visibleTotal, '4 из 4 (100%)', '0 из 4 (0%)')) }
+        '-separators$' { @(@('Астана', '1 из 1 (100%)', '0 из 1 (0%)'), @($visibleTotal, '1 из 1 (100%)', '0 из 1 (0%)')) }
+        default { @(@('Астана', '1 из 2 (50%)', '1 из 2 (50%)'), @('Павлодар', '0 из 1 (0%)', '0 из 1 (0%)'), @($visibleTotal, '1 из 3 (33,33%)', '1 из 3 (33,33%)')) }
+    }
+    if ($rows[0] -is [string]) { $rows = @(,$rows) } # a single row would otherwise flatten
+    if ($Split) { $header = @('Магазин') + $header }
+    return @{ Header = $header; Rows = $rows }
 }
 
 function Assert-FilterRange($Layout) {
@@ -186,6 +249,7 @@ function Assert-FilterRange($Layout) {
     foreach ($row in @($Layout.ScopeRows.Values) + @($Layout.Grand)) {
         Assert-GridRow $Layout $row
     }
+    Assert-IdleTable $Layout
 }
 
 function Set-Filter($Layout, [string]$Header, $Criteria) {
@@ -257,6 +321,7 @@ function Assert-GridRow($Layout, [int]$Row) {
     Assert-Equal $line.Hidden $false "$context visible"
     Assert-Equal $line.RowHeight 15 "$context exactly one line"
     $metrics = @($Layout.TotalStock, $Layout.TotalCost, $Layout.TotalExcess) + $Layout.UnitColumns
+    if (-not $Layout.Money) { $metrics += @($Layout.TotalPurchase, $Layout.TotalProfit) }
     foreach ($col in @($Layout.Store, $Layout.Category, $Layout.Idle) + $metrics) {
         if (-not $col) { continue }
         $cell = $Layout.Sheet.Cells.Item($Row, $col)
@@ -288,9 +353,24 @@ function Assert-Total($Layout, [int]$Row, [string]$Scope, $Stock, $Cost, $Excess
     }
 }
 
+function Assert-Profit($Layout, [int]$Row, $Purchase, $Profit) {
+    $sheet = $Layout.Sheet
+    $context = "$($sheet.Name) row $Row"
+    Assert-Amount $sheet.Cells.Item($Row, $Layout.TotalPurchase) $Purchase "$context purchase cost"
+    $cell = $sheet.Cells.Item($Row, $Layout.TotalProfit)
+    if ($Profit -is [string]) { Assert-Pattern $cell.Value2 $Profit "$context profitability" }
+    else {
+        if ($null -eq $cell.Value2 -or $cell.Value2 -is [string]) { throw "$context profitability must be numeric, got <$($cell.Value2)>" }
+        Assert-Equal ([math]::Round([double]$cell.Value2, 6)) ([math]::Round([double]$Profit, 6)) "$context profitability value"
+        Assert-Pattern $cell.Text "^-?\d+${decimalPattern}\d{2}%$" "$context profitability displays two decimals and a percent sign"
+    }
+}
+
 function Assert-Excluded($Layout, [int[]]$Rows) {
     foreach ($row in $Rows) {
-        foreach ($col in @($Layout.Idle, $Layout.TotalStock, $Layout.TotalCost, $Layout.TotalExcess) + $Layout.UnitColumns) {
+        $columns = @($Layout.Idle, $Layout.TotalStock, $Layout.TotalCost, $Layout.TotalExcess) + $Layout.UnitColumns
+        if (-not $Layout.Money) { $columns += @($Layout.TotalPurchase, $Layout.TotalProfit) }
+        foreach ($col in $columns) {
             Assert-Equal $Layout.Sheet.Cells.Item($row, $col).Value2 $emptyAmount "$($Layout.Sheet.Name) excluded scope $row, column $col"
         }
     }
@@ -328,6 +408,12 @@ function Test-StandardFilters {
     Assert-Total $layout $aStore $storeTotal 300 12000 25 $teaIdle @($kg, '0')
     Assert-Total $layout $bStore $storeTotal 150 4000 0 $active @('—', $pieces)
     Assert-Total $layout $layout.Grand $visibleTotal 450 16000 25 $allIdle @($kg, $pieces)
+    Assert-Profit $layout $aCoffee 10000 20
+    Assert-Profit $layout $aTea 0 '^—$'
+    Assert-Profit $layout $bTea 5000 -20
+    Assert-Profit $layout $aStore 10000 20
+    Assert-Profit $layout $bStore 5000 -20
+    Assert-Profit $layout $layout.Grand 15000 (100 / 15)
     $grandExcess = $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalExcess)
     Assert-Equal $grandExcess.FormatConditions.Count 0 'grand excess has no coefficient bands'
     Complete-Scenario 'unfiltered products and the sole compact totals grid'
@@ -339,7 +425,8 @@ function Test-StandardFilters {
     Assert-Total $layout $bTea 'Чай' 150 4000 0 $active @('—', $pieces)
     Assert-Total $layout $bStore $storeTotal 150 4000 0 $active @('—', $pieces)
     Assert-Total $layout $layout.Grand $visibleTotal 150 4000 0 $active @('—', $pieces)
-    Complete-Scenario 'select second store beyond the real blank separator'
+    Assert-Profit $layout $layout.Grand 5000 -20
+    Complete-Scenario 'select second store beyond the real blank separator; the idle table keeps its static values'
 
     Set-Filter $layout 'Магазин' 'Астана'
     [void]$excel.CalculateFull()
@@ -356,7 +443,8 @@ function Test-StandardFilters {
     Assert-Total $layout $aCoffee 'Кофе' 150 12000 0 $active @($kg, '—')
     Assert-Total $layout $aStore $storeTotal 150 12000 0 $active @($kg, '—')
     Assert-Total $layout $layout.Grand $visibleTotal 150 12000 0 $active @($kg, '—')
-    Complete-Scenario 'combined filters hide the idle product and bring its excess total from 25 to 0'
+    Assert-Profit $layout $layout.Grand 10000 20
+    Complete-Scenario 'combined filters hide the idle product and bring its excess total from 25 to 0; the purchase and profitability totals follow, the idle table does not'
 
     Set-Filter $layout 'Группа' @('Кофе', 'Чай')
     [void]$excel.CalculateFull()
@@ -400,6 +488,8 @@ function Test-StandardFilters {
     Assert-ProductCount $layout 0
     Assert-Excluded $layout @($aCoffee, $aTea, $aStore, $bTea, $bStore)
     Assert-Total $layout $layout.Grand $visibleTotal '^—$' '^—$' '^—$' 'Нет позиций' @('—', '—')
+    Assert-Equal $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalPurchase).Value2 $emptyAmount 'no visible product: no purchase total'
+    Assert-Equal $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalProfit).Value2 $emptyAmount 'no visible product: no profitability'
     Complete-Scenario 'no matching products leaves the grid in place without zeros'
 
     Clear-Filter $layout
@@ -471,6 +561,8 @@ function Test-EdgeFilters {
     $cost = "^Частично: 15${textGroupPattern}987${decimalPattern}50${noBreakSpace}₸$"
     $partialExcess = "^Частично: 225${decimalPattern}00${noBreakSpace}₸$"
     Assert-Total $layout $layout.Grand $visibleTotal 750 $cost $partialExcess $notCalculated @("3${decimalPattern}5", "1${decimalPattern}75")
+    Assert-Amount $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalPurchase) "^Частично: 15${textGroupPattern}000${decimalPattern}00${noBreakSpace}₸$" 'partial purchase total'
+    Assert-Pattern $layout.Sheet.Cells.Item($layout.Grand, $layout.TotalProfit).Value2 "^Частично: 6${decimalPattern}67%$" 'partial profitability total'
     Complete-Scenario 'partial valuation with a signed return and uncertified ТБД'
 
     Set-Filter $layout $itemHeader 'Возврат'
@@ -642,6 +734,7 @@ try {
             $sheet = $book.Worksheets.Item(1)
             Assert-Equal $sheet.Name 'Оборачиваемость' "$fixture sheet name"
             $layout = Read-Layout $sheet $names $isMoney
+            $layout.IdleExpected = Get-IdleExpectation $fixture ([bool]$layout.Store)
             switch -Regex ($fixture) {
                 '^turnover-end$' { Test-StandardFilters }
                 '-chronological$' { Test-ChronologicalStock }

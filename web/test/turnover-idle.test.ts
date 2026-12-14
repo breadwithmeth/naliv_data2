@@ -8,7 +8,7 @@ function item(changes: Partial<TurnoverPreviewRow> = {}): TurnoverPreviewRow {
     key: "row", name: "Товар", sku: "sku", article: null, storeKey: "store", storeName: "Магазин", categoryName: "Категория",
     unit: "шт.", rootGroupKey: "root", rootGroupName: "Группа", noSalesHistory: false, openingQty: 1, closingQty: 1, averageQty: 1,
     openingCost: 10, closingCost: 10, averageCost: 10, periodSales: { quantity: 1, cost: 1, revenue: 1, averageDailyQty: 1, averageDailyCost: 1 },
-    turnoverQty: 1, turnoverQtyDays: 1, turnoverCost: 1, turnoverCostDays: 1, daily: [], stockDays: 1, risks: [], primaryAction: null,
+    turnoverQty: 1, turnoverQtyDays: 1, turnoverCost: 1, turnoverCostDays: 1, purchaseQty: 0, purchaseCost: 0, daily: [], stockDays: 1, risks: [], primaryAction: null,
     ...changes
   };
 }

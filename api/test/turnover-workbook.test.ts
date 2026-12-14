@@ -24,7 +24,7 @@ const row: TurnoverRow = {
   turnoverQty: 0.8, turnoverQtyDays: 3.75, turnoverCost: 0.8, turnoverCostDays: 3.75,
   stockDays: 10, lastSaleDate: "2026-09-30", daysWithoutMovement: 0, noSalesHistory: false,
   observedDays: 3, expectedDays: 3, outOfStockDays: 0, costCoveragePct: 100,
-  excessQty: 0, deficitQty: 0, recommendedOrderQty: 0, openOrderQty: 0, nextDeliveryDate: null,
+  excessQty: 0, deficitQty: 0, recommendedOrderQty: 0, openOrderQty: 0, nextDeliveryDate: null, purchaseQty: 4, purchaseCost: 100,
   stagnantCost: { d30: 0, d60: 0, d90: 0 }, risks: [], recommendations: [],
   daily: [
     { date: "2026-09-28", unit: "л", quantity: 10, stockCost: 100, salesQty: 2, salesCost: 20, revenue: 30, weight: 0.5 },
@@ -117,6 +117,10 @@ const calculationCostHeader = "Себестоимость продаж, ₸";
 const calculationQtyHeader = "Продажи за период";
 const excessHeader = "Излишек запаса, ₸";
 const notCalculated = "Не рассчитано";
+const purchaseQtyHeader = "Закуп, шт";
+const purchaseCostHeader = "Закуп, ₸";
+const profitabilityHeader = "Рентабельность, %";
+const idleTableTitle = "ТБД по периодам";
 const moneyFormat = '#,##0.00" ₸"';
 
 function standardSheet(workbook: ExcelJS.Workbook) {
@@ -163,17 +167,22 @@ function totalsGrid(sheet: ExcelJS.Worksheet, units: readonly string[] = ["л"])
   assert.equal(sheet.getRow(end + 2).getCell(1).value, "Итоги");
   const header = sheet.getRow(end + 3);
   const unitColumns = units.map((unit, i) => {
-    const column = unitSlots[i] ?? start + (money ? 6 : 9) + i - unitSlots.length;
+    const column = unitSlots[i] ?? start + (money ? 6 : 12) + i - unitSlots.length;
     return [column, `Продано, ${unit}`] as const;
   });
+  const purchase = money ? 0 : headerColumn(sheet, purchaseCostHeader);
+  const profit = money ? 0 : headerColumn(sheet, profitabilityHeader);
   const layout: (readonly [number, string])[] = [[category, "Категория"], [idle, "ТБД"],
-    ...unitColumns, [stock, stockCostHeader], [cost, calculationCostHeader], [excess, excessHeader]];
+    ...unitColumns, [stock, stockCostHeader], [cost, calculationCostHeader], [excess, excessHeader],
+    ...(money ? [] : [[purchase, purchaseCostHeader], [profit, profitabilityHeader]] as [number, string][])];
   if (split) layout.unshift([1, "Магазин"]);
   const headings: [number, ExcelJS.CellValue][] = [];
   header.eachCell((cell, column) => headings.push([column, cell.value]));
   assert.deepEqual(headings, layout.sort(([left], [right]) => left - right), "only the contracted grid headers");
   for (const [col] of layout) assert.equal(sheet.getColumn(col).hidden, false);
-  const totals = (sheet.getRows(end + 4, sheet.rowCount - end - 3) ?? []).filter(row => row.hasValues).map(row => {
+  let gridEnd = sheet.rowCount;
+  for (let n = end + 4; n <= sheet.rowCount; n++) if (sheet.getRow(n).getCell(1).value === idleTableTitle) { gridEnd = n - 2; break; }
+  const totals = (sheet.getRows(end + 4, gridEnd - end - 3) ?? []).filter(row => row.hasValues).map(row => {
     const label = row.getCell(category).value;
     assert.equal(typeof label, "string", "each total has its own readable label, not embedded in a formula");
     assert.equal(row.hidden, false);
@@ -188,18 +197,20 @@ function totalsGrid(sheet: ExcelJS.Worksheet, units: readonly string[] = ["л"])
       assert.notEqual(cell.alignment.wrapText, true);
     }
     assert.equal(row.getCell(idle).alignment.horizontal, "left");
-    for (const col of [stock, cost, excess, ...unitColumns.map(([col]) => col)]) {
+    for (const col of [stock, cost, excess, ...(money ? [] : [purchase, profit]), ...unitColumns.map(([col]) => col)]) {
       assert.equal(row.getCell(col).alignment.horizontal, "right");
     }
     return { row, label, store: split ? row.getCell(1).value : null, idle: row.getCell(idle),
       quantities: unitColumns.map(([col]) => row.getCell(col)), stock: row.getCell(stock),
-      cost: row.getCell(cost), excess: row.getCell(excess) };
+      cost: row.getCell(cost), excess: row.getCell(excess),
+      purchase: row.getCell(purchase || 1), profit: row.getCell(profit || 1) };
   });
   const grand = totals.at(-1)!;
   assert.equal(totals.filter(total => total.label === visibleSubtotal).length, 1);
   assert.equal(grand.label, visibleSubtotal);
   assert.equal(grand.store, null);
-  assert.equal(grand.row.number, sheet.rowCount, "only one grand total; no duplicate footer after it");
+  assert.equal(grand.row.number, gridEnd, "only one grand total; the period idle table follows after one blank row");
+  assert.ok(!sheet.findRow(gridEnd + 1)?.hasValues, "one physical blank row separates the idle table");
   assert.equal(sheetValues(sheet).filter(value => value === "Итоги").length, 1);
   return { totals, grand };
 }
@@ -208,11 +219,17 @@ function filterFixture(profile: "sample" | "summary" = "summary", edge = false):
   const report = fixture("quantity");
   Object.assign(report.params, { profile, sort: "name", includeIncomplete: true, store: [], category: [] });
   report.idleStockCertified = true;
+  report.idleWindows = {
+    month: { from: "2026-08-01", to: "2026-09-01", certified: true },
+    quarter: { from: "2026-04-01", to: "2026-07-01", certified: true }
+  };
   report.populationFiltered = true;
   report.excludedIncompleteRows = 2;
   const product = (key: string, name: string, storeKey: string, storeName: string, rootGroupKey: string,
-    rootGroupName: string, unit: string, unitKey: string, quantity: number, cost: number | null): TurnoverRow => ({
+    rootGroupName: string, unit: string, unitKey: string, quantity: number, cost: number | null,
+    purchase: [number | null, number | null] = [null, null], idle: [boolean | null, boolean | null] = [null, null]): TurnoverRow => ({
     ...row, key: `${storeKey}:${key}`, sku: key, name, storeKey, storeName, rootGroupKey, rootGroupName,
+    purchaseQty: purchase[0], purchaseCost: purchase[1], idlePrevMonth: idle[0], idlePrevQuarter: idle[1],
     categoryKey: rootGroupKey, categoryName: rootGroupName, unit,
     turnoverCost: cost !== null && cost >= 0 ? cost / 150 : null,
     periodSales: { ...sales, quantity, cost, revenue: 98765 },
@@ -221,10 +238,10 @@ function filterFixture(profile: "sample" | "summary" = "summary", edge = false):
     }))
   });
   report.rows = [
-    product("coffee", "Кофе", "a", "Астана", "coffee", "Кофе", "кг", "kg", 3.5, 12000),
-    { ...product("tea", "Чай", "a", "Астана", "tea", "Чай", "шт", "unit:pieces", 0, 0),
+    product("coffee", "Кофе", "a", "Астана", "coffee", "Кофе", "кг", "kg", 3.5, 12000, [4, 10000], [true, false]),
+    { ...product("tea", "Чай", "a", "Астана", "tea", "Чай", "шт", "unit:pieces", 0, 0, [0, 0], [false, true]),
       closingQty: 2.5, closingCost: 25, closingCostEstimated: true, idleStock: true },
-    product("tea", "Чай", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", 2.75, 4000)
+    product("tea", "Чай", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", 2.75, 4000, [3, 5000], [false, false])
   ];
   if (edge) {
     const returning = product("return", "Возврат", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", -1.25, -12.5);
@@ -425,7 +442,7 @@ test("standard exports retain signed estimated sales but omit estimate markers f
       assert.equal(cached(productCell(product, calculationQtyHeader)), 12);
       assertExcess(productCell(product, excessHeader), 200);
       assert.equal(productCell(namedRow(sheet, "Неизвестная себестоимость"), excessHeader).value, "n/a");
-      assertBodyFilter(sheet, headerColumn(sheet, excessHeader), namedRow(sheet, "Бухгалтерская себестоимость").number);
+      assertBodyFilter(sheet, headerColumn(sheet, profitabilityHeader), namedRow(sheet, "Бухгалтерская себестоимость").number);
     }
   }
 });
@@ -578,7 +595,7 @@ test("standard outline hides one chronological quantity group at 2, 3 and 366 da
       assert.doesNotMatch(formula, /SUMPRODUCT|MOD\(COLUMN/);
       assert.doesNotMatch(main, /<f t="array"/);
     }
-    assertBodyFilter(mainSheet, detailsEnd + 9, product.number);
+    assertBodyFilter(mainSheet, detailsEnd + 12, product.number);
   }
 });
 
@@ -606,7 +623,7 @@ test("quantity turnover is independent of valuation and partial sales cost never
     const calc = namedRow(main, product.name);
     assert.deepEqual([9, 10, 11, 13, 14].map(col => cached(calc.getCell(col))), [40, 20, 2, 40, 1.5]);
   }
-  assertBodyFilter(main, 17, namedRow(main, noCost.name).number);
+  assertBodyFilter(main, 20, namedRow(main, noCost.name).number);
   const valuedProduct = namedRow(main, complete.name);
   assert.equal(cached(productCell(valuedProduct, stockCostHeader)), 300);
   for (const product of [complete, partial]) assert.equal(cached(productCell(namedRow(main, product.name), calculationCostHeader)), 900);
@@ -620,6 +637,9 @@ test("quantity turnover is independent of valuation and partial sales cost never
     "known daily sums are 300, 300 and 1500; endpoints count half");
   assertExcess(grand.excess, "Частично: 200,00\u00a0₸");
   assert.equal(cached(grand.quantities[0]), "120");
+  assert.equal(cached(productCell(valuedProduct, profitabilityHeader)), 800);
+  assert.ok(!cached(productCell(namedRow(main, noCost.name), profitabilityHeader)), "partial sales cost gives no row percentage");
+  assert.equal(cached(grand.profit), "Частично: 800,00%", "the unvalued product is left out of both sides of the ratio");
   const body = main.getRows(2, filterEnd(main) - 1)!;
   for (const amount of [100, 300, 500, 900, 1234]) {
     assert.ok(body.every(candidate => !((candidate.values as ExcelJS.CellValue[])
@@ -675,7 +695,7 @@ test("standard XLSX keeps only products in the filter and one compact totals gri
   assert.equal(body[2].hasValues, false, "the only separator is a genuinely blank row between shops");
   assert.ok(body.every(candidate => !candidate.hidden && candidate.outlineLevel === 0));
 
-  const lastPublic = 18;
+  const lastPublic = 21;
   assertBodyFilter(sheet, lastPublic, 5);
   const minimumWidths = [26, 28, 44, 13, 11, 11, 11, 11, 11, 24, 19, 19, 19, 19, 19];
   minimumWidths.forEach((width, index) => assert.ok(sheet.getColumn(index + 1).width! >= width, `column ${index + 1} did not shrink`));
@@ -969,13 +989,13 @@ test("standard workbook preserves compact headers, guarded half dates and static
     report.params.profile = "sample";
     const main = standardSheet(await load(report));
     const money = mode === "money";
-    const lastPublic = money ? 14 : 17;
+    const lastPublic = money ? 14 : 20;
     assert.deepEqual((main.getRow(1).values as ExcelJS.CellValue[]).slice(1, lastPublic + 1),
       ["Группа", "Номенклатура", "Ед. учёта", "28.09.", "28.09. / 2", "29.09.", "30.09. / 2", "30.09.",
         money ? "Сумма остатков за период, ₸" : "Сумма остатков за период",
         money ? "Средний товарный запас, ₸" : "Средний товарный запас",
         "Коэффициент оборачиваемости", "Дней в периоде", money ? calculationCostHeader : calculationQtyHeader, "Дни оборота",
-        ...(money ? [] : [stockCostHeader, calculationCostHeader, excessHeader])]);
+        ...(money ? [] : [stockCostHeader, calculationCostHeader, excessHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader])]);
     const product = namedRow(main, row.name);
     const n = product.number;
     assert.equal(n, 2, "the product follows the original column headings directly");
@@ -1286,14 +1306,14 @@ test("standard network and store downloads stop reading products on backpressure
 test("standard store totals include only exported products and honor incomplete opt-in", async () => {
   const report = fixture("quantity");
   Object.assign(report.params, { profile: "summary", sort: "name" });
-  report.rows.push({ ...row, key: "missing", name: "Не рассчитан", turnoverQtyDays: null });
+  report.rows.push({ ...row, key: "missing", name: "Без коэффициента", turnoverQtyDays: null });
   const workbook = await load(report);
   const main = standardSheet(workbook);
-  assert.equal(sheetValues(main).includes("Не рассчитан"), false);
+  assert.equal(sheetValues(main).includes("Без коэффициента"), false);
   assert.equal(cached(totalsGrid(main).grand.quantities[0]), "12");
   report.params.includeIncomplete = true;
   const complete = standardSheet(await load(report));
-  assert.equal(namedRow(complete, "Не рассчитан").getCell(15).result, "n/a");
+  assert.equal(namedRow(complete, "Без коэффициента").getCell(15).result, "n/a");
   assert.equal(cached(totalsGrid(complete).grand.quantities[0]), "24");
 });
 
@@ -1577,4 +1597,149 @@ test("known zero stock and signed costs stay numeric while unavailable ratios re
   assert.equal(cached(productCell(product, calculationCostHeader)), -15);
   assert.match(product.getCell(11).formula!, new RegExp(`M${product.number}>=0,J${product.number}>0`));
   assert.match(product.getCell(14).formula!, new RegExp(`ISNUMBER\\(K${product.number}\\),K${product.number}>0`));
+});
+
+const profitFormat = '0.00"%"';
+
+function idleTable(sheet: ExcelJS.Worksheet) {
+  let title = 0;
+  for (let n = 1; n <= sheet.rowCount; n++) if (sheet.getRow(n).getCell(1).value === idleTableTitle) title = n;
+  assert.ok(title > 0, "the period idle table has its title");
+  assert.ok(!sheet.findRow(title - 1)?.hasValues, "one blank row separates the idle table from the totals grid");
+  const lines = Array.from({ length: sheet.rowCount - title }, (_, i) => sheet.getRow(title + 1 + i));
+  for (const line of lines) {
+    assert.equal(line.height, line === lines[0] ? 30 : 15);
+    line.eachCell(cell => {
+      assert.equal(cell.type === ExcelJS.ValueType.Formula, false, `${cell.address}: the idle table is a static result`);
+      assert.equal(cell.alignment.horizontal, "left");
+    });
+  }
+  const text = (line: ExcelJS.Row) => { const values: ExcelJS.CellValue[] = []; line.eachCell(cell => values.push(cell.value)); return values; };
+  return { title, header: text(lines[0]), rows: lines.slice(1).map(text) };
+}
+
+test("standard products show purchase and a profitability formula that is blank without a positive purchase or complete sales", async () => {
+  const report = fixture("quantity");
+  Object.assign(report.params, { profile: "sample", sort: "name" });
+  const exactCost = "9007199254740993.99";
+  const item = (name: string, purchaseQty: number | null, purchaseCost: number | null, extra: Partial<TurnoverRow> = {}): TurnoverRow =>
+    ({ ...row, key: name, name, purchaseQty, purchaseCost, ...extra });
+  report.rows = [
+    item("Прибыль", 4, 100), item("Убыток", 1.5, 200), item("Без закупа", 0, 0), item("Закуп неизвестен", null, null),
+    item("Частичные продажи", 2, 100, { periodSales: { ...sales, cost: null },
+      daily: row.daily.map((day, i) => i === 0 ? day : { ...day, salesCost: null }) }),
+    item("Точный закуп", 1, Number(exactCost), { exact: { purchaseCost: exactCost } })
+  ];
+  const sheet = standardSheet(await load(report));
+  const cell = (name: string, header: string) => productCell(namedRow(sheet, name), header);
+  const order = (sheet.getRow(1).values as ExcelJS.CellValue[]).slice(1, 21);
+  assert.deepEqual(order.slice(-6), [stockCostHeader, calculationCostHeader, excessHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader]);
+  assert.match(JSON.stringify(sheet.getRow(1).getCell(headerColumn(sheet, profitabilityHeader)).note) ?? "",
+    /\(Себестоимость продаж − Закуп\) \/ Закуп × 100\. Если закупа за период не было — пусто/u);
+
+  const profit = cell("Прибыль", profitabilityHeader);
+  assert.equal(profit.type, ExcelJS.ValueType.Formula);
+  assert.match(profit.formula!, /^IF\(AND\(ISNUMBER\([A-Z]+\d+\),ISNUMBER\([A-Z]+\d+\),[A-Z]+\d+>0\),\([A-Z]+\d+-[A-Z]+\d+\)\/[A-Z]+\d+\*100,""\)$/u);
+  assert.equal(profit.numFmt, profitFormat);
+  assert.equal(cached(profit), 20);
+  assert.equal(cell("Прибыль", purchaseQtyHeader).value, 4);
+  assert.match(cell("Прибыль", purchaseQtyHeader).numFmt, /^#,##0/u);
+  assert.equal(cell("Прибыль", purchaseCostHeader).value, 100);
+  assert.equal(cell("Прибыль", purchaseCostHeader).numFmt, moneyFormat);
+  assert.equal(cached(cell("Убыток", profitabilityHeader)), -40, "a loss is a valid negative percentage");
+  assert.equal(cell("Убыток", purchaseQtyHeader).value, 1.5);
+  assert.ok(!cached(cell("Без закупа", profitabilityHeader)), "a zero purchase leaves the percentage blank");
+  assert.equal(cell("Без закупа", purchaseQtyHeader).value, 0, "a known zero purchase is shown as zero");
+  assert.equal(cell("Закуп неизвестен", purchaseCostHeader).value, null, "an unknown purchase is blank, not zero");
+  assert.ok(!cached(cell("Закуп неизвестен", profitabilityHeader)));
+  const partial = cell("Частичные продажи", profitabilityHeader);
+  assert.equal(partial.type === ExcelJS.ValueType.Formula, false, "partial sales never produce a percentage");
+  assert.equal(partial.value, null);
+  assert.equal(cell("Точный закуп", purchaseCostHeader).value, exactCost, "digits Excel cannot store stay exact text");
+  assert.ok(!cached(cell("Точный закуп", profitabilityHeader)));
+});
+
+test("standard totals add purchase cost and one profitability over the visible products, not an average of percentages", async () => {
+  const sheet = standardSheet(await load(filterFixture()));
+  const { totals } = totalsGrid(sheet, ["кг", "шт"]);
+  assert.deepEqual(totals.map(total => [total.label, cached(total.purchase), total.purchase.numFmt, total.profit.numFmt]),
+    [["Кофе", 10000], ["Чай", 0], [storeSubtotal, 10000], ["Чай", 5000], [storeSubtotal, 5000], [visibleSubtotal, 15000]]
+      .map(([label, purchase]) => [label, purchase, moneyFormat, profitFormat]));
+  const profits = totals.map(total => cached(total.profit));
+  assert.equal(profits[0], 20);
+  assert.equal(profits[1], emptyAmount, "a zero purchase total has no percentage");
+  assert.equal(profits[2], 20);
+  assert.equal(profits[3], -20);
+  assert.equal(profits[4], -20);
+  assert.ok(Math.abs(Number(profits[5]) - 100 / 15) < 1e-9, "(16000 − 15000) / 15000 × 100, not (20 − 20) / 2");
+  const grand = totals.at(-1)!;
+  assert.equal(grand.profit.type, ExcelJS.ValueType.Formula);
+  assert.doesNotMatch(grand.profit.formula!, /AVERAGE/u);
+  assert.match(grand.profit.formula!, /SUMIFS/u);
+  assert.equal(sheetValues(sheet).includes(purchaseQtyHeader), true);
+  const header = sheet.getRow(filterEnd(sheet) + 3);
+  assert.equal(header.getCell(headerColumn(sheet, purchaseCostHeader)).value, purchaseCostHeader);
+  assert.equal(header.getCell(headerColumn(sheet, profitabilityHeader)).value, profitabilityHeader);
+  const headings: ExcelJS.CellValue[] = [];
+  header.eachCell(cell => headings.push(cell.value));
+  assert.equal(headings.includes(purchaseQtyHeader), false, "purchase quantity is not summed across units");
+});
+
+test("standard totals mark partial purchases and keep exact purchase sums", async () => {
+  const edge = standardSheet(await load(filterFixture("summary", true)));
+  const { totals } = totalsGrid(edge, ["кг", "шт"]);
+  const grand = totals.at(-1)!, pavlodar = totals.at(-2)!;
+  assert.equal(cached(grand.purchase), "Частично: 15\u00a0000,00\u00a0₸");
+  assert.equal(cached(grand.profit), "Частично: 6,67%", "only products with both sales and purchase known are compared");
+  assert.equal(cached(pavlodar.purchase), "Частично: 5\u00a0000,00\u00a0₸");
+  assert.equal(cached(pavlodar.profit), "Частично: -20,00%");
+
+  const unknown = filterFixture();
+  for (const product of unknown.rows) Object.assign(product, { purchaseQty: null, purchaseCost: null });
+  const none = totalsGrid(standardSheet(await load(unknown)), ["кг", "шт"]).grand;
+  assert.equal(cached(none.purchase), notCalculated);
+  assert.equal(cached(none.profit), notCalculated);
+
+  const exact = filterFixture();
+  const exactCost = "9007199254740993.99";
+  Object.assign(exact.rows[0], { purchaseCost: Number(exactCost), exact: { purchaseCost: exactCost } });
+  const sum = totalsGrid(standardSheet(await load(exact)), ["кг", "шт"]).grand;
+  assert.match(String(cached(sum.purchase)), /^9007199254745993[,.]99\s*₸$/u);
+});
+
+test("the period idle table is a separate static result per shop and overall", async () => {
+  const report = filterFixture();
+  const sheet = standardSheet(await load(report));
+  const table = idleTable(sheet);
+  assert.deepEqual(table.header, ["Магазин", "Прошлый месяц (01.08.2026–31.08.2026)", "Прошлый квартал (01.04.2026–30.06.2026)"]);
+  assert.deepEqual(table.rows, [
+    ["Астана", "1 из 2 (50%)", "1 из 2 (50%)"], ["Павлодар", "0 из 1 (0%)", "0 из 1 (0%)"], [visibleSubtotal, "1 из 3 (33,33%)", "1 из 3 (33,33%)"]
+  ]);
+  assert.equal(totalsGrid(sheet, ["кг", "шт"]).grand.row.number, table.title - 2, "one blank row between the totals grid and the table");
+
+  report.idleWindows!.month.certified = false;
+  const uncertified = idleTable(standardSheet(await load(report)));
+  assert.deepEqual(uncertified.rows.map(line => line[1]), ["Не рассчитан", "Не рассчитан", "Не рассчитан"]);
+  assert.deepEqual(uncertified.rows.map(line => line[2]), ["1 из 2 (50%)", "0 из 1 (0%)", "1 из 3 (33,33%)"]);
+
+  const partial = idleTable(standardSheet(await load(filterFixture("summary", true))));
+  assert.deepEqual(partial.rows.map(line => [line[1], line[2]]), [
+    ["1 из 2 (50%)", "1 из 2 (50%)"], ["Не рассчитан", "Не рассчитан"], ["Не рассчитан", "Не рассчитан"]
+  ], "one position without a proven flag makes its scope and the overall total unproven");
+
+  const bare = fixture("quantity");
+  Object.assign(bare.params, { profile: "sample" });
+  const missing = idleTable(standardSheet(await load(bare)));
+  assert.deepEqual(missing.header, ["Прошлый месяц (01.08.2026–31.08.2026)", "Прошлый квартал (01.04.2026–30.06.2026)"]);
+  assert.deepEqual(missing.rows, [["Не рассчитан", "Не рассчитан"]], "a report without prior windows stays unproven; no shop column outside split mode");
+});
+
+test("money-basis workbooks keep product columns unchanged but still end with the period idle table", async () => {
+  const report = filterFixture();
+  report.params.mode = "money";
+  const sheet = standardSheet(await load(report));
+  const labels = sheetValues(sheet);
+  assert.equal(labels.includes(purchaseCostHeader), false);
+  assert.equal(labels.includes(profitabilityHeader), false);
+  assert.deepEqual(idleTable(sheet).rows.at(-1), [visibleSubtotal, "1 из 3 (33,33%)", "1 из 3 (33,33%)"]);
 });

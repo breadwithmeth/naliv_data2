@@ -12,9 +12,9 @@ import {
   ZERO_AMOUNT, addTurnoverAmounts, amountNumber, chronologicalTurnoverStock, decimalAmount, getTurnoverAmount,
   multiplyTurnoverAmounts, subtractTurnoverAmounts, sumTurnoverAmounts, turnoverAmounts, type Decimal
 } from "./turnover-decimal.js";
-import {
-  buildPhysicalStoreIndex, isUsableWarehouse, type StoreDirectoryEntry
+import { type PhysicalStoreIndex, buildPhysicalStoreIndex, isUsableWarehouse, type StoreDirectoryEntry
 } from "./turnover-stores.js";
+import { idleWindowVerdict, previousCalendarWindows } from "./turnover-scope-totals.js";
 import { businessToday, evaluateCoverage, getReloadReadiness, readReloadReadiness, type ReloadReadinessState } from "./reload-readiness.js";
 import { buildPriceStores, certifyTurnoverPriceSources, loadPriceDirectory, loadPriceFacts } from "./turnover-price-source.js";
 import type { TurnoverPriceCertificate } from "./turnover-price-proof.js";
@@ -23,7 +23,7 @@ import { buildTurnoverCatalogScope, cleanKey, EMPTY_GUID, UNKNOWN } from "./turn
 import { AtomicTurnoverCalendar } from "./turnover-history.js";
 import { buildTurnoverRootGroups, compareTurnoverPresentationRows, turnoverUnitLabels, type TurnoverCatalogNode } from "./turnover-presentation.js";
 import type {
-  TurnoverDailyRow, TurnoverNorms, TurnoverOption, TurnoverPolicy, TurnoverPreview, TurnoverReport,
+  TurnoverDailyRow, TurnoverIdleWindows, TurnoverNorms, TurnoverOption, TurnoverPolicy, TurnoverPreview, TurnoverReport,
   TurnoverOptions, TurnoverPreviewRow, TurnoverRequest, TurnoverRow, TurnoverRowDetail, TurnoverSales, TurnoverTotal, TurnoverTotals, TurnoverWindow
 } from "./turnover-types.js";
 
@@ -133,6 +133,7 @@ type StockFact = [store: string, sku: string, variant: string | null, days: [dat
 type SaleFact = [store: string, sku: string, variant: string | null, events: [at: string, quantity: string | null, revenue: string | null, positive: boolean, revenueActivity: boolean][]];
 type OrderFact = [store: string, sku: string, at: string, key: string, quantity: string | null, delivery: string | null];
 type ReceiptFact = [order: string, sku: string, at: string, quantity: string | null];
+type PurchaseFact = [store: string, sku: string, quantity: string | null, cost: string | null];
 type SourceContext = {
   warehouses: Warehouse[]; brands: TurnoverOption[];
   units: TurnoverOption[]; snapshots: string[];
@@ -143,7 +144,7 @@ type SourceContext = {
 };
 type CatalogSkuScope = { selected: string[] | null; blocked: ReadonlySet<string> };
 type FactBatch = {
-  stock: StockFact[]; sales: SaleFact[]; orders: OrderFact[]; receipts: ReceiptFact[];
+  stock: StockFact[]; sales: SaleFact[]; orders: OrderFact[]; receipts: ReceiptFact[]; purchases: PurchaseFact[];
   lastSales: [store: string, sku: string, date: string | null][];
   firstStock: [store: string, sku: string, date: string][];
   barcodes: [sku: string, codes: string[]][];
@@ -228,6 +229,129 @@ async function loadStoreDirectory(to?: string, db: SourceClient = prisma): Promi
   };
 }
 
+const warehouseCondition = (warehouse: string | undefined, expression: Prisma.Sql) =>
+  warehouse ? Prisma.sql`${expression} = ${warehouse}` : Prisma.sql`true`;
+const unknownReference = (expression: Prisma.Sql) =>
+  Prisma.sql`(${expression} is null or ${expression} in ('', ${EMPTY_GUID}, ${UNKNOWN}))`;
+const skuCondition = (catalogSkus: CatalogSkuScope, expression: Prisma.Sql) => catalogSkus.selected
+  ? Prisma.sql`${expression} = any(${catalogSkus.selected}::text[])`
+  : catalogSkus.blocked.size
+    ? Prisma.sql`${expression} not in (select unnest(${[...catalogSkus.blocked]}::text[]))`
+    : Prisma.sql`${expression} is not null`;
+
+/**
+ * Distinct (sku, header store, warehouse store) of every sale, return, supplier receipt and cheque line
+ * dated in [from, to). Needs the `warehouse_map` and `report_headers` CTEs.
+ */
+function idleActivitySql(from: string, to: string, warehouse: string | undefined, catalogSkus: CatalogSkuScope): Prisma.Sql {
+  const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
+  const returnLines = table("document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary");
+  const receipts = table("document_postuplenie_tovarov");
+  const receiptLines = table("document_postuplenie_tovarov_tovary");
+  const activityRetailLines = (lines: Prisma.Sql) => Prisma.sql`
+    select l.nomenklatura_key as sku, r.magazin_key as header_store, l.sklad_key as warehouse
+    from report_headers r join ${lines} l on l."_parent_ref_key" = r.ref_key
+    where r.date >= ${from}::timestamp and r.date < ${to}::timestamp`;
+  // Independent of the open-order receipt arithmetic; evidence is line
+  // presence, including unattributed lines and a missing or zero quantity.
+  // Retained KKM goods have no warehouse column. A cheque line vetoes
+  // inactivity at its outlet even if an unrelated shift already reported sales.
+  return Prisma.sql`
+    coalesce((select jsonb_agg(jsonb_build_array(sku, header_store, store_key)) from (
+      select distinct a.sku, a.header_store, w.store_key
+      from (
+        ${activityRetailLines(saleLines)}
+        union all ${activityRetailLines(returnLines)}
+        union all
+        select l.nomenklatura_key, d.magazin_key, d.sklad_key
+        from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key
+        where d.posted = true and d.deletion_mark is not true
+          and d.date >= ${from}::timestamp and d.date < ${to}::timestamp
+        union all
+        select l.nomenklatura_key, d.magazin_key, null::text
+        from ${table("document_chek_kkm")} d join ${table("document_chek_kkm_tovary")} l on l."_parent_ref_key" = d.ref_key
+        where d.posted = true and d.deletion_mark is not true
+          and d.date >= ${from}::timestamp and d.date < ${to}::timestamp
+      ) a left join warehouse_map w on w.ref_key = a.warehouse
+      where (${skuCondition(catalogSkus, Prisma.sql`a.sku`)} or ${unknownReference(Prisma.sql`a.sku`)})
+        ${warehouse ? Prisma.sql`and (${warehouseCondition(warehouse, Prisma.sql`a.warehouse`)} or ${unknownReference(Prisma.sql`a.warehouse`)})` : Prisma.empty}
+    ) activity), '[]'::jsonb)`;
+}
+
+type IdleWindowSource = {
+  /** Stock snapshot exactly at the window end exists. */
+  snapshot: boolean;
+  /** [source store, sku, quantity] — positions with a nonzero or unknown closing quantity; every other position is zero. */
+  stock: [store: string, sku: string, quantity: string | null][];
+  activity: SourceContext["idleStockActivity"];
+  salesDays: [store: string, date: string][]; receiptDays: [store: string, date: string][];
+};
+
+/**
+ * ONE query for every prior idle window [from, to): closing stock at the window end and the same activity
+ * evidence as the current period. It never reads daily history, valuation or prior returns.
+ */
+function idleWindowSourceQuery(
+  params: NormalizedTurnoverRequest, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[], windows: { from: string; to: string }[]
+): Prisma.Sql {
+  const balances = table("accumulation_register_tovary_na_skladah_balance");
+  const reports = table("document_otchet_o_roznichnyh_prodazhah");
+  const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
+  const returnLines = table("document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary");
+  const earliest = windows.map(window => window.from).sort()[0]!;
+  const storeIn = (expression: Prisma.Sql) => sourceStoreKeys.length
+    ? Prisma.sql`${expression} in (${Prisma.join(sourceStoreKeys)})` : Prisma.sql`false`;
+  const storeOf = (header: Prisma.Sql, warehouseStore: Prisma.Sql) =>
+    Prisma.sql`coalesce(nullif(nullif(${header}, ''), ${EMPTY_GUID}), nullif(nullif(${warehouseStore}, ''), ${EMPTY_GUID}), ${UNKNOWN})`;
+  const movementStore = storeOf(Prisma.sql`r.magazin_key`, Prisma.sql`w.store_key`);
+  const stockStore = storeOf(Prisma.sql`w.store_key`, Prisma.sql`null::text`);
+  const movementDays = (lines: Prisma.Sql) => Prisma.sql`
+      select ${movementStore} as store_key, r.date::date as day
+      from report_headers r join ${lines} l on l."_parent_ref_key" = r.ref_key
+      left join warehouse_map w on w.ref_key = l.sklad_key
+      where r.date >= ${earliest}::timestamp and nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}) is null
+        and ${warehouseCondition(params.warehouse, Prisma.sql`l.sklad_key`)} and ${storeIn(movementStore)}`;
+  const kkmStore = Prisma.sql`coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN})`;
+  const perWindow = windows.map(({ from, to }) => Prisma.sql`jsonb_build_object(
+    'snapshot', exists (select 1 from ${balances} b where b.balance_period = ${to}::timestamp),
+    'stock', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, qty)) from (
+      select ${stockStore} as store_key, b.nomenklatura_key as sku,
+        case when bool_or(b.kolichestvo_balance is null) then null else sum(b.kolichestvo_balance) end::text as qty
+      from ${balances} b left join warehouse_map w on w.ref_key = b.sklad_key
+      where b.balance_period = ${to}::timestamp and ${storeIn(stockStore)}
+        and ${warehouseCondition(params.warehouse, Prisma.sql`b.sklad_key`)} and ${skuCondition(catalogSkus, Prisma.sql`b.nomenklatura_key`)}
+      group by 1, 2
+      having sum(b.kolichestvo_balance) <> 0 or bool_or(b.kolichestvo_balance is null)
+    ) closing), '[]'::jsonb),
+    'activity', ${idleActivitySql(from, to, params.warehouse, catalogSkus)},
+    'salesDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD')))
+      from sales_coverage where day >= ${from}::date and day < ${to}::date), '[]'::jsonb),
+    'receiptDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD')))
+      from receipt_days where day >= ${from}::date and day < ${to}::date), '[]'::jsonb))`);
+  return Prisma.sql`
+    with warehouse_map as materialized (
+      select ref_key, max(nullif(nullif(magazin_key, ''), ${EMPTY_GUID})) as store_key
+      from ${table("catalog_sklady")} group by ref_key
+    ),
+    report_headers as not materialized (
+      select r.ref_key, r.date, r.magazin_key from ${reports} r
+      where r.posted = true and r.deletion_mark is not true and r.date < ${params.from}::timestamp
+    ),
+    sales_coverage as (
+      select coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key, r.date::date as day
+      from report_headers r where r.date >= ${earliest}::timestamp
+      union ${movementDays(saleLines)}
+      union ${movementDays(returnLines)}
+    ),
+    receipt_days as (
+      select distinct ${kkmStore} as store_key, d.date::date as day
+      from ${table("document_chek_kkm")} d
+      where d.posted = true and d.deletion_mark is not true
+        and d.date >= ${earliest}::timestamp and d.date < ${params.from}::timestamp and ${storeIn(kkmStore)}
+    )
+    select jsonb_build_array(${Prisma.join(perWindow)}) as data`;
+}
+
 // Read coverage and candidate keys once. Fact queries never fetch history
 // for more than one already eligible SKU batch.
 function turnoverSourceQuery(
@@ -257,38 +381,8 @@ function turnoverSourceQuery(
   const scopeWarehouse = (expression: Prisma.Sql) => params.warehouse ? Prisma.sql`${expression} = ${params.warehouse}` : Prisma.sql`true`;
   const itemCondition = (expression: Prisma.Sql) => Prisma.sql`${expression} in (select ref_key from batch_items)`;
   const unknownKey = (expression: Prisma.Sql) => Prisma.sql`(${expression} is null or ${expression} in ('', ${EMPTY_GUID}, ${UNKNOWN}))`;
-  const activityRetailLines = (lines: Prisma.Sql) => Prisma.sql`
-    select l.nomenklatura_key as sku, r.magazin_key as header_store, l.sklad_key as warehouse
-    from report_headers r join ${lines} l on l."_parent_ref_key" = r.ref_key
-    where r.date >= ${params.from}::timestamp and r.date < ${params.to}::timestamp`;
-  // Independent of the open-order receipt arithmetic; evidence is line
-  // presence, including unattributed lines and a missing or zero quantity.
-  // Retained KKM goods have no warehouse column. A cheque line vetoes
-  // inactivity at its outlet even if an unrelated shift already reported sales.
-  const idleStockActivity = !batch && certifyIdleStock && sourceStoreKeys.length && catalogSkus.selected?.length !== 0 ? Prisma.sql`
-    coalesce((select jsonb_agg(jsonb_build_array(sku, header_store, store_key)) from (
-      select distinct a.sku, a.header_store, w.store_key
-      from (
-        ${activityRetailLines(saleLines)}
-        union all ${activityRetailLines(returnLines)}
-        union all
-        select l.nomenklatura_key, d.magazin_key, d.sklad_key
-        from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key
-        where d.posted = true and d.deletion_mark is not true
-          and d.date >= ${params.from}::timestamp and d.date < ${params.to}::timestamp
-        union all
-        select l.nomenklatura_key, d.magazin_key, null::text
-        from ${table("document_chek_kkm")} d join ${table("document_chek_kkm_tovary")} l on l."_parent_ref_key" = d.ref_key
-        where d.posted = true and d.deletion_mark is not true
-          and d.date >= ${params.from}::timestamp and d.date < ${params.to}::timestamp
-      ) a left join warehouse_map w on w.ref_key = a.warehouse
-      where (${catalogSkus.selected
-        ? Prisma.sql`a.sku = any(${catalogSkus.selected}::text[])`
-        : catalogSkus.blocked.size
-          ? Prisma.sql`a.sku not in (select unnest(${[...catalogSkus.blocked]}::text[]))`
-          : Prisma.sql`a.sku is not null`} or ${unknownKey(Prisma.sql`a.sku`)})
-        ${params.warehouse ? Prisma.sql`and (${scopeWarehouse(Prisma.sql`a.warehouse`)} or ${unknownKey(Prisma.sql`a.warehouse`)})` : Prisma.empty}
-    ) activity), '[]'::jsonb)` : Prisma.sql`'[]'::jsonb`;
+  const idleStockActivity = !batch && certifyIdleStock && sourceStoreKeys.length && catalogSkus.selected?.length !== 0
+    ? idleActivitySql(params.from, params.to, params.warehouse, catalogSkus) : Prisma.sql`'[]'::jsonb`;
   const headerCtes = Prisma.sql`
     warehouse_map as materialized (
       select ref_key, max(nullif(nullif(magazin_key, ''), ${EMPTY_GUID})) as store_key,
@@ -481,12 +575,25 @@ function turnoverSourceQuery(
         and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
       group by 1, 2, 3
     ),
+    purchases as (
+      select ${orderStore} as store_key, l.nomenklatura_key as sku,
+        case when bool_or(l.kolichestvo is null) then null else sum(l.kolichestvo::numeric) end::text as qty,
+        case when bool_or(l.summa is null) then null else sum(l.summa::numeric) end::text as cost
+      from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key
+      left join warehouse_map w on w.ref_key = d.sklad_key
+      where d.posted = true and d.deletion_mark is not true
+        and d.date >= ${params.from}::timestamp and d.date < ${params.to}::timestamp
+        and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
+        and ${storeCondition(orderStore)} and ${scopeWarehouse(Prisma.sql`d.sklad_key`)}
+      group by 1, 2
+    ),
     ${barcodeCte}
     select jsonb_build_object(
       'stock', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, characteristic, days)) from stock_series), '[]'::jsonb),
       'sales', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, characteristic, days)) from sales_series), '[]'::jsonb),
       'orders', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS.US'), ref_key, qty, to_char(delivery, 'YYYY-MM-DD'))) from ordered), '[]'::jsonb),
       'receipts', coalesce((select jsonb_agg(jsonb_build_array(order_key, sku, to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS.US'), qty)) from received), '[]'::jsonb),
+      'purchases', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, qty, cost)) from purchases), '[]'::jsonb),
       'lastSales', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(day, 'YYYY-MM-DD'))) from last_sales), '[]'::jsonb),
       'firstStock', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(day, 'YYYY-MM-DD'))) from first_stock), '[]'::jsonb),
       'barcodes', coalesce((select jsonb_agg(jsonb_build_array(sku, codes)) from recorded_barcodes), '[]'::jsonb)
@@ -521,6 +628,8 @@ type Pair = {
   storeName: string; norms: TurnoverNorms; minimum: number | null;
   stock: Map<string, StockValue>; sales: Map<string, DailyFact>; positiveDates: string[];
   firstStock: string | null; orders: OrderFact[]; barcodes: string[];
+  /** Posted supplier receipt lines of the period; null amounts are unknown. Absent when the position had none. */
+  purchases?: { quantity: Decimal | null; cost: Decimal | null };
 };
 
 function categoryAncestors(item: Item, items: Map<string, Item>) {
@@ -608,7 +717,7 @@ function daysOfStock(stock: Decimal | null, velocity: Decimal | null) {
 function aggregateRows(rows: TurnoverRow[], key: string, name: string, days: number, params: NormalizedTurnoverRequest, idleMembers: boolean, daily: ExactDay[], retainAudit: boolean): TurnoverRow {
   const first = rows[0]!;
   const same = <K extends keyof TurnoverRow>(property: K) => rows.every((row) => row[property] === first[property]);
-  const sum = (property: "openingQty" | "closingQty" | "openingCost" | "closingCost" | "openOrderQty") =>
+  const sum = (property: "openingQty" | "closingQty" | "openingCost" | "closingCost" | "openOrderQty" | "purchaseQty" | "purchaseCost") =>
     sumTurnoverAmounts(rows, row => getTurnoverAmount(row, property));
   const sumAdvisory = (property: "excessQty" | "deficitQty" | "recommendedOrderQty") => sumNullable(rows.map(row => row[property]));
   const sumFrozen = (threshold: "d30" | "d60" | "d90") => sumTurnoverAmounts(rows, row => getTurnoverAmount(row.stagnantCost, threshold));
@@ -644,7 +753,8 @@ function aggregateRows(rows: TurnoverRow[], key: string, name: string, days: num
     rootGroupKey: same("rootGroupKey") ? first.rootGroupKey : null,
     rootGroupName: same("rootGroupKey") ? first.rootGroupName : "Несколько групп",
     brandKey: same("brandKey") ? first.brandKey : null, brandName: same("brandName") ? first.brandName : "Несколько брендов", unit: first.unit,
-    ...turnoverAmounts({ openingQty: sum("openingQty"), closingQty, averageQty, openingCost, closingCost, averageCost, openOrderQty: sum("openOrderQty") }),
+    ...turnoverAmounts({ openingQty: sum("openingQty"), closingQty, averageQty, openingCost, closingCost, averageCost, openOrderQty: sum("openOrderQty"),
+      purchaseQty: sum("purchaseQty"), purchaseCost: sum("purchaseCost") }),
     ...(averageUsesEstimate(averageCost, daily) ? { stockCostEstimated: true } : {}),
     ...(openingCost !== null && rows.some(row => row.openingCostEstimated) ? { openingCostEstimated: true } : {}),
     ...(closingCost !== null && rows.some(row => row.closingCostEstimated) ? { closingCostEstimated: true } : {}),
@@ -799,6 +909,100 @@ const IDLE_STOCK_SOURCES = [
     tables: ["document_postuplenie_tovarov", "document_postuplenie_tovarov_tovary"] }
 ] as const;
 
+type IdleActivity = { byStore: Map<string | null, Set<string | null>>; network: Set<string | null> };
+
+const supplierReceiptSource = IDLE_STOCK_SOURCES[2];
+function sourcesVerified(readiness: ReloadReadinessState, sources: readonly (typeof IDLE_STOCK_SOURCES)[number][], period: { from: Date; to: Date }) {
+  return sources.every(({ key, entity, tables }) => {
+    const ledger = readiness.coverageSources.find(({ source }) => source.key === key)?.source;
+    return ledger?.entity === entity && ledger.kind === "dated" && !ledger.unavailable
+      && tables.every((table) => ledger.tables.includes(table))
+      && evaluateCoverage(readiness, key, period).status === "verified";
+  });
+}
+
+/**
+ * Conflicting store/warehouse references never pick one outlet and manufacture a zero at the other.
+ * A wholly unresolved location may belong to any selected store; an unresolved SKU may match any item.
+ */
+function indexIdleActivity(tuples: SourceContext["idleStockActivity"], storeIndex: PhysicalStoreIndex, selectedStoreKeys: ReadonlySet<string>): IdleActivity {
+  const activity: IdleActivity = { byStore: new Map(), network: new Set() };
+  const record = (store: string | null, sku: string | null) => {
+    if (store !== null && !selectedStoreKeys.has(store)) return;
+    const recorded = activity.byStore.get(store);
+    if (recorded) recorded.add(sku); else activity.byStore.set(store, new Set([sku]));
+    activity.network.add(sku);
+  };
+  for (const [rawSku, header, warehouse] of tuples) {
+    const sku = cleanKey(rawSku);
+    const headerStore = storeIndex.bySource.get(cleanKey(header) ?? UNKNOWN);
+    const warehouseStore = storeIndex.bySource.get(cleanKey(warehouse) ?? UNKNOWN);
+    record(headerStore ?? warehouseStore ?? null, sku);
+    if (headerStore && warehouseStore && headerStore !== warehouseStore) record(warehouseStore, sku);
+  }
+  return activity;
+}
+
+type IdleWindowState = { snapshot: boolean; closing: Map<string, Decimal | null>; activity: IdleActivity; unreportedStores: Set<string> };
+type IdleWindows = {
+  windows: TurnoverIdleWindows;
+  /** Prior-window ТБД of one observed position: true / false, or null when it cannot be proven. */
+  verdict(window: keyof TurnoverIdleWindows, store: string, sku: string): boolean | null;
+};
+
+/** Certifies the previous calendar month and quarter and reads their evidence with a single query. */
+async function loadIdleWindows(
+  db: SourceClient, readiness: ReloadReadinessState, params: NormalizedTurnoverRequest, storeIndex: PhysicalStoreIndex,
+  selectedStoreKeys: ReadonlySet<string>, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[]
+): Promise<IdleWindows> {
+  const ranges = previousCalendarWindows(params.from);
+  const keys = ["month", "quarter"] as const;
+  const verified = keys.map(key => sourcesVerified(readiness, IDLE_STOCK_SOURCES, { from: new Date(ranges[key].from), to: new Date(ranges[key].to) }));
+  const queried = keys.filter((_, index) => verified[index]);
+  const states = new Map<string, IdleWindowState>();
+  if (queried.length && sourceStoreKeys.length && catalogSkus.selected?.length !== 0) {
+    const packets = await queryPacket<IdleWindowSource[]>(db, idleWindowSourceQuery(params, catalogSkus, sourceStoreKeys, queried.map(key => ranges[key])));
+    queried.forEach((windowKey, index) => {
+      const packet = packets[index]!;
+      const closing = new Map<string, Decimal | null>();
+      for (const [store, sku, quantity] of packet.stock) {
+        const key = pairKey(storeIndex.bySource.get(store) ?? store, sku);
+        const value = decimalAmount(quantity);
+        closing.set(key, closing.has(key) ? addTurnoverAmounts(closing.get(key)!, value) : value);
+      }
+      const reported = new Map<string, Set<string>>();
+      for (const [sourceStore, date] of packet.salesDays) {
+        const store = storeIndex.bySource.get(sourceStore) ?? sourceStore;
+        const days = reported.get(store);
+        if (days) days.add(date); else reported.set(store, new Set([date]));
+      }
+      // A shop day with cheques but no retail report may be an unclosed shift: its sales are unknown, not zero.
+      const unreportedStores = new Set<string>();
+      for (const [sourceStore, date] of packet.receiptDays) {
+        const store = storeIndex.bySource.get(sourceStore) ?? sourceStore;
+        if (!reported.get(store)?.has(date)) unreportedStores.add(store);
+      }
+      states.set(windowKey, { snapshot: packet.snapshot, closing, unreportedStores,
+        activity: indexIdleActivity(packet.activity, storeIndex, selectedStoreKeys) });
+    });
+  }
+  const window = (key: keyof TurnoverIdleWindows) => ({ ...ranges[key], certified: states.get(key)?.snapshot === true });
+  return {
+    windows: { month: window("month"), quarter: window("quarter") },
+    verdict(key, store, sku) {
+      const state = states.get(key);
+      const byStore = state?.activity.byStore;
+      const unassigned = byStore?.get(null), local = byStore?.get(store);
+      return idleWindowVerdict({
+        certified: state !== undefined, snapshot: state?.snapshot === true,
+        closing: state?.snapshot ? state.closing.has(pairKey(store, sku)) ? state.closing.get(pairKey(store, sku))! : ZERO_AMOUNT : null,
+        active: !!(unassigned?.has(null) || unassigned?.has(sku) || local?.has(null) || local?.has(sku)),
+        unreportedDays: state?.unreportedStores.has(store) === true
+      });
+    }
+  };
+}
+
 function averageUsesEstimate(average: Decimal | null, days: readonly ExactDay[]) {
   return average !== null && days.some(day => day.stockCostEstimated && day.stockCost?.gt(0));
 }
@@ -841,6 +1045,9 @@ function previewRow(row: TurnoverRow): TurnoverPreviewRow {
       storeKey: row.storeKey, storeName: row.storeName, categoryName: row.categoryName, unit: row.unit,
       rootGroupKey: row.rootGroupKey, rootGroupName: row.rootGroupName,
       noSalesHistory: row.noSalesHistory, idleStock: row.idleStock, openingQty: row.openingQty, closingQty: row.closingQty,
+      purchaseQty: row.purchaseQty, purchaseCost: row.purchaseCost,
+      ...(row.idlePrevMonth !== undefined ? { idlePrevMonth: row.idlePrevMonth } : {}),
+      ...(row.idlePrevQuarter !== undefined ? { idlePrevQuarter: row.idlePrevQuarter } : {}),
       averageQty: row.averageQty, openingCost: row.openingCost, closingCost: row.closingCost,
       averageCost: row.averageCost, periodSales: row.periodSales, turnoverQty: row.turnoverQty,
       ...(row.exact ? { exact: row.exact } : {}),
@@ -907,12 +1114,8 @@ async function buildTurnoverReport<O extends Output>(
 ): Promise<ReportWith<O>> {
   const sourceTo = params.to > params.comparisonTo ? params.to : params.comparisonTo;
   const period = { from: new Date(params.from), to: new Date(params.to) };
-  const certifyIdleStock = IDLE_STOCK_SOURCES.every(({ key, entity, tables }) => {
-    const ledger = readiness.coverageSources.find(({ source }) => source.key === key)?.source;
-    return ledger?.entity === entity && ledger.kind === "dated" && !ledger.unavailable
-      && tables.every((table) => ledger.tables.includes(table))
-      && evaluateCoverage(readiness, key, period).status === "verified";
-  });
+  const certifyIdleStock = sourcesVerified(readiness, IDLE_STOCK_SOURCES, period);
+  const certifyPurchases = sourcesVerified(readiness, [supplierReceiptSource], period);
   const standardQuantity = params.mode === "quantity" && isStandardTurnoverLayout(params);
   const includeCosts = params.mode !== "quantity" || standardQuantity;
   const [directory, catalog] = await Promise.all([loadStoreDirectory(sourceTo, db), loadTurnoverCatalog(db, true)]);
@@ -970,27 +1173,10 @@ async function buildTurnoverReport<O extends Output>(
     const days = receiptDays.get(store);
     if (days) days.add(date); else receiptDays.set(store, new Set([date]));
   }
-  const activityByStore = new Map<string | null, Set<string | null>>();
-  const activityInNetwork = new Set<string | null>();
-  if (certifyIdleStock) {
-    const selectedStoreKeys = new Set(selectedPhysical.map(({ key }) => key));
-    const recordActivity = (store: string | null, sku: string | null) => {
-      if (store !== null && !selectedStoreKeys.has(store)) return;
-      const recorded = activityByStore.get(store);
-      if (recorded) recorded.add(sku); else activityByStore.set(store, new Set([sku]));
-      activityInNetwork.add(sku);
-    };
-    for (const [rawSku, header, warehouse] of source.idleStockActivity) {
-      const sku = cleanKey(rawSku);
-      const headerStore = storeIndex.bySource.get(cleanKey(header) ?? UNKNOWN);
-      const warehouseStore = storeIndex.bySource.get(cleanKey(warehouse) ?? UNKNOWN);
-      // Conflicting store/warehouse references never pick one outlet and
-      // manufacture a zero at the other. A wholly unresolved location may
-      // belong to any selected store; an unresolved SKU may match any item.
-      recordActivity(headerStore ?? warehouseStore ?? null, sku);
-      if (headerStore && warehouseStore && headerStore !== warehouseStore) recordActivity(warehouseStore, sku);
-    }
-  }
+  const selectedStoreKeys = new Set(selectedPhysical.map(({ key }) => key));
+  const { byStore: activityByStore, network: activityInNetwork } = certifyIdleStock
+    ? indexIdleActivity(source.idleStockActivity, storeIndex, selectedStoreKeys)
+    : { byStore: new Map<string | null, Set<string | null>>(), network: new Set<string | null>() };
   source.salesDays.length = source.receiptDays.length = source.idleStockActivity.length = 0;
   const unassignedActivity = activityByStore.get(null);
   const certifiedEmptyDays = new Map<string, boolean>();
@@ -1049,6 +1235,10 @@ async function buildTurnoverReport<O extends Output>(
     Object.entries(params.norms.categories).filter(([key]) => !isExcludedCategory(key) && (!blockedSkuKeys.has(key) || items.has(key)))
   ) };
   const consolidateStores = params.profile === "sample";
+  // Prior calendar month/quarter ТБД: one extra query for every certified window, never a rebuilt daily report.
+  const trackIdleWindows = !consolidateStores && params.groupBy === "sku" && output.kind !== "detail";
+  const idleWindows = trackIdleWindows ? await loadIdleWindows(db, readiness, params, storeIndex, selectedStoreKeys,
+    { selected: selectedSkus, blocked: blockedSkuKeys }, sourceStoreKeys) : null;
   const retainSkuAudit = Boolean(params.sku);
   const retainReportDaily = params.profile === "full" || params.groupBy === "day";
   const reportDaily = new Map<string, ExactDay>();
@@ -1191,6 +1381,16 @@ async function buildTurnoverReport<O extends Output>(
       const day = shiftDate(date, -1);
       if (!pair.firstStock || day < pair.firstStock) pair.firstStock = day;
     }
+    // A receipt alone never creates an assortment row; it only fills the purchase of an observed position.
+    for (const [store, sku, rawQuantity, rawCost] of factsBatch.purchases) {
+      const pair = pairs.get(pairKey(storeIndex.bySource.get(store) ?? store, sku));
+      if (!pair) continue;
+      const quantity = decimalAmount(rawQuantity), cost = decimalAmount(rawCost);
+      pair.purchases = pair.purchases
+        ? { quantity: addTurnoverAmounts(pair.purchases.quantity, quantity), cost: addTurnoverAmounts(pair.purchases.cost, cost) }
+        : { quantity, cost };
+    }
+    factsBatch.purchases.length = 0;
     factsBatch.lastSales.length = 0;
     factsBatch.firstStock.length = 0;
     for (const pair of pairs.values()) {
@@ -1291,6 +1491,8 @@ async function buildTurnoverReport<O extends Output>(
       const costRatio = exactTurnoverRatios(getTurnoverAmount(periodSales, "cost"), averageCost, days);
       const observedDays = daily.filter((day) => day.quantity !== null).length;
       const warehouse = params.warehouse ? source.warehouses.find((value) => value.key === params.warehouse) : null;
+      // Without verified supplier receipts for the whole period a missing receipt is not a zero purchase.
+      const purchases = !certifyPurchases ? null : pair.purchases ?? { quantity: ZERO_AMOUNT, cost: ZERO_AMOUNT };
       const row: TurnoverRow = {
         key: `${pair.key}/${from}/${to}`, name: pair.item.name, sku: pair.sku, article: pair.item.article,
         barcodes: pair.barcodes, storeKey: pair.store === UNKNOWN ? null : pair.store, storeName: pair.storeName,
@@ -1298,11 +1500,13 @@ async function buildTurnoverReport<O extends Output>(
         categoryKey: pair.category, categoryName: pair.categoryName, brandKey: pair.brand, brandName: pair.brandName, unit: pair.unit,
         rootGroupKey: pair.rootGroupKey, rootGroupName: pair.rootGroupName,
         ...turnoverAmounts({ openingQty: opening.quantity, closingQty: closing.quantity, averageQty, openingCost: opening.cost,
-          closingCost: closing.cost, averageCost, openOrderQty }),
+          closingCost: closing.cost, averageCost, openOrderQty, purchaseQty: purchases?.quantity ?? null, purchaseCost: purchases?.cost ?? null }),
         ...(averageUsesEstimate(averageCost, daily) ? { stockCostEstimated: true } : {}),
         ...(opening.cost !== null && opening.stockCostEstimated ? { openingCostEstimated: true } : {}),
         ...(closing.cost !== null && closing.stockCostEstimated ? { closingCostEstimated: true } : {}),
         ...(idleMember && closing.quantity?.gt(0) ? { idleStock: true as const } : {}),
+        ...(idleWindows ? { idlePrevMonth: idleWindows.verdict("month", pair.store, pair.sku),
+          idlePrevQuarter: idleWindows.verdict("quarter", pair.store, pair.sku) } : {}),
         periodSales, comparisonSales, ...salesChanges(periodSales, comparisonSales), windows,
         turnoverQty: quantityRatio.coefficient, turnoverQtyDays: quantityRatio.days,
         turnoverCost: costRatio.coefficient, turnoverCostDays: costRatio.days, stockDays, lastSaleDate, daysWithoutMovement,
@@ -1534,6 +1738,7 @@ async function buildTurnoverReport<O extends Output>(
     params, comparison: { from: params.comparisonFrom, to: params.comparisonTo, days: expectedDates.length }, norms,
     rows: output.rows, daily: retainReportDaily ? [...reportDaily.values()].sort((a, b) => a.date.localeCompare(b.date) || a.unit.localeCompare(b.unit, "ru")).map(dailyDto) : [], transfers,
     totals, excludedIncompleteRows, populationFiltered: params.includeIncomplete ? undefined : true, idleStockCertified: certifyIdleStock,
+    ...(idleWindows ? { idleWindows: idleWindows.windows } : {}),
     summary: {
       rowCount: params.groupBy === "day" ? reportDaily.size : output.rows.length,
       totalRowCount: allAtoms.length, skuCount: new Set(allAtoms.map((row) => row.sku)).size,

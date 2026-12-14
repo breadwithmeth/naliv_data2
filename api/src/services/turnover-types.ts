@@ -107,6 +107,12 @@ export type TurnoverRow = {
   openingCost: number | null;
   closingCost: number | null;
   averageCost: number | null;
+  /**
+   * Posted supplier receipts dated in the period: line quantity as written (the lines carry no unit
+   * coefficient, so it is in the item's accounting unit) and line amount, ₸. Null = unknown, 0 = verified none.
+   */
+  purchaseQty: number | null;
+  purchaseCost: number | null;
   /** The available weighted average includes an estimated positive daily closing. */
   stockCostEstimated?: boolean;
   openingCostEstimated?: boolean;
@@ -125,6 +131,13 @@ export type TurnoverRow = {
   daysWithoutMovement: number | null;
   /** Positive closing stock and no recorded sales, returns or purchases in the verified period. */
   idleStock?: true;
+  /**
+   * Idle stock (ТБД) in the previous calendar month / quarter before the report `from`:
+   * true = idle, false = not idle, null = cannot be proven (window not certified or closing stock unknown).
+   * Present on position rows only; consolidated and grouped rows carry no window flags.
+   */
+  idlePrevMonth?: boolean | null;
+  idlePrevQuarter?: boolean | null;
   noSalesHistory: boolean;
   observedDays: number;
   expectedDays: number;
@@ -139,7 +152,7 @@ export type TurnoverRow = {
   risks: Exclude<TurnoverRisk, "all">[];
   recommendations: TurnoverRecommendation[];
   daily: TurnoverDailyRow[];
-} & TurnoverExact<"openingQty" | "closingQty" | "averageQty" | "openingCost" | "closingCost" | "averageCost" | "openOrderQty">;
+} & TurnoverExact<"openingQty" | "closingQty" | "averageQty" | "openingCost" | "closingCost" | "averageCost" | "openOrderQty" | "purchaseQty" | "purchaseCost">;
 export type TurnoverTotalMetrics = Pick<TurnoverRow,
   "openingQty" | "closingQty" | "averageQty" | "openingCost" | "closingCost" | "averageCost" | "stockCostEstimated" |
   "openingCostEstimated" | "closingCostEstimated" |
@@ -167,6 +180,8 @@ export type TurnoverTransfer = {
   toStoreName: string;
   quantity: number;
 };
+export type TurnoverIdleWindow = { from: string; to: string; certified: boolean };
+export type TurnoverIdleWindows = { month: TurnoverIdleWindow; quarter: TurnoverIdleWindow };
 export type TurnoverReport = {
   params: TurnoverRequest;
   generation?: string;
@@ -179,6 +194,8 @@ export type TurnoverReport = {
   populationFiltered?: true;
   /** Sales, returns and receipts were certified for the whole period; without it a missing idleStock flag proves nothing. */
   idleStockCertified?: boolean;
+  /** Previous calendar month / quarter before `params.from`, half-open [from, to), and whether the ТБД of each is certified. */
+  idleWindows?: TurnoverIdleWindows;
   daily: TurnoverDailyRow[];
   /** Actual table population after every filter, independent of display grouping. */
   totals: TurnoverTotals;
@@ -224,7 +241,7 @@ export type TurnoverReport = {
 
 export type TurnoverPreviewRow = Pick<TurnoverRow,
   "key" | "name" | "sku" | "article" | "storeKey" | "storeName" | "categoryName" | "rootGroupKey" | "rootGroupName" | "unit" |
-  "noSalesHistory" | "idleStock" | "openingQty" | "closingQty" | "averageQty" |
+  "noSalesHistory" | "idleStock" | "idlePrevMonth" | "idlePrevQuarter" | "purchaseQty" | "purchaseCost" | "openingQty" | "closingQty" | "averageQty" |
   "openingCost" | "closingCost" | "averageCost" | "stockCostEstimated" | "periodSales" |
   "openingCostEstimated" | "closingCostEstimated" |
   "exact" |

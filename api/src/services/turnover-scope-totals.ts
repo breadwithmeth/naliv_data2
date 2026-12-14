@@ -1,6 +1,6 @@
 import { exactTurnoverRatios, hasKnownTurnoverUnit } from "./turnover-domain.js";
 import {
-  ZERO_AMOUNT as zero, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, subtractTurnoverAmounts,
+  ZERO_AMOUNT as zero, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, multiplyTurnoverAmounts, subtractTurnoverAmounts,
   turnoverAmounts, type Decimal
 } from "./turnover-decimal.js";
 import { turnoverUnitDisplayName } from "./turnover-presentation.js";
@@ -214,4 +214,122 @@ export function previewIdleTotals(
     ...turnoverAmounts({ stockCost: pricedRows ? cost : null }), stockCostEstimated: estimated,
     partialStockCost: pricedRows > 0 && unpricedRows > 0
   };
+}
+
+/** (sales cost − purchase cost) / purchase cost × 100. Null for an unknown input or a purchase that is not positive; negative results are valid. */
+export function profitabilityPercent(salesCost: Decimal | null, purchaseCost: Decimal | null): Decimal | null {
+  if (salesCost === null || purchaseCost === null || !purchaseCost.gt(0)) return null;
+  return multiplyTurnoverAmounts(subtractTurnoverAmounts(salesCost, purchaseCost), 100).div(purchaseCost);
+}
+
+type PurchaseRow = Pick<TurnoverRow, "unit" | "daily" | "purchaseQty" | "purchaseCost" | "exact">;
+type ProfitRow = PurchaseRow & Pick<TurnoverRow, "periodSales">;
+
+export type PurchaseTotals = {
+  /** Sum of the known position purchases, ₸; null when no position is known (or the scope is empty). */
+  cost: Decimal | null;
+  /** Some positions are unknown, so `cost` covers only part of the scope. */
+  partial: boolean;
+  /** Quantity per confirmed unit, as for sales: different units are never added together. */
+  byUnit: Map<string, { unit: string; quantity: Decimal | null; partial: boolean }>;
+  /** Positions without a confirmed unit contribute to the cost but to no unit quantity. */
+  unknownUnit: number;
+  exact?: Partial<Record<"cost", string>>;
+};
+
+/** Reduce the original rows of one scope; an unknown purchase is never turned into zero. */
+export function purchaseTotals(rows: readonly PurchaseRow[], start: number, end: number): PurchaseTotals {
+  const byUnit = new Map<string, { unit: string; quantity: Decimal | null; partial: boolean; known: boolean }>();
+  let cost: Decimal = zero, known = false, missing = false, unknownUnit = 0;
+  for (let index = start; index < end; index++) {
+    const row = rows[index]!;
+    const amount = getTurnoverAmount(row, "purchaseCost");
+    if (amount === null) missing = true; else { cost = addTurnoverAmounts(cost, amount); known = true; }
+    const unitKey = previewUnitKey(row);
+    if (unitKey === null) { unknownUnit++; continue; }
+    const entry = byUnit.get(unitKey) ?? { unit: unitKey === "unit:pieces" ? "шт" : row.unit, quantity: null, partial: false, known: false };
+    const quantity = getTurnoverAmount(row, "purchaseQty");
+    if (quantity === null) entry.partial = true;
+    else { entry.quantity = addTurnoverAmounts(entry.quantity ?? zero, quantity); entry.known = true; }
+    byUnit.set(unitKey, entry);
+  }
+  const value = known ? cost : null;
+  const units = new Map([...byUnit].map(([key, { unit, quantity, partial, known: any }]) =>
+    [key, { unit, quantity, partial: any && partial }] as const));
+  const exact = turnoverAmounts({ cost: value }).exact;
+  return { cost: value, partial: known && missing, byUnit: units, unknownUnit, ...(exact ? { exact } : {}) };
+}
+
+/** Profitability of one position; blank when the purchase is zero or unknown or the sales cost is unknown or partial. */
+export function rowProfitabilityPercent(row: Pick<TurnoverRow, "periodSales" | "daily" | "purchaseCost" | "exact">, dates: readonly string[]): Decimal | null {
+  const sales = knownPeriodSalesCost(row, dates);
+  return sales.partial ? null : profitabilityPercent(sales.value, getTurnoverAmount(row, "purchaseCost"));
+}
+
+export type ProfitabilityTotal = {
+  /** Percent units (12.34 = 12,34 %). Null unless status is "ok". */
+  value: Decimal | null;
+  /** ok: calculated; partial: some sales cost or purchase is unknown ("—" / "Не рассчитано"); blank: purchases total 0 or less. */
+  status: "ok" | "partial" | "blank";
+  salesCost: Decimal | null;
+  purchaseCost: Decimal | null;
+};
+
+/** (Σ sales cost − Σ purchase cost) / Σ purchase cost × 100 over the scope — never an average of row percentages. */
+export function profitabilityTotal(rows: readonly ProfitRow[], start: number, end: number, dates: readonly string[]): ProfitabilityTotal {
+  let sales: Decimal = zero, purchase: Decimal = zero, unknown = end <= start;
+  for (let index = start; index < end && !unknown; index++) {
+    const row = rows[index]!;
+    const rowSales = knownPeriodSalesCost(row, dates);
+    const rowPurchase = getTurnoverAmount(row, "purchaseCost");
+    if (rowSales.partial || rowSales.value === null || rowPurchase === null) { unknown = true; break; }
+    sales = addTurnoverAmounts(sales, rowSales.value);
+    purchase = addTurnoverAmounts(purchase, rowPurchase);
+  }
+  if (unknown) return { value: null, status: "partial", salesCost: null, purchaseCost: null };
+  if (!purchase.gt(0)) return { value: null, status: "blank", salesCost: sales, purchaseCost: purchase };
+  return { value: profitabilityPercent(sales, purchase), status: "ok", salesCost: sales, purchaseCost: purchase };
+}
+
+export type IdleWindowKey = "month" | "quarter";
+export type IdleWindowTotals = { idle: number; skus: number; share: number | null; certified: boolean };
+
+/** Prior-window ТБД of one scope. Any position that is null or missing makes the whole share unproven. */
+export function idleWindowTotals(
+  rows: readonly Pick<TurnoverRow, "idlePrevMonth" | "idlePrevQuarter">[], start: number, end: number, window: IdleWindowKey
+): IdleWindowTotals {
+  let idle = 0, known = true;
+  for (let index = start; index < end; index++) {
+    const flag = window === "month" ? rows[index]!.idlePrevMonth : rows[index]!.idlePrevQuarter;
+    if (flag === true) idle++;
+    else if (flag !== false) known = false;
+  }
+  const skus = Math.max(0, end - start);
+  const certified = known && skus > 0;
+  return { idle, skus, share: certified ? idleShare(idle, skus) : null, certified };
+}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/** Previous calendar month and quarter before the one containing `from` (YYYY-MM-DD), half-open [from, to). */
+export function previousCalendarWindows(from: string): Record<IdleWindowKey, { from: string; to: string }> {
+  const year = Number(from.slice(0, 4)), month = Number(from.slice(5, 7));
+  const monthIndex = year * 12 + month - 1;
+  const first = (index: number) => `${String(Math.floor(index / 12)).padStart(4, "0")}-${pad(index % 12 + 1)}-01`;
+  const quarterIndex = year * 12 + Math.floor((month - 1) / 3) * 3;
+  return { month: { from: first(monthIndex - 1), to: first(monthIndex) }, quarter: { from: first(quarterIndex - 3), to: first(quarterIndex) } };
+}
+
+/**
+ * ТБД of one position in a closed window: activity (sale, return, receipt, cheque line) always disproves it;
+ * otherwise it must be proven by a certified window, an existing closing snapshot, a known closing quantity
+ * and fully reported shop days.
+ */
+export function idleWindowVerdict(input: {
+  certified: boolean; snapshot: boolean; closing: Decimal | null; active: boolean; unreportedDays: boolean;
+}): boolean | null {
+  if (!input.certified) return null;
+  if (input.active) return false;
+  if (!input.snapshot || input.closing === null || input.unreportedDays) return null;
+  return input.closing.gt(0);
 }

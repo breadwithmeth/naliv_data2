@@ -184,6 +184,8 @@ test("default turnover population is filtered before daily, grouping and totals,
   let pieceLabel = "шт";
   let firstItemName = "complete";
   let blockFirstItemByParent = false;
+  let purchaseFacts: [string, string, string | null, string | null][] = [];
+  let windowPackets: unknown[] | undefined;
   type StockPacket = [string, string, string | null, [string, string | null][]];
   type SalesPacket = [string, string, string | null, [string, string | null, string | null, boolean, boolean][]];
   const source = () => ({
@@ -207,7 +209,7 @@ test("default turnover population is filtered before daily, grouping and totals,
       [`${date}T12:00:00.000000`, sku === "zero-sales" ? "0" : sku === "returns" ? "-1" : "2",
         sku === "zero-sales" ? "0" : sku === "returns" ? "-15" : "30", sku !== "returns" && sku !== "zero-sales", sku !== "zero-sales"])]),
     costs: ["complete", "zero-sales", "returns"].map(sku => [0, "s", sku, "", "2026-10-01T00:00:00", 10]),
-    orders: [], receipts: [], idleStockActivity: [], lastSales: [], firstStock: [], salesDays: dates.map(date => ["s", date]),
+    orders: [], receipts: [], purchases: purchaseFacts, idleStockActivity: [], lastSales: [], firstStock: [], salesDays: dates.map(date => ["s", date]),
     receiptDays: [], barcodes: [], bounds: { firstStock: dates[0], lastStock: "2026-11-04", firstSales: dates[0], lastSales: dates[2] }
   });
   const originalQuery = prisma.$queryRaw;
@@ -290,7 +292,8 @@ test("default turnover population is filtered before daily, grouping and totals,
         data.sales = [["s", "complete", null, dates.map(date => [`${date}T12:00:00`, "1", "15", true, true])]];
       }
     }
-    const { items, groups, stock, sales, costs, orders, receipts, lastSales, firstStock, barcodes, ...context } = data;
+    const { items, groups, stock, sales, costs, orders, receipts, purchases, lastSales, firstStock, barcodes, ...context } = data;
+    if (query.sql.includes("'snapshot', exists")) return [{ data: windowPackets }];
     if (query.sql.includes("item_cards as")) return [{ data: { items, groups: groups.map(group => ({ ...group, parent: null, folder: true })) } }];
     if (query.sql.includes("'batchSkus'")) {
       return [{ data: { ...context, batchSkus: [...items.map(item => item.key), ...extraSkus] } }];
@@ -307,7 +310,7 @@ test("default turnover population is filtered before daily, grouping and totals,
     for (const key of keys) if (extraSkus.includes(key)) stock.push(["s", key, "", [["2026-11-04", "1"]]]);
     const page = {
       stock: stock.filter(row => keys.includes(String(row[1]))), sales: sales.filter(row => keys.includes(String(row[1]))),
-      orders, receipts, lastSales, firstStock, barcodes
+      orders, receipts, purchases, lastSales, firstStock, barcodes
     };
     if (extraSkus.length) {
       pageSizes.push(keys.length);
@@ -386,6 +389,61 @@ test("default turnover population is filtered before daily, grouping and totals,
         assert.equal(item.periodSales.revenue, 0);
         assert.equal(item.idleStock, undefined);
       } finally { valuationScenario = undefined; }
+    });
+    await t.test("purchases and prior-window idle stock need verified sources; an unproven value is null, never zero or false", async () => {
+      const verified = async () => {
+        const base = await reloadReader();
+        const source = (key: string, entity: string, tables: string[]) => ({
+          source: { key, entity, kind: "dated" as const, unavailable: false, tables, floor: "2026-06-01" },
+          intervals: [{ from: "2026-06-01", to: "2026-11-04" }]
+        });
+        return { ...base, status: "ready" as const, coverageSources: [
+          source("retail", "Document_ОтчетОРозничныхПродажах", ["document_otchet_o_roznichnyh_prodazhah",
+            "document_otchet_o_roznichnyh_prodazhah_tovary", "document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary"]),
+          source("receipts", "Document_ЧекККМ", ["document_chek_kkm", "document_chek_kkm_tovary"]),
+          source("document_postuplenie_tovarov", "Document_ПоступлениеТоваров", ["document_postuplenie_tovarov", "document_postuplenie_tovarov_tovary"])
+        ] } as unknown as Awaited<ReturnType<typeof reloadReader>>;
+      };
+      const selection = { ...request, profile: "summary" as const, sort: "name" as const, mode: "quantity" as const, includeIncomplete: true };
+      const bySku = (rows: { sku: string | null }[]) => new Map(rows.map(row => [row.sku, row as never as Record<string, unknown>]));
+      purchaseFacts = [["s", "complete", "5", "50"], ["s", "complete", "3", null], ["s", "zero-sales", "2", "20"], ["s", "ghost", "9", "90"]];
+      windowPackets = [
+        { snapshot: true, stock: [["s", "complete", "10"], ["s", "zero-sales", "5"], ["s", "returns", "7"]],
+          activity: [["returns", "s", null]], salesDays: [["s", "2026-10-01"]], receiptDays: [] },
+        { snapshot: true, stock: [["s", "complete", null], ["s", "zero-sales", "5"]], activity: [], salesDays: [], receiptDays: [] }
+      ];
+      try {
+        const proven = await getTurnoverPreview(selection, verified);
+        assert.deepEqual(proven.idleWindows, {
+          month: { from: "2026-10-01", to: "2026-11-01", certified: true },
+          quarter: { from: "2026-07-01", to: "2026-10-01", certified: true }
+        });
+        const rows = bySku(proven.rows);
+        assert.equal(rows.has("ghost"), false, "a receipt alone never creates a position");
+        assert.deepEqual(["complete", "zero-sales", "returns", "missing-cost"].map(sku => [rows.get(sku)!.idlePrevMonth, rows.get(sku)!.idlePrevQuarter]),
+          [[true, null], [true, true], [false, false], [false, false]], "an unknown closing quantity is null; no stock is not idle; a cheque or sale line disproves idle");
+        assert.deepEqual(["complete", "zero-sales", "returns", "missing-cost"].map(sku => [rows.get(sku)!.purchaseQty, rows.get(sku)!.purchaseCost]),
+          [[8, null], [2, 20], [0, 0], [0, 0]], "a null line amount makes the position's amount unknown but keeps its quantity");
+
+        // A shop day with cheques but no retail report may be an unclosed shift: nothing can be proven for that shop.
+        windowPackets![1] = { snapshot: true, stock: [["s", "zero-sales", "5"]], activity: [], salesDays: [], receiptDays: [["s", "2026-08-01"]] };
+        const unreported = bySku((await getTurnoverPreview(selection, verified)).rows);
+        assert.deepEqual(["zero-sales", "missing-cost"].map(sku => unreported.get(sku)!.idlePrevQuarter), [null, null]);
+
+        windowPackets![1] = { snapshot: false, stock: [], activity: [], salesDays: [], receiptDays: [] };
+        const noSnapshot = bySku((await getTurnoverPreview(selection, verified)).rows);
+        assert.deepEqual(["complete", "missing-cost"].map(sku => noSnapshot.get(sku)!.idlePrevQuarter), [null, null]);
+
+        const unverified = await getTurnoverPreview(selection, reloadReader);
+        assert.equal(unverified.idleWindows?.month.certified, false);
+        assert.equal(unverified.idleWindows?.quarter.certified, false);
+        for (const row of unverified.rows) {
+          assert.equal(row.idlePrevMonth, null);
+          assert.equal(row.idlePrevQuarter, null);
+          assert.equal(row.purchaseQty, null, "without verified receipts a missing receipt is not a zero purchase");
+          assert.equal(row.purchaseCost, null);
+        }
+      } finally { purchaseFacts = []; windowPackets = undefined; }
     });
     await t.test("signed period totals preserve digits beyond the decimal division precision", async () => {
       valuationScenario = "wide";
@@ -476,6 +534,11 @@ test("default turnover population is filtered before daily, grouping and totals,
         assert.ok(costColumn > 0);
         const excessColumn = headers.indexOf("Излишек запаса, ₸");
         assert.ok(excessColumn > 0);
+        assert.deepEqual(headers.slice(excessColumn + 1, excessColumn + 4), ["Закуп, шт", "Закуп, ₸", "Рентабельность, %"]);
+        let idleTitle = 0;
+        sheet.eachRow((row, number) => { if (row.getCell(1).value === "ТБД по периодам") idleTitle = number; });
+        assert.ok(idleTitle > 0, "the prior-period ТБД table follows the totals grid");
+        assert.match(String(sheet.getRow(idleTitle + 1).getCell(splitStores ? 2 : 1).value), /^Прошлый месяц \(\d{2}\.\d{2}\.\d{4}–\d{2}\.\d{2}\.\d{4}\)$/u);
         assert.equal(headers.includes("Коэффициент оборачиваемости по себестоимости"), false);
         assert.equal(headers.includes("Дни оборота по себестоимости"), false);
         assert.equal(headers.includes("Источник стоимости"), false);

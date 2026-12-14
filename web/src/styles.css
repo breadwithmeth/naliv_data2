@@ -3256,7 +3256,7 @@ select:focus {
 
 .turnover-preview-table {
   --turnover-product-width: clamp(144px, 18cqi, 240px);
-  --turnover-metric-width: clamp(88px, calc((100cqi - var(--turnover-product-width)) / var(--turnover-metric-count)), 116px);
+  --turnover-metric-width: clamp(76px, calc((100cqi - var(--turnover-product-width)) / var(--turnover-metric-count)), 116px);
   --turnover-day-width: 80px;
   --turnover-row-height: calc(1.35em + 11px);
   width: 100%;
@@ -3635,9 +3635,16 @@ select:focus {
   font-size: 12px;
 }
 
-.turnover-idle-table {
-  width: min(100%, 680px);
+.turnover-idle-scroll {
+  max-width: 100%;
+  contain: paint;
   margin-top: 6px;
+  overflow-x: auto;
+}
+
+.turnover-idle-table {
+  width: 100%;
+  max-width: 920px;
   border-collapse: collapse;
 }
 

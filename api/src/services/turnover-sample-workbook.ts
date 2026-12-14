@@ -13,11 +13,12 @@ import {
 import { completeTurnoverReport, TURNOVER_COEFFICIENT_THRESHOLDS } from "./turnover-domain.js";
 import { D, amountNumber, multiplyTurnoverAmounts, turnoverAmounts, type Decimal } from "./turnover-decimal.js";
 import { excessStockCost, knownPeriodSalesCost, previewUnitKey } from "./turnover-scope-totals.js";
-import { TurnoverFilterSummary } from "./turnover-filter-summary.js";
+import { PROFIT_NOTE, TurnoverFilterSummary } from "./turnover-filter-summary.js";
 
 const SHEET_NAME = "Оборачиваемость";
 const QUANTITY_FORMAT = "#,##0.##";
 const MONEY_FORMAT = '#,##0.00" ₸"';
+const PROFIT_FORMAT = '0.00"%"';
 const PARTIAL_MONEY_FORMAT = '"Частично: "#,##0.00" ₸";"Частично: "-#,##0.00" ₸";"Частично: "0.00" ₸";"Частично: "@" ₸"';
 const MARGINS = { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 };
 export const turnoverCostEstimateLabel = "В т. ч. расчётная оценка";
@@ -278,13 +279,17 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   const costColumns = money ? [] : [
     { label: "Средний запас, ₸", width: 26, numFmt: MONEY_FORMAT },
     { label: "Себестоимость продаж, ₸", width: 26, numFmt: MONEY_FORMAT },
-    { label: "Излишек запаса, ₸", width: 24, numFmt: MONEY_FORMAT }
+    { label: "Излишек запаса, ₸", width: 24, numFmt: MONEY_FORMAT },
+    { label: "Закуп, шт", width: 16, numFmt: QUANTITY_FORMAT },
+    { label: "Закуп, ₸", width: 24, numFmt: MONEY_FORMAT },
+    { label: "Рентабельность, %", width: 20, numFmt: PROFIT_FORMAT }
   ];
   const firstCost = identity.length + columns.length + 1;
-  const cost = { stock: firstCost, sales: firstCost + 1, excess: firstCost + 2 };
+  const cost = { stock: firstCost, sales: firstCost + 1, excess: firstCost + 2,
+    purchaseQty: firstCost + 3, purchaseCost: firstCost + 4, profit: firstCost + 5 };
   const totalsMoney = money
     ? { stock: metric("average"), sales: metric("sales"), excess: metric("coefficient") }
-    : { stock: cost.stock, sales: cost.sales, excess: cost.excess };
+    : { stock: cost.stock, sales: cost.sales, excess: cost.excess, purchase: cost.purchaseCost, profit: cost.profit };
   // The totals grid gives every unit its own column: under the metric columns first,
   // then in extra columns after the cost columns when a report has more units.
   const metricColumns = columns.flatMap((column, index) => column.kind === "day" ? [] : [firstDay + index])
@@ -318,7 +323,10 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, unavailable };
   const header = addHeader(sheet, labels);
   header.getCell(refs.coefficient).note = `Коэффициент: Плохо [${poorStart}; ${mediumStart}) · Средне [${mediumStart}; ${goodStart}) · Хорошо ≥ ${goodStart}`;
-  if (!money) header.getCell(cost.excess).note = "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0";
+  if (!money) {
+    header.getCell(cost.excess).note = "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0";
+    header.getCell(cost.profit).note = PROFIT_NOTE;
+  }
   header.commit();
 
   let firstProduct = 0, lastProduct = 1;
@@ -340,6 +348,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
     const salesCost = excelTurnoverAmount(salesCostValue, exact?.cost);
     const row = sheet.addRow([]);
     row.values = mainCellValues(entry, calculation, row.number, true, money ? salesCost : salesQty);
+    if (!money) row.getCell(cost.purchaseQty).value = excelTurnoverAmount(source.purchaseQty, source.exact?.purchaseQty) ?? unavailable;
     const excess = excessStockCost(source, days).value;
     if (!money) {
       row.eachCell(formatWholeQuantity);
@@ -348,6 +357,19 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
       row.getCell(cost.sales).value = salesCost ?? unavailable;
       // Closing stock cost beyond one period of sales; unknown when either side is not fully known.
       row.getCell(cost.excess).value = excess === null ? unavailable : excelCalculatedAmount(excess);
+      const purchaseCost = excelTurnoverAmount(source.purchaseCost, source.exact?.purchaseCost);
+      row.getCell(cost.purchaseCost).value = purchaseCost ?? unavailable;
+      // Blank unless sales cost is fully known and a purchase happened; partial sales never give a percentage.
+      const salesRef = `${columnLetter(cost.sales)}${row.number}`, purchaseRef = `${columnLetter(cost.purchaseCost)}${row.number}`;
+      const missing = unavailable ? '"n/a"' : '""';
+      if (entry.partialSales) row.getCell(cost.profit).value = unavailable;
+      else {
+        const known = typeof salesCost === "number" && typeof purchaseCost === "number" && purchaseCost > 0;
+        row.getCell(cost.profit).value = {
+          formula: `IF(AND(ISNUMBER(${salesRef}),ISNUMBER(${purchaseRef}),${purchaseRef}>0),(${salesRef}-${purchaseRef})/${purchaseRef}*100,${missing})`,
+          result: known ? (salesCost - purchaseCost) / purchaseCost * 100 : unavailable ?? ""
+        };
+      }
     }
     row.getCell(idColumn).value = row.number;
     summary.product(row, source, contribution, excess);
