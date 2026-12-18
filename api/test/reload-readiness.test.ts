@@ -677,6 +677,89 @@ test("a required source omitted from the declared recovery universe cannot be re
   assert.equal((await readReloadReadiness(f.executor as never)).status, "blocked");
 });
 
+const supplierParent = "document_postuplenie_tovarov", supplierChild = `${supplierParent}_tovary`, supplierEntity = "Document_ПоступлениеТоваров";
+const extensionCycle = "00000000-0000-4000-8000-000000000007";
+interface ReceiptCoverageMarker {
+  version: number; source: string; entity: string; cycleId: string; rangeStart: string; rangeEndExclusive: string;
+  workerSourceSha256: string; appliedAt: string; state: string; verifiedAt: string | null;
+}
+/** The supplier source's own horizon starts on 2026-06-02; one earlier day, 2026-06-01, is re-read in a declared cycle. */
+function receiptExtensionFixture(state: "verified" | "extending" = "verified") {
+  const f = fixture();
+  f.identity.tables.push(supplierParent, supplierChild);
+  const zero = () => ({ rows: 0, nullCounts: {} as Record<string, number>, resourceTotals: {}, sha256: "f".repeat(64), targetOnlyRows: 0 });
+  const jobRow = (descriptor: { jobKey: string; cycleId: string; phase: string; rangeStart: string; rangeEndExclusive: string }) => {
+    const tables = { [supplierParent]: zero(), [supplierChild]: zero() };
+    return { reload_id: id, job_key: descriptor.jobKey, cycle_id: descriptor.cycleId, phase: descriptor.phase, source_entity: supplierEntity,
+      range_start: descriptor.rangeStart, range_end_exclusive: descriptor.rangeEndExclusive, status: "verified", required: true, source_rows: 0n, written_rows: 0n,
+      business_sha256: digest(tables), verified_at: new Date(), source_sha256: f.plan.source_sha256,
+      verified_manifest: { manifestVersion: 1, jobKey: descriptor.jobKey, scope: { kind: "dated", rangeStart: descriptor.rangeStart, rangeEndExclusive: descriptor.rangeEndExclusive, balancePeriod: null }, sourceSha256: f.plan.source_sha256, tables } };
+  };
+  const supplier = { parentTable: supplierParent, childTables: [supplierChild], source: supplierParent, sourceEntity: supplierEntity, balancePeriod: null, required: true };
+  const catchup = { jobKey: "5".repeat(64), cycleId: id, phase: "incremental", rangeStart: "2026-06-02", rangeEndExclusive: "2026-06-03", ...supplier };
+  const identity = { reloadId: id, cycleId: extensionCycle, phase: "deep_reread", sourceEntity: supplierEntity, rangeStart: "2026-06-01", rangeEndExclusive: "2026-06-02", balancePeriod: null };
+  const extensionDay = { jobKey: digest(identity), cycleId: extensionCycle, phase: "deep_reread", rangeStart: "2026-06-01", rangeEndExclusive: "2026-06-02", ...supplier };
+  const manifest = f.plan.manifest;
+  manifest.sources.push({ key: supplierParent, entity: supplierEntity, kind: "dated", tables: [supplierParent, supplierChild], floor: "2026-06-02", required: true, recovery: false });
+  manifest.recoveryJobs.push(catchup as never);
+  manifest.requiredRecoveryJobCount += 1;
+  manifest.recoveryJobsSha256 = digest(manifest.recoveryJobs);
+  manifest.routineCycles[extensionCycle] = { createdAt: "2026-06-04T00:00:00Z", window: { from: "2026-06-01", toExclusive: "2026-06-02" }, jobs: [extensionDay as never] };
+  const marker: ReceiptCoverageMarker = { version: 1, source: supplierParent, entity: supplierEntity, cycleId: extensionCycle, rangeStart: "2026-06-01",
+    rangeEndExclusive: "2026-06-02", workerSourceSha256: "e".repeat(64), appliedAt: "2026-06-04T00:00:00+00:00", state,
+    verifiedAt: state === "verified" ? "2026-06-04T01:00:00+00:00" : null };
+  Object.assign(manifest, { supplierReceiptCoverageUpgrade: marker });
+  f.jobs.push(jobRow(catchup) as never, jobRow(extensionDay) as never);
+  return { ...f, manifest, marker, extensionDay };
+}
+const supplierCoverage = (state: Awaited<ReturnType<typeof readReloadReadiness>>, from: string, to: string) =>
+  evaluateCoverage(state, "document_postuplenie_tovarov", { from: new Date(from), to: new Date(to) }, "2026-06-04");
+
+test("a fully verified supplier-receipt extension lowers only that source's horizon", async () => {
+  const f = receiptExtensionFixture();
+  const extended = await readReloadReadiness(f.executor as never);
+  assert.equal(extended.status, "ready");
+  assert.equal(supplierCoverage(extended, "2026-06-01", "2026-06-03").status, "verified");
+  assert.equal(supplierCoverage(extended, "2026-05-31", "2026-06-01").reason, "before_horizon", "nothing earlier than the proven extension");
+  assert.equal(evaluateCoverage(extended, "receipts", { from: new Date("2026-05-31"), to: new Date("2026-06-01") }, "2026-06-04").reason, "before_horizon");
+  assert.equal(extended.sources.find(source => source.table === supplierParent)?.verifiedThrough, "2026-06-03");
+  Reflect.deleteProperty(f.manifest, "supplierReceiptCoverageUpgrade");
+  const plain = await readReloadReadiness(f.executor as never);
+  assert.equal(plain.status, "ready");
+  assert.equal(supplierCoverage(plain, "2026-06-01", "2026-06-03").reason, "before_horizon", "without the proof the plan horizon stands");
+  assert.equal(supplierCoverage(plain, "2026-06-02", "2026-06-03").status, "verified");
+});
+
+test("an unverified, tampered or incomplete supplier-receipt extension is ignored without blocking the ledger", async () => {
+  const mutations: Array<[string, (f: ReturnType<typeof receiptExtensionFixture>) => void]> = [
+    ["still extending", f => { f.marker.state = "extending"; f.marker.verifiedAt = null; }],
+    ["a day not verified", f => { f.jobs.at(-1)!.status = "pending"; }],
+    ["evidence checksum altered", f => { f.jobs.at(-1)!.business_sha256 = "0".repeat(64); }],
+    ["range starts before the plan", f => { f.marker.rangeStart = "2026-05-01"; }],
+    ["range does not end at the source floor", f => { f.marker.rangeEndExclusive = "2026-06-03"; }],
+    ["declared cycle is missing", f => { f.marker.cycleId = "00000000-0000-4000-8000-000000000009"; }],
+    ["window does not match the proof", f => { f.manifest.routineCycles[extensionCycle].window.from = "2026-06-02"; }],
+    ["job key is not its identity", f => { f.extensionDay.jobKey = "9".repeat(64); f.manifest.routineCycles[extensionCycle].jobs[0].jobKey = "9".repeat(64); f.jobs.at(-1)!.job_key = "9".repeat(64); f.jobs.at(-1)!.verified_manifest.jobKey = "9".repeat(64); }],
+    ["wrong phase", f => {
+      const key = digest({ reloadId: id, cycleId: extensionCycle, phase: "incremental", sourceEntity: supplierEntity, rangeStart: "2026-06-01", rangeEndExclusive: "2026-06-02", balancePeriod: null });
+      const [descriptor] = f.manifest.routineCycles[extensionCycle].jobs, job = f.jobs.at(-1)!;
+      Object.assign(descriptor, { phase: "incremental", jobKey: key });
+      Object.assign(job, { phase: "incremental", job_key: key });
+      job.verified_manifest.jobKey = key;
+    }],
+    ["unknown field", f => { Object.assign(f.marker, { extra: 1 }); }],
+    ["marker is not an object", f => { Object.assign(f.manifest, { supplierReceiptCoverageUpgrade: "verified" }); }]
+  ];
+  for (const [name, mutate] of mutations) {
+    const f = receiptExtensionFixture();
+    mutate(f);
+    const result = await readReloadReadiness(f.executor as never);
+    assert.equal(result.status, "ready", `${name}: the ledger itself stays readable`);
+    assert.equal(supplierCoverage(result, "2026-06-01", "2026-06-02").reason, "before_horizon", `${name}: the extension must not be trusted`);
+    assert.equal(supplierCoverage(result, "2026-06-02", "2026-06-03").status, "verified", `${name}: ordinary coverage is unchanged`);
+  }
+});
+
 test("pending-source errors name the requested business source in Russian", async () => {
   const f = fixture(); f.jobs[0].status = "pending"; f.plan.status = "reloading";
   const result = await readReloadReadiness(f.executor as never);

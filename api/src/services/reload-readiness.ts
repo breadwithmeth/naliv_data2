@@ -30,10 +30,49 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => !Number.isNa
 const kinds = z.enum(["dated", "records", "balance", "snapshot", "reference", "membership"]);
 const sourceSchema = z.object({ key: z.string().min(1), entity: z.string().min(1), kind: kinds, tables: z.array(identifier).min(1), floor: day.nullish(), required: z.boolean(), recovery: z.boolean().optional(), unavailable: z.boolean().optional() });
 const descriptorSchema = z.object({ jobKey: sha, cycleId: z.string().uuid(), phase: z.enum(["recovery", "incremental", "reference", "price_audit", "deep_reread"]), source: z.string(), sourceEntity: z.string(), rangeStart: day.nullable(), rangeEndExclusive: day.nullable(), balancePeriod: z.string().nullable(), required: z.boolean(), parentTable: identifier, childTables: z.array(identifier) });
-const manifestSchema = z.object({ manifestVersion: z.literal(1), reloadId: z.string().uuid(), targetDatabase: z.object({ name: z.literal("nalivdata"), oid: z.number().int().positive() }), sourceSchema: z.object({ name: identifier, oid: z.number().int().positive() }), planSha256: sha, preDdlSummarySha256: sha, from: day, toExclusive: day, canaryDay: day, sources: z.array(sourceSchema).min(1), requiredRecoveryJobCount: z.number().int().nonnegative(), recoveryJobs: z.array(descriptorSchema).min(1), recoveryJobsSha256: sha, routineCycles: z.record(z.object({ createdAt: z.string(), window: z.object({ from: day, toExclusive: day }), jobs: z.array(descriptorSchema) })).default({}), returnPriceUpgrade: returnPriceUpgradeSchema.optional() });
+const manifestSchema = z.object({ manifestVersion: z.literal(1), reloadId: z.string().uuid(), targetDatabase: z.object({ name: z.literal("nalivdata"), oid: z.number().int().positive() }), sourceSchema: z.object({ name: identifier, oid: z.number().int().positive() }), planSha256: sha, preDdlSummarySha256: sha, from: day, toExclusive: day, canaryDay: day, sources: z.array(sourceSchema).min(1), requiredRecoveryJobCount: z.number().int().nonnegative(), recoveryJobs: z.array(descriptorSchema).min(1), recoveryJobsSha256: sha, routineCycles: z.record(z.object({ createdAt: z.string(), window: z.object({ from: day, toExclusive: day }), jobs: z.array(descriptorSchema) })).default({}), returnPriceUpgrade: returnPriceUpgradeSchema.optional(), supplierReceiptCoverageUpgrade: z.unknown().optional() });
 const evidenceSchema = z.object({ manifestVersion: z.literal(1), jobKey: sha, scope: z.object({ kind: kinds, rangeStart: day.nullable(), rangeEndExclusive: day.nullable(), balancePeriod: z.string().nullable() }).strict(), tables: z.record(z.object({ rows: z.number().int().nonnegative(), nullCounts: z.record(z.number().int().nonnegative()), resourceTotals: z.record(z.string().regex(/^-?\d+(\.\d+)?$/)), sha256: sha, targetOnlyRows: z.number().int().nonnegative() }).strict()), sourceSha256: sha }).strict();
+const SUPPLIER_RECEIPT_KEY = "document_postuplenie_tovarov";
+const SUPPLIER_RECEIPT_ENTITY = "Document_ПоступлениеТоваров";
+const SUPPLIER_RECEIPT_MAX_DAYS = 366;
+const receiptCoverageUpgradeSchema = z.object({
+  version: z.literal(1), source: z.literal(SUPPLIER_RECEIPT_KEY), entity: z.literal(SUPPLIER_RECEIPT_ENTITY),
+  cycleId: z.string().uuid(), rangeStart: day, rangeEndExclusive: day, workerSourceSha256: sha,
+  appliedAt: z.string().datetime({ offset: true }), state: z.literal("verified"), verifiedAt: z.string().datetime({ offset: true })
+}).strict();
 type Source = z.infer<typeof sourceSchema>;
 type Descriptor = z.infer<typeof descriptorSchema>;
+/**
+ * First day of a fully verified supplier-receipt extension, or null. The extension is an immutable daily
+ * re-read cycle that ends exactly at the source floor; every day must be bound to its declared job key,
+ * verified evidence and business checksum. Anything else is ignored, never trusted and never blocking.
+ */
+function verifiedReceiptExtensionStart(manifest: z.infer<typeof manifestSchema>, plan: { reload_id: string }, sources: Map<string, z.infer<typeof sourceSchema>>,
+  byKey: Map<string, { status: string; business_sha256: string | null }>, evidenceByKey: Map<string, z.infer<typeof evidenceSchema>>): string | null {
+  const parsed = receiptCoverageUpgradeSchema.safeParse(manifest.supplierReceiptCoverageUpgrade);
+  if (!parsed.success) return null;
+  const upgrade = parsed.data, source = sources.get(SUPPLIER_RECEIPT_KEY);
+  const dayCount = (Date.parse(upgrade.rangeEndExclusive) - Date.parse(upgrade.rangeStart)) / 86_400_000;
+  if (!source || source.entity !== SUPPLIER_RECEIPT_ENTITY || source.kind !== "dated" || source.unavailable || source.recovery !== false ||
+      source.floor !== upgrade.rangeEndExclusive || upgrade.rangeStart < manifest.from || !(dayCount >= 1 && dayCount <= SUPPLIER_RECEIPT_MAX_DAYS) ||
+      Date.parse(upgrade.verifiedAt) < Date.parse(upgrade.appliedAt)) return null;
+  const cycle = manifest.routineCycles[upgrade.cycleId];
+  if (!cycle || cycle.window.from !== upgrade.rangeStart || cycle.window.toExclusive !== upgrade.rangeEndExclusive || cycle.jobs.length !== dayCount) return null;
+  const seen = new Set<string>();
+  for (const descriptor of cycle.jobs) {
+    const { rangeStart, rangeEndExclusive } = descriptor;
+    if (descriptor.cycleId !== upgrade.cycleId || descriptor.source !== SUPPLIER_RECEIPT_KEY || descriptor.sourceEntity !== SUPPLIER_RECEIPT_ENTITY ||
+        descriptor.phase !== "deep_reread" || descriptor.parentTable !== source.tables[0] || descriptor.balancePeriod !== null || !descriptor.required ||
+        rangeStart === null || rangeStart < upgrade.rangeStart || rangeStart >= upgrade.rangeEndExclusive || rangeEndExclusive !== nextDay(rangeStart) || seen.has(rangeStart)) return null;
+    seen.add(rangeStart);
+    const expectedKey = createHash("sha256").update(canonicalJson({ reloadId: plan.reload_id, cycleId: descriptor.cycleId, phase: descriptor.phase,
+      sourceEntity: descriptor.sourceEntity, rangeStart, rangeEndExclusive, balancePeriod: null })).digest("hex");
+    const job = byKey.get(descriptor.jobKey), evidence = evidenceByKey.get(descriptor.jobKey);
+    if (descriptor.jobKey !== expectedKey || job?.status !== "verified" || !evidence ||
+        createHash("sha256").update(canonicalJson(evidence.tables)).digest("hex") !== job.business_sha256) return null;
+  }
+  return seen.size === dayCount ? upgrade.rangeStart : null;
+}
 type Job = { reload_id: string; job_key: string; cycle_id: string; phase: string; source_entity: string; range_start: string | Date | null; range_end_exclusive: string | Date | null; status: string; required: boolean; source_rows: bigint | number | null; written_rows: bigint | number | null; business_sha256: string | null; verified_at: Date | string | null; source_sha256: string | null; verified_manifest: unknown };
 type Plan = { reload_id: string; table_schema: string; plan_sha256: string; contract_sha256: string; index_manifest_sha256: string; source_sha256: string; from_date: string | Date; to_exclusive: string | Date; canary_status: string; status: string; manifest: unknown; revision: bigint | number; updated_at: Date };
 type Identity = { database_name: string; database_oid: bigint | number; schema_name: string; schema_oid: bigint | number; database_bytes: bigint | number; has_layout: boolean; has_plans: boolean; has_jobs: boolean; tables: string[]; stock_entry_columns: boolean };
@@ -198,7 +237,8 @@ export async function readReloadReadiness(executor: Executor = prisma, metadataS
     }
     const required = recovery.filter(descriptor => descriptor.required);
     current.totalJobs = required.length; current.completedJobs = required.filter(descriptor => byKey.get(descriptor.jobKey)?.status === "verified").length;
-    const coverageSources = manifest.sources.map(source => ({ source, intervals: jobs.filter(job => job.source_entity === source.entity && job.status === "verified" && job.range_start && job.range_end_exclusive).map(job => ({ from: normalizeDay(job.range_start)!, to: normalizeDay(job.range_end_exclusive)! })).sort((a, b) => a.from.localeCompare(b.from)) }));
+    const receiptExtensionStart = verifiedReceiptExtensionStart(manifest, plan, sources, byKey, evidenceByKey);
+    const coverageSources = manifest.sources.map(declared => ({ source: declared.key === SUPPLIER_RECEIPT_KEY && receiptExtensionStart ? { ...declared, floor: receiptExtensionStart } : declared, intervals: jobs.filter(job => job.source_entity === declared.entity && job.status === "verified" && job.range_start && job.range_end_exclusive).map(job => ({ from: normalizeDay(job.range_start)!, to: normalizeDay(job.range_end_exclusive)! })).sort((a, b) => a.from.localeCompare(b.from)) }));
     const returnPriceIntervals = (layout.contract_sha256 === RETURN_PRICE_EFFECTIVE_CONTRACT_SHA256 || stockEntryLayout) && sources.get("retail")?.kind === "dated"
       ? jobs.filter(job => job.source_entity === RETURN_PRICE_SOURCE_ENTITY && job.status === "verified" && job.range_start && job.range_end_exclusive && descriptors.get(job.job_key)?.source === "retail" && Object.hasOwn(evidenceByKey.get(job.job_key)?.tables[RETURN_PRICE_TABLE]?.nullCounts ?? {}, "tsena"))
         .map(job => ({ from: normalizeDay(job.range_start)!, to: normalizeDay(job.range_end_exclusive)! })).sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
