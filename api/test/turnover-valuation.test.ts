@@ -46,8 +46,10 @@ test('conflicting quotations, foreign currency and unknown package never become 
   ]) assert.equal(valuation(prices).get(shop.key, 'sku', '', at, true), null);
 });
 
-test('a recount must reconcile both recorded amounts; a valid procurement quote takes precedence', () => {
+test('a recount must reconcile both recorded amounts; the store\'s own recount outranks a donor quote', () => {
   assert.equal(valuation([], [recount()]).get(shop.key, 'sku', '', at, true)?.value?.toFixed(), '6.25');
   assert.equal(valuation([], [recount({ amounts: ['12.50', '4.01'] })]).get(shop.key, 'sku', '', at, true), null);
-  assert.equal(valuation([list('city-price', '11')], [recount()]).get(shop.key, 'sku', '', at, true)?.value?.toFixed(), '11');
+  assert.equal(valuation([list('city-price', '11')], [recount()]).get(shop.key, 'sku', '', at, true)?.value?.toFixed(), '6.25');
+  assert.equal(valuation([list('own', '11')], [recount()]).get(shop.key, 'sku', '', at, true)?.value?.toFixed(), '11');
+  assert.equal(valuation([list('city-price', '11')], [recount({ amounts: ['12.50', '4.01'] })]).get(shop.key, 'sku', '', at, true)?.value?.toFixed(), '11');
 });

@@ -122,11 +122,12 @@ export class Valuation {
       if (point) { if (point.value !== null) return point; break; }
     }
     const assigned = this.assignedPrice(store, sku, variant);
-    if (assigned) return assigned;
+    if (assigned?.scope === "store") return assigned;
+    // The store's own dated quotes and recounts outrank a price lent by another city or the network.
     const historical = locate(this.estimates.get(key(store, sku, variant)), at, inclusive);
     const unidentified = locate(this.estimates.get(key(store, sku, null)), at, inclusive);
-    if (unidentified && (!historical || unidentified.at >= historical.at)) return null;
-    return historical?.value ? historical : null;
+    if (historical?.value && !(unidentified && unidentified.at >= historical.at)) return historical;
+    return assigned ?? null;
   }
 }
 function sameValue(a: Decimal | null, b: Decimal | null) { return a === null || b === null ? a === b : a.eq(b); }
