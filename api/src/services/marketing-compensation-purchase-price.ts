@@ -116,15 +116,45 @@ export function purchasePriceCte({ table, available, zero, itemKeys, branchKeys,
   if (floor) for (const item of itemKeys) for (const line of receiptPrices.get(item) ?? []) {
     if (branchKeys.has(line.storeKey) && line.receiptAt.slice(0, 10) >= floor && line.receiptAt.slice(0, 10) < to) evidence.push(line);
   }
-  if (!available.has(documents) || !available.has(lines) || !floor || !evidence.length) return Prisma.sql`
+  if (!available.has(documents) || !available.has(lines)) return Prisma.sql`
     priced as (
       select matched.*, null::numeric as known_price, false as unverified_return, false as missing_price,
         'purchase_price_unverified'::text as purchase_price_issue from matched
     )`;
-  return Prisma.sql`
+  // Last resort, same store only: the replica's own receipt amount / quantity. Used when no exact price is confirmed.
+  const replicaFallback = Prisma.sql`
+    replica_receipts as materialized (
+      select h.magazin_key, l.nomenklatura_key, h.date, round(sum(l.summa) / sum(l.kolichestvo), 2) as price
+      from ${table(documents)} h
+      join ${table(lines)} l on h.ref_key = coalesce(nullif(nullif(l._parent_ref_key, ''), ${zero}), l.ref_key)
+      where h.posted is true and h.deletion_mark is not true and h.date < ${to}::timestamp
+        and h.magazin_key in (select magazin_key from purchase_keys)
+        and l.nomenklatura_key in (select nomenklatura_key from purchase_keys)
+        and l.kolichestvo > 0 and l.summa > 0
+      group by h.magazin_key, l.nomenklatura_key, h.date
+    ),
+    replica_intervals as materialized (
+      select r.*, lead(date) over (partition by magazin_key, nomenklatura_key order by date) as next_at from replica_receipts r
+    ),
+    priced as (
+      select p.*, coalesce(p.exact_price, r.price) as known_price
+      from priced_exact p left join replica_intervals r
+        on r.magazin_key = p.magazin_key and r.nomenklatura_key = p.nomenklatura_key
+        and r.date < p.date and (r.next_at is null or p.date <= r.next_at)
+    )`;
+  const keys = Prisma.sql`
     purchase_keys as materialized (
       select distinct magazin_key, nomenklatura_key, characteristic from matched
+    ),`;
+  if (!floor || !evidence.length) return Prisma.sql`
+    ${keys}
+    priced_exact as (
+      select matched.*, null::numeric as exact_price, false as unverified_return, false as missing_price,
+        'purchase_price_unverified'::text as purchase_price_issue from matched
     ),
+    ${replicaFallback}`;
+  return Prisma.sql`
+    ${keys}
     receipt_evidence as materialized (
       select * from jsonb_to_recordset(${JSON.stringify(evidence)}::jsonb) as e(
         "receiptKey" text, "receiptAt" timestamp, "storeKey" text, "lineNumber" bigint, "itemKey" text,
@@ -176,8 +206,9 @@ export function purchasePriceCte({ table, available, zero, itemKeys, branchKeys,
         on p.magazin_key = k.magazin_key and p.nomenklatura_key = k.nomenklatura_key and p.characteristic = k.characteristic
         and p.effective_at < k.date and (p.next_at is null or k.date <= p.next_at)
     ),
-    priced as (
-      select p.*, case when p.purchase_price_issue is null then p.candidate_price end as known_price,
+    priced_exact as (
+      select p.*, case when p.purchase_price_issue is null then p.candidate_price end as exact_price,
         false as unverified_return, false as missing_price from purchase_resolution p
-    )`;
+    ),
+    ${replicaFallback}`;
 }

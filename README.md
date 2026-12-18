@@ -791,9 +791,14 @@ The `calculationMode` parameter switches **both** the price and the percentage:
   characteristic and base package. Returns use their own store and timestamp;
   this method does not identify the sold lot. The rate is a single unambiguous
   0–100% value in the raw activity title. Rules still determine assortment,
-  period and stores. If no confirmed purchase price is available, use the
-  retail-rule basis below for that movement only. The website and Excel
-  explain this and mark the rows as «Розничная замена».
+  period and stores. If no confirmed purchase price is available (for example
+  the last receipt predates the exact-export floor), use the same store's last
+  posted receipt from the replica: its line `Сумма / Количество` rounded to two
+  places, ignoring receipts with zero or truncated quantity; the replica has
+  no characteristic or packaging, so this price is approximate. Only if the
+  store has no earlier receipt of the item at all, use the retail-rule basis
+  below for that movement only. The website and Excel explain this and mark
+  those rows as «Розничная замена».
 - `retail-rule`: use the retail line's pre-discount `Цена` and the prefix of the
   linked rule's `description` (`18,57% …` means 18.57). Return prices require
   verified retail evidence containing `nullCounts.tsena`; an absent or uncertified

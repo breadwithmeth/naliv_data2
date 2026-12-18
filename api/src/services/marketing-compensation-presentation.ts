@@ -30,7 +30,7 @@ export const compensationBases: Record<CompensationCalculationMode, Compensation
 
 export const salesOnlyLabel = "Продажи без процента";
 export const retailFallbackLabel = "Розничная замена";
-export const retailFallbackNotice = "Если нет подтверждённой цены поступления, используются розничная цена до скидки и процент из правила 1С.";
+export const retailFallbackNotice = "Если нет подтверждённой цены поступления, берётся цена последнего поступления в этот же магазин из реплики 1С (сумма / количество); если поступлений в магазин нет совсем, используются розничная цена до скидки и процент из правила 1С.";
 
 // Absence of movement flags alone is not proof: unknown quantities can leave rows.
 export function isInactiveCompensationBranch(branch: CompensationBranch): boolean {

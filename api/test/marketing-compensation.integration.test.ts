@@ -490,61 +490,67 @@ test("purchase-title uses exact receipt prices strictly before each movement and
 
     snapshot = [first, variant, pack, otherStore];
     const replacement = await read({ ...params, includeIncomplete: false });
-    assert.deepEqual(replacement.totals, { compensation: 3109.66, knownCompensation: 3109.66, incompleteRows: 0 });
+    // The newest receipt is absent from the exact export: the same store's replica amount / quantity prices it.
+    assert.deepEqual(replacement.totals, { compensation: 1912.16, knownCompensation: 1912.16, incompleteRows: 0 });
     assert.deepEqual(replacement.activities[0].branches[0].rows.map(r => [r.retailFallback, r.price, r.discountPct, r.compensation]),
-      [[true, 800, 10, -80], [undefined, 6379.33, 25, 3189.66]]);
+      [[undefined, 5110, 25, -1277.5], [undefined, 6379.33, 25, 3189.66]]);
     const stream = new PassThrough();
     const [, bytes] = await Promise.all([writeMarketingCompensationWorkbook(replacement, stream), buffer(stream)]);
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(bytes);
     const summary = workbook.getWorksheet("Компенсации")!;
     assert.match(summary.getCell("A2").text, /Цена поступления/);
-    assert.match(summary.getCell("A2").text, /нет подтверждённой цены поступления.*розничная цена.*процент из правила/i);
     const detail = workbook.getWorksheet("Детализация")!;
     const bases: ExcelJS.CellValue[][] = [];
     detail.eachRow(row => {
       if (row.getCell(2).text === "Полное имя") bases.push([row.getCell(3).value, row.getCell(7).value, row.getCell(8).value]);
     });
-    assert.deepEqual(bases, [[800, -80, "Розничная замена"], [6379.33, 3189.66, "Цена поступления"]]);
+    assert.deepEqual(bases, [[5110, -1277.5, null], [6379.33, 3189.66, null]]);
     const totals: ExcelJS.CellValue[][] = [];
     summary.eachRow(r => { if (r.getCell(1).text === "ОБЩИЙ ИТОГ") totals.push([r.getCell(5).value, r.getCell(6).value]); });
-    assert.deepEqual(totals, [[3109.66, null]]);
+    assert.deepEqual(totals, [[1912.16, null]]);
+    // Retail replacement remains only when the store has no earlier receipt at all.
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=false where ref_key in ('first','second','variant','pack')");
     returnPrices = [];
     const unverifiedReturn = await read({ ...params, includeIncomplete: false });
-    assert.deepEqual(unverifiedReturn.totals, { compensation: null, knownCompensation: 3189.66, incompleteRows: 1 });
+    assert.deepEqual(unverifiedReturn.totals, { compensation: null, knownCompensation: 200, incompleteRows: 1 });
     assert.ok(unverifiedReturn.excludedIncompleteDiagnostics?.some(d => d.issues.some(i => i.code === "return_price_unverified")));
     returnPrices = period;
     await tx.$executeRawUnsafe("update catalog_skidki_natsenki set description='Скидка без ставки' where ref_key='d'");
     const noRuleRate = await read();
-    assert.deepEqual(noRuleRate.totals, unverifiedReturn.totals);
+    assert.deepEqual(noRuleRate.totals, { compensation: null, knownCompensation: 0, incompleteRows: 2 });
     assert.ok(noRuleRate.activities[0].branches[0].rows.some(r => r.retailFallback && r.issues.some(i => i.code === "missing_percentage")));
     await tx.$executeRawUnsafe("update catalog_skidki_natsenki set description='10% в строке' where ref_key='d'");
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=true where ref_key in ('first','second','variant','pack')");
 
     snapshot = full;
     receipts = [{ from: "2026-08-01", to: "2026-09-01" }, { from: "2026-09-02", to: "2026-10-01" }];
-    assert.deepEqual((await read()).totals, { compensation: -1077.58, knownCompensation: -1077.58, incompleteRows: 0 });
+    // The sale's last receipt predates the coverage gap, so the replica's latest same-store receipt (pack: 123 / 3) prices it.
+    assert.deepEqual((await read()).totals, { compensation: -1257.08, knownCompensation: -1257.08, incompleteRows: 0 });
     receipts = [{ from: "2026-08-01", to: "2026-10-01" }];
     await tx.$executeRawUnsafe("insert into document_postuplenie_tovarov_tovary values ('second',null,2,'i',3,15000)");
     snapshot = [first, { ...second, Товары: [...second.Товары, { ...line("5000", "15000"), LineNumber: "2" }] }, variant, pack, otherStore];
     const conflict = await read();
-    assert.deepEqual(conflict.totals, replacement.totals, "conflicting receipts cannot supply a purchase price");
-    assert.ok(conflict.activities[0].branches[0].rows.some(r => r.retailFallback && r.price === 800 && r.discountPct === 10));
+    // Conflicting exact prices are unconfirmed; the same store's replica receipt (30330 / 6) prices the return instead.
+    assert.deepEqual(conflict.totals, { compensation: 1925.91, knownCompensation: 1925.91, incompleteRows: 0 });
+    assert.ok(conflict.activities[0].branches[0].rows.some(r => !r.retailFallback && r.price === 5055 && r.discountPct === 25));
     await tx.$executeRawUnsafe("delete from document_postuplenie_tovarov_tovary where line_number=2");
 
     snapshot = [first, { ...second, Товары: [line("5100", "15300")] }, variant, pack, otherStore];
     assert.deepEqual((await read()).totals, replacement.totals, "changed receipt must not use stale imported price");
     snapshot = full;
-    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=false where ref_key='first'");
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=false where ref_key in ('first','variant','pack')");
     const noEarlierReceipt = await read();
     assert.deepEqual(noEarlierReceipt.totals, { compensation: -1077.58, knownCompensation: -1077.58, incompleteRows: 0 });
     assert.ok(noEarlierReceipt.activities[0].branches[0].rows.some(r =>
       r.quantity === 2 && r.price === 1000 && r.discountPct === 10 && r.retailFallback));
-    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=true where ref_key='first'");
+    await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=true where ref_key in ('first','variant','pack')");
     await tx.$executeRawUnsafe("update document_postuplenie_tovarov_tovary set kolichestvo=0,summa=2555 where _parent_ref_key='second'");
     snapshot = [first, { ...second, Товары: [{ ...line("5110.31", "2555.155"), Количество: "0.5" }] }, variant, pack, otherStore];
     assert.deepEqual((await read()).totals, report.totals, "a fractional receipt can be the latest exact purchase price");
     snapshot = [first, variant, pack, otherStore];
-    assert.deepEqual((await read()).totals, replacement.totals, "a newer truncated receipt cannot be skipped for an older price");
+    // The replica keeps only 0 of a fractional quantity: its price is unusable, so the previous same-store receipt (pack 123 / 3) prices the return.
+    assert.deepEqual((await read()).totals, { compensation: 3179.41, knownCompensation: 3179.41, incompleteRows: 0 });
     await tx.$executeRawUnsafe("update document_postuplenie_tovarov_tovary set kolichestvo=3,summa=15330 where _parent_ref_key='second'");
     snapshot = full;
 
@@ -566,11 +572,12 @@ test("purchase-title uses exact receipt prices strictly before each movement and
       assert.equal((await readFileReport()).totals.compensation, 1912.08);
       binding = "fixture:3660";
       const stale = await readFileReport();
-      assert.equal(stale.totals.compensation, 120);
-      assert.ok(stale.activities[0].branches[0].rows.every(r => r.retailFallback));
+      // No archive price is confirmed, so every row is priced from the same store's replica receipts.
+      assert.equal(stale.totals.compensation, -1257);
+      assert.deepEqual(stale.activities[0].branches[0].rows.map(r => [r.retailFallback, r.price]), [[undefined, 41], [undefined, 5110]]);
       binding = "fixture:3659";
       await writeFile(path, exported.replace("5110.31", "5110.32"));
-      assert.equal((await readFileReport()).totals.compensation, 120, "mismatched archive bytes cannot supply a price");
+      assert.equal((await readFileReport()).totals.compensation, -1257, "mismatched archive bytes cannot supply an exact price");
     } finally {
       if (savedPath === undefined) delete process.env.COMPENSATION_RECEIPT_PRICE_PATH;
       else process.env.COMPENSATION_RECEIPT_PRICE_PATH = savedPath;
