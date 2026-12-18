@@ -34,7 +34,7 @@ const IDLE_COST_LABEL = "Сумма остатков товаров без дв�
 const PARTIAL_COST_NOTE = "Только по известным стоимостям. Пропуски не считаются нулями.";
 const IDLE_STOCK_NOTE = "Есть остаток на конец периода; за период не зарегистрированы продажи, возвраты покупателей и поступления от поставщиков.";
 const IDLE_SHARE_NOTE = "ТБД — товары без движения: количество товаров без движения / (всего SKU / 100). Без движения: остаток на конец периода есть, а продаж, возвратов покупателей и поступлений за период нет.";
-const IDLE_UNCERTIFIED_NOTE = "ТБД не рассчитан: за выбранный период не подтверждена полная загрузка розничных отчётов, чеков или поступлений, поэтому отсутствие движения доказать нельзя.";
+const IDLE_UNCERTIFIED_NOTE = "ТБД не подтверждён: за выбранный период не подтверждена полная загрузка розничных отчётов, чеков или поступлений, поэтому отсутствие движения доказать нельзя. Значение в заголовке категории ориентировочное.";
 // Intl formats decimal strings without first casting them to binary floats.
 const formatMetric = METRIC_FORMAT.format as (value: number | string) => string;
 const formatQuantity = STOCK_FORMAT.format as (value: number | string) => string;
@@ -567,9 +567,10 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   // The header percentage always comes from the original category rows, never from the preview filter.
   const categoryShares = useMemo(() => {
     const shares = new Map<string, string>();
-    if (idleCertified) for (const [key, { start, end }] of original.byKey) {
-      const { idle, share } = previewIdleTotals(report.rows, start, end);
-      if (idle) shares.set(key, ` · ТБД ${percent(share)}`);
+    // Every category shows ТБД; without a certified load it is labelled unconfirmed rather than hidden.
+    for (const [key, { start, end }] of original.byKey) {
+      const { share } = previewIdleTotals(report.rows, start, end);
+      shares.set(key, ` · ТБД ${percent(share)}${idleCertified ? "" : " (не подтверждён)"}`);
     }
     return shares;
   }, [idleCertified, original, report.rows]);

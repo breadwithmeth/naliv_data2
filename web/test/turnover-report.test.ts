@@ -1953,15 +1953,17 @@ test("totals hide by level and by kind, the choice survives a page reload and ca
   assert.equal(await idleRows(again).count(), 6);
 });
 
-test("ТБД is withheld, never shown as zero, when absence of movement is not certified", async t => {
+test("ТБД stays visible in every category header, marked unconfirmed, when absence of movement is not certified", async t => {
   const data = idleReport();
   data.idleStockCertified = false;
   setRows(data, data.rows.map(item => { const { idleStock, ...rest } = item; return rest; }));
   const { dialog } = await view(t, data);
   assert.equal(await idleRows(dialog).count(), 0);
   assert.equal(await dialog.locator(".turnover-idle-summary").count(), 0);
-  assert.doesNotMatch(await groups(dialog).first().innerText(), /ТБД/);
-  assert.match(await dialog.getByRole("status").filter({ hasText: "ТБД не рассчитан" }).innerText(), /не подтверждена полная загрузка/);
+  for (const text of await groups(dialog).evaluateAll(items => items.map(item => (item as HTMLElement).innerText))) {
+    assert.match(text, /ТБД [\d\s,]+ % \(не подтверждён\)/);
+  }
+  assert.match(await dialog.getByRole("status").filter({ hasText: "ТБД не подтверждён" }).innerText(), /не подтверждена полная загрузка/);
   await dialog.getByRole("button", { name: /^Итоги/ }).click();
   assert.equal(await dialog.getByRole("checkbox", { name: "Товары без движения (ТБД)", exact: true }).isDisabled(), true);
   assert.ok(await dialog.locator("tr.turnover-quantity-total").count() > 0);
