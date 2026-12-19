@@ -50,6 +50,8 @@ export async function withTurnoverFixture(
   process.env.APP_MARKETING_EMAIL ??= "marketing@test.local";
   process.env.APP_MARKETING_PASSWORD ??= "marketing-test-password";
   process.env.JWT_SECRET ??= "test-jwt-secret-with-at-least-24-characters";
+  // These tests replace the report transaction with a passthrough: no extra snapshot connections.
+  process.env.TURNOVER_PARALLEL_BATCHES ??= "1";
   // These imports must follow isolated database configuration: the singleton
   // client captures DATABASE_URL on first module evaluation.
   const { prisma } = await import("../src/prisma.js");

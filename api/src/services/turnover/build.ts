@@ -10,6 +10,9 @@ import { buildTurnoverCatalogScope, cleanKey, UNKNOWN } from "../turnover-catalo
 import { AtomicTurnoverCalendar } from "../turnover-history.js";
 import { buildTurnoverRootGroups, compareTurnoverPresentationRows, turnoverUnitLabels } from "../turnover-presentation.js";
 import type { TurnoverReport, TurnoverPreviewRow, TurnoverRow, TurnoverSales, TurnoverWindow } from "../turnover-types.js";
+import { config } from "../../config.js";
+import { prisma } from "../../prisma.js";
+import { consumeBatchesInOrder } from "./batches.js";
 import { shiftDate, dayCount, datesBetween } from "./schema.js";
 import { type Item, type ReceiptFact, type SourceContext, type FactBatch, type SourceClient, type NormalizedTurnoverRequest, type Exposure, type StockValue, type DailyFact, type ExactDay, type CalculatedPair, type Pair, type Output, type ReportWith } from "./types.js";
 import { FACT_BATCH_SKUS, pairKey, loadTurnoverCatalog, sortOptions, matchesCatalogSearch, loadStoreDirectory, turnoverSourceQuery, queryPacket } from "./sources.js";
@@ -536,15 +539,40 @@ export async function buildTurnoverReport<O extends Output>(
   const priceStoreKeys = priced.stores.map(({ key }) => key);
   const assignedKinds = new Set([...priced.stores, ...priced.donors].map(({ priceKind }) => priceKind).filter((kind): kind is string => !!kind));
   const priceKinds: PriceKind[] = (priceDirectory?.kinds ?? []).filter(({ key }) => assignedKinds.has(key));
-  for (let offset = 0; offset < batchSkus.length; offset += FACT_BATCH_SKUS) {
-    const keys = batchSkus.slice(offset, offset + FACT_BATCH_SKUS);
-    const facts = await queryPacket<FactBatch>(db, sourceSql(keys));
-    const valuation = priceProof
-      ? new Valuation(priced.stores, priced.donors, priceKinds,
-        await loadPriceFacts(db, priceStoreKeys, priceKinds.map(({ key }) => key), keys, sourceTo, priceProof), priceProof.cutoff)
-      : null;
-    processBatch(facts, valuation);
-  }
+  const batches: string[][] = [];
+  for (let offset = 0; offset < batchSkus.length; offset += FACT_BATCH_SKUS) batches.push(batchSkus.slice(offset, offset + FACT_BATCH_SKUS));
+  // Batches are read on several connections that share this transaction's snapshot and are
+  // applied in order, so the result equals a sequential run.
+  await consumeBatchesInOrder(
+    batches,
+    async (client, keys) => ({
+      facts: await queryPacket<FactBatch>(client, sourceSql(keys)),
+      priceFacts: priceProof
+        ? await loadPriceFacts(client, priceStoreKeys, priceKinds.map(({ key }) => key), keys, sourceTo, priceProof)
+        : null
+    }),
+    ({ facts, priceFacts }) => {
+      processBatch(facts, priceProof && priceFacts
+        ? new Valuation(priced.stores, priced.donors, priceKinds, priceFacts, priceProof.cutoff)
+        : null);
+    },
+    {
+      primary: db,
+      concurrency: config.TURNOVER_PARALLEL_BATCHES,
+      exportSnapshot: async () => {
+        const [row] = await db.$queryRaw<Array<{ id: string }>>`select pg_export_snapshot() as id`;
+        if (!row || !/^[0-9A-F-]+$/i.test(row.id)) throw new Error("Не удалось получить снимок данных отчёта оборачиваемости");
+        return row.id;
+      },
+      openWorker: async (snapshot, work) => {
+        await prisma.$transaction(async (client) => {
+          // The id was validated above: SET TRANSACTION SNAPSHOT accepts no bind parameters.
+          await client.$executeRawUnsafe(`set transaction snapshot '${snapshot}'`);
+          await work(client);
+        }, { isolationLevel: "RepeatableRead", timeout: 600_000 });
+      }
+    }
+  );
   const visibleFull = riskFiltered(atomicRows);
   let rows: TurnoverRow[];
   if (params.groupBy === "sku" && !consolidateStores) rows = visibleFull;

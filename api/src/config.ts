@@ -12,6 +12,8 @@ const configSchema = z
     REPORT_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
     REPORT_CACHE_MAX_MB: z.coerce.number().int().positive().max(1024).default(64),
     REPORT_CACHE_SYNC_POLL_SECONDS: z.coerce.number().int().min(0).max(60).default(2),
+    // Concurrent connections that read turnover fact batches (1 = sequential).
+    TURNOVER_PARALLEL_BATCHES: z.coerce.number().int().min(1).max(8).default(3),
     PORT: z.coerce.number().int().positive().default(4000),
     WEB_ORIGIN: z.string().url().default("http://localhost:5173"),
     APP_ADMIN_EMAIL: z.string().email(),

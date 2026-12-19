@@ -13,6 +13,8 @@ test("default turnover population is filtered before daily, grouping and totals,
   process.env.APP_MARKETING_EMAIL ??= "marketing@test.local";
   process.env.APP_MARKETING_PASSWORD ??= "marketing-test-password";
   process.env.JWT_SECRET ??= "test-jwt-secret-with-at-least-24-characters";
+  // These tests replace the report transaction with a passthrough: no extra snapshot connections.
+  process.env.TURNOVER_PARALLEL_BATCHES ??= "1";
   // This test exercises the module-loading boundary: configuration must exist
   // before Prisma/config singletons are loaded, and all SQL is replaced below.
   const { prisma } = await import("../src/prisma.js");
