@@ -5,11 +5,13 @@ import { projectCompensationReport } from "../marketing-compensation-presentatio
 import { parseCompensationTitlePercentage } from "../marketing-compensation-percentage.js";
 import { loadReceiptPrices, type ReceiptPriceSnapshot } from "../marketing-compensation-purchase-price.js";
 import { getCertifiedRetailCoverage, RETAIL_REPORT_TABLES } from "../retail-report-coverage.js";
-import type { Params, Readiness } from "./common.js";
+import type { Json, Params, Readiness } from "./common.js";
 import { hasPercent, bonusMechanic, names, table, compensationQuerySchema, ref, text, issue, iso, boundary, parseCompensationPercentage, titlePercentageMessages, totals, financialRows, addIssue, availableSources, activityOptions } from "./common.js";
 import type { Window, Schedule, Candidate, DiagnosticWindow, BatchContext } from "./loaders.js";
-import { loadComposition, queueCandidates, unassignedActivities, reportDays } from "./loaders.js";
+import { loadCompositions, prefetchMemberPage, queueCandidates, unassignedActivities, reportDays } from "./loaders.js";
 import { appendBatch } from "./batch.js";
+
+const MEMBER_PAGES_AHEAD = 4;
 
 function refuseUncertifiedWorkbook(): never {
   throw new ReportUnavailableError("Не удалось подтвердить данные за расчётный период. Обновите отчёт перед выгрузкой Excel.");
@@ -95,8 +97,10 @@ export async function getMarketingCompensationReport(
     await appendBatch(batch, batchContext);
     batch.length = 0;
   };
+  const queued: Array<{ schedules: Map<string, Schedule[]>; activity: CompensationActivity; storeByKey: Map<string | null, Json> }> = [];
+  const compositions = await loadCompositions(options.map(option => option.key));
   for (const option of options) {
-    const { activity: raw, rules: activityRules, activityStores, storeByKey, discountByKey, segmentByKey, membershipStats } = await loadComposition(option.key);
+    const { activity: raw, rules: activityRules, activityStores, storeByKey, discountByKey, segmentByKey, membershipStats } = compositions.get(option.key)!;
     const allStoreKeys = [...storeByKey.keys()].filter((k): k is string => k !== null);
     const start = boundary(option.startsOn);
     const end = boundary(option.endsOn, true);
@@ -158,8 +162,21 @@ export async function getMarketingCompensationReport(
       else schedules.set(segmentKey, [schedule]);
       orphanWindows.push({ activityKey: option.key, segmentKey, from: fromDay, to: toDay, branchKeys });
     }
-    await queueCandidates(schedules, activity, storeByKey, batch, flush);
+    queued.push({ schedules, activity, storeByKey });
     activity.issues = [...new Map(activity.issues.map(i => [i.code + i.message, i])).values()];
+  }
+  // Member pages are read a few activities ahead; candidates are still queued in activity order.
+  const ahead = new Map<number, ReturnType<typeof prefetchMemberPage>>();
+  const prefetchFrom = (index: number) => {
+    for (let next = index; next < Math.min(queued.length, index + MEMBER_PAGES_AHEAD); next++) {
+      if (!ahead.has(next)) ahead.set(next, prefetchMemberPage([...queued[next]!.schedules.keys()]));
+    }
+  };
+  for (let index = 0; index < queued.length; index++) {
+    prefetchFrom(index);
+    const { schedules, activity, storeByKey } = queued[index]!;
+    await queueCandidates(schedules, activity, storeByKey, batch, flush, ahead.get(index));
+    ahead.delete(index);
   }
   if (batch.length) await flush();
   const unassigned = await unassignedActivities(orphanWindows, report);
