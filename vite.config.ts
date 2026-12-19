@@ -3,7 +3,7 @@ import { defineConfig, loadEnv } from "vite";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const apiPort = env.PORT || process.env.PORT || "4000";
+  const apiPort = env.API_PORT || env.PORT || process.env.PORT || "4000";
 
   return {
     root: "web",
@@ -19,7 +19,16 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       outDir: "dist",
-      emptyOutDir: true
+      emptyOutDir: true,
+      rollupOptions: {
+        output: {
+          // Libraries change rarely: separate chunks stay cached across app releases.
+          manualChunks(id) {
+            if (id.includes("node_modules/recharts") || id.includes("node_modules/d3-") || id.includes("node_modules/victory-vendor")) return "charts";
+            if (id.includes("node_modules/react") || id.includes("node_modules/scheduler")) return "react";
+          }
+        }
+      }
     }
   };
 });
