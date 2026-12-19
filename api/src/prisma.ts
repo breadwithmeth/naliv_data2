@@ -13,6 +13,12 @@ function databaseUrlWithPoolLimit(url: string, connectionLimit: number) {
       parsed.searchParams.set("pool_timeout", "20");
     }
 
+    // PostgreSQL JIT compiles every large report query for seconds (about half of a
+    // 4 s sales report measured) and these queries run once: turn it off per session.
+    if (!parsed.searchParams.has("options")) {
+      parsed.searchParams.set("options", "-c jit=off");
+    }
+
     return parsed.toString();
   } catch {
     return url;
