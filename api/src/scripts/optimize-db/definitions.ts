@@ -76,6 +76,7 @@ export const queryDefinitions: Array<[string, string, string, string?, string?]>
   ["turnover_cost_item_parent_idx", "document_ustanovka_sebestoimosti_tovary", 'nomenklatura_key, "_parent_ref_key"', undefined, "harakteristika_key, tsena, _parent_line_index"],
   ["turnover_purchase_item_idx", "document_postuplenie_tovarov_tovary", "nomenklatura_key"],
   ["turnover_price_item_idx", "document_ustanovka_tsen_nomenklatury_tovary", "nomenklatura_key"],
+  ["turnover_price_item_kind_idx", "document_ustanovka_tsen_nomenklatury_tovary", "nomenklatura_key, vid_tseny_key"],
   ["turnover_recount_item_idx", "document_pereschet_tovarov_tovary", "nomenklatura_key"],
   ["turnover_barcode_item_parent_idx", "document_chek_kkm_tovary", 'nomenklatura_key, "_parent_ref_key"', "nullif(trim(shtrihkod), '') IS NOT NULL", "shtrihkod"],
   ["turnover_order_item_parent_idx", "document_zakaz_postavschiku_tovary", 'nomenklatura_key, "_parent_ref_key"', undefined, "kolichestvo"],
