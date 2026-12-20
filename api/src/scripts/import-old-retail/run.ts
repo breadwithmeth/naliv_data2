@@ -27,7 +27,10 @@ for (const entity of entities) {
       push(base, header); documents++;
       for (const [section, rows] of Object.entries(sections)) for (const row of rows) push(`${base}_${section}`, row);
     }
-    if (documents) await loadRows(byTable, "raw_1c_legacy", () => undefined);
+    for (let attempt = 1; documents; attempt++) {
+      try { await loadRows(byTable, "raw_1c_legacy", () => undefined); break; }
+      catch (error) { if (attempt >= 4) throw error; console.log(`retry ${attempt}: ${String(error).slice(0, 120)}`); await new Promise((r) => setTimeout(r, 5000 * attempt)); }
+    }
     console.log(`${entity} ${from.toISOString().slice(0, 7)}: ${documents} documents, ${Math.round((performance.now() - started) / 1000)}s`);
   }
 }
