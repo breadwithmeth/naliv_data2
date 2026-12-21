@@ -45,10 +45,15 @@ export function flatten(doc: Record<string, unknown>): Flattened {
 
 export type ODataConfig = { base: string; user: string; password: string };
 
+// IMPORT_SOURCE=current reads the current 1C (CURRENT_RETAIL_ODATA_*); by default the old one (OLD_RETAIL_ODATA_*).
 export function odataConfig(env: NodeJS.ProcessEnv = process.env): ODataConfig {
-  const user = env.OLD_RETAIL_ODATA_USER, password = env.OLD_RETAIL_ODATA_PASSWORD;
-  if (!user || !password) throw new Error("OLD_RETAIL_ODATA_USER and OLD_RETAIL_ODATA_PASSWORD are required");
-  return { base: env.OLD_RETAIL_ODATA_URL ?? "http://100.96.0.197/roznica/odata/standard.odata", user, password };
+  const current = env.IMPORT_SOURCE === "current";
+  const prefix = current ? "CURRENT_RETAIL_ODATA" : "OLD_RETAIL_ODATA";
+  const user = env[`${prefix}_USER`], password = env[`${prefix}_PASSWORD`];
+  if (!user || !password) throw new Error(`${prefix}_USER and ${prefix}_PASSWORD are required`);
+  const base = env[`${prefix}_URL`] ?? (current ? undefined : "http://100.96.0.197/roznica/odata/standard.odata");
+  if (!base) throw new Error(`${prefix}_URL is required`);
+  return { base: base.replace(/\/+$/, ""), user, password };
 }
 
 async function get(config: ODataConfig, path: string): Promise<unknown> {
