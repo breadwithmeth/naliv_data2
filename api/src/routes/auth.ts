@@ -33,7 +33,10 @@ authRouter.post(
         email: config.APP_MARKETING_EMAIL,
         password: config.APP_MARKETING_PASSWORD,
         role: "marketing"
-      }
+      },
+      ...(config.APP_FINANCE_EMAIL && config.APP_FINANCE_PASSWORD
+        ? [{ email: config.APP_FINANCE_EMAIL, password: config.APP_FINANCE_PASSWORD, role: "finance" as const }]
+        : [])
     ];
     const account = accounts.find(
       (candidate) => candidate.email.toLowerCase() === normalizedEmail

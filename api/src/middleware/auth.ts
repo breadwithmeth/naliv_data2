@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { config } from "../config.js";
 
 export const sessionCookieName = "naliv_session";
-export type UserRole = "admin" | "marketing";
+export type UserRole = "admin" | "marketing" | "finance";
 
 export type SessionUser = {
   email: string;
@@ -38,14 +38,19 @@ function readSessionUser(payload: string | jwt.JwtPayload): SessionUser | null {
   }
 
   const { email, role } = payload;
-  if (typeof email !== "string" || (role !== "admin" && role !== "marketing")) {
+  if (typeof email !== "string" || (role !== "admin" && role !== "marketing" && role !== "finance")) {
     return null;
   }
 
   const configuredEmail =
-    role === "admin" ? config.APP_ADMIN_EMAIL : config.APP_MARKETING_EMAIL;
+    role === "admin"
+      ? config.APP_ADMIN_EMAIL
+      : role === "marketing"
+        ? config.APP_MARKETING_EMAIL
+        : config.APP_FINANCE_EMAIL;
 
-  if (email.toLowerCase() !== configuredEmail.toLowerCase()) {
+  // A finance session is valid only while the finance account is configured.
+  if (!configuredEmail || email.toLowerCase() !== configuredEmail.toLowerCase()) {
     return null;
   }
 
@@ -96,7 +101,14 @@ export function requireRole(...allowedRoles: UserRole[]) {
   };
 }
 
-export function restrictMarketingApiSurface(
+// Roles other than admin see exactly one API scope; everything else is denied by default,
+// so a future router is closed to them until it is deliberately added here.
+const roleApiScope: Partial<Record<UserRole, string>> = {
+  marketing: "/marketing",
+  finance: "/finance"
+};
+
+export function restrictRoleApiSurface(
   req: Request,
   res: Response,
   next: NextFunction
@@ -106,13 +118,12 @@ export function restrictMarketingApiSurface(
     return;
   }
 
-  const isMarketingPath =
-    req.path === "/marketing" || req.path.startsWith("/marketing/");
-
-  if (req.user.role === "marketing" && !isMarketingPath) {
+  const scope = roleApiScope[req.user.role];
+  if (scope && req.path !== scope && !req.path.startsWith(`${scope}/`)) {
     res.status(403).json({ error: "Недостаточно прав" });
     return;
   }
 
   next();
 }
+

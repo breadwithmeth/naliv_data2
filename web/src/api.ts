@@ -15,7 +15,7 @@ export type {
 
 export type User = {
   email: string;
-  role: "admin" | "marketing";
+  role: "admin" | "marketing" | "finance";
 };
 
 export type DbTable = {
@@ -1329,6 +1329,93 @@ function managementRequest<T>(
   return request<T>(`/api/management/${endpoint}?${params}`, { signal });
 }
 
+export type FinanceFlow = "operating" | "investing" | "financing" | "internal" | "unclassified";
+export type FinanceFlowTotals = { inflow: number; outflow: number; net: number; lines: number };
+export type FinancePeriodStatus = {
+  period: string;
+  status: "verified" | "failed" | "missing";
+  failedChecks: string[];
+  missingChecks: string[];
+};
+export type FinanceFlag = { flag: string; scope: string; since: string; status: string; note: string | null };
+export type FinanceUnavailable = { available: false; reason: string };
+
+export type FinanceMoney =
+  | FinanceUnavailable
+  | {
+      available: true;
+      asOf: string;
+      snapshotDate: string | null;
+      organizations: Array<{
+        orgKey: string; orgName: string; cash: number; bank: number; total: number;
+        cashNegative: boolean; bankNegative: boolean;
+      }>;
+      summary: { cash: number; bank: number; total: number } | null;
+      period: FinancePeriodStatus | null;
+      flags: FinanceFlag[];
+    };
+
+export type FinanceMoneyReconciliation = {
+  status: "ok" | "mismatch" | "unavailable";
+  reason: string | null;
+  opening: number | null;
+  closing: number | null;
+  delta: number | null;
+  documentNet: number | null;
+  internalNet: number | null;
+  difference: number | null;
+  organizations: Array<{
+    orgKey: string; orgName: string; opening: number; closing: number; delta: number;
+    documentNet: number; internalNet: number; difference: number;
+  }>;
+};
+
+export type FinanceCashFlow =
+  | FinanceUnavailable
+  | {
+      available: true;
+      from: string;
+      to: string;
+      flows: Record<FinanceFlow, FinanceFlowTotals>;
+      classifiedCoveragePct: number | null;
+      categorizedPct: number | null;
+      lineCount: number;
+      organizations: Array<{ orgKey: string; orgName: string; flows: Record<FinanceFlow, FinanceFlowTotals> }>;
+      articles: Array<{
+        articleKey: string | null; articleName: string | null; flow: FinanceFlow;
+        inflow: number; outflow: number; net: number; lines: number;
+      }>;
+      markup: { approvedRules: number; automaticRules: number };
+      coverage: { months: string[]; verified: string[]; periods: FinancePeriodStatus[] };
+      reconciliation: FinanceMoneyReconciliation;
+    };
+
+export type FinanceReconciliation =
+  | FinanceUnavailable
+  | {
+      available: true;
+      periods: Array<
+        FinancePeriodStatus & {
+          checks: Array<{
+            checkId: string; status: string; value1c: number | null; valuePg: number | null;
+            diff: number | null; note: string | null; checkedAt: string;
+          }>;
+        }
+      >;
+      runs: Array<{
+        runId: number; mode: string; status: string; startedAt: string; finishedAt: string | null;
+        requests: number; bytes: number; seconds: number | null; note: string | null;
+      }>;
+      flags: FinanceFlag[];
+    };
+
+function financeRequest<T>(endpoint: string, filters: ReportDateRange, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  appendReportParams(params, filters);
+  const query = params.toString();
+  return request<T>(`/api/finance/${endpoint}${query ? `?${query}` : ""}`, { signal });
+}
+
 export const api = {
   login(email: string, password: string) {
     return authRequest<{ user: User }>("/api/auth/login", {
@@ -1460,6 +1547,15 @@ export const api = {
   },
   moneyPositionMetrics(filters: ManagementRequest, signal?: AbortSignal) {
     return managementRequest<MoneyPositionMetrics>("money-position", filters, signal);
+  },
+  financeMoney(filters: ReportDateRange, signal?: AbortSignal) {
+    return financeRequest<FinanceMoney>("money", filters, signal);
+  },
+  financeCashFlow(filters: ReportDateRange, signal?: AbortSignal) {
+    return financeRequest<FinanceCashFlow>("cash-flow", filters, signal);
+  },
+  financeReconciliation(signal?: AbortSignal) {
+    return financeRequest<FinanceReconciliation>("reconciliation", {}, signal);
   },
   lostSalesMetrics(filters: ManagementRequest, signal?: AbortSignal) {
     return managementRequest<LostSalesMetrics>("lost-sales", filters, signal);

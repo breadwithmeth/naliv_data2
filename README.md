@@ -657,6 +657,13 @@ the account may call `/api/marketing` and its own `/api/auth` session endpoints,
 while analytics, sales reports, nomenclature, inventory, and raw table endpoints
 return HTTP 403 before querying PostgreSQL.
 
+The optional account configured by `APP_FINANCE_EMAIL` and `APP_FINANCE_PASSWORD`
+(set both or neither; the password needs at least 12 characters and must differ
+from the other accounts) can open only the finance section built from the 1C
+Accounting data: the API allows `/api/finance` and its own `/api/auth` session
+endpoints, and every other data endpoint returns HTTP 403. The finance screens
+for this account show the 1C Accounting blocks only, never the retail ones.
+
 ## Production build
 
 ```powershell

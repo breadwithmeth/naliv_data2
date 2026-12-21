@@ -8,10 +8,11 @@ import { ZodError } from "zod";
 import { config } from "./config.js";
 import { analyticsRouter } from "./routes/analytics.js";
 import { authRouter } from "./routes/auth.js";
+import { financeRouter } from "./routes/finance.js";
 import { inventoryRouter } from "./routes/inventory.js";
 import { marketingRouter } from "./routes/marketing.js";
 import { managementRouter } from "./routes/management.js";
-import { requireAuth, restrictMarketingApiSurface } from "./middleware/auth.js";
+import { requireAuth, restrictRoleApiSurface } from "./middleware/auth.js";
 import { nomenclatureRouter } from "./routes/nomenclature.js";
 import { reportsRouter } from "./routes/reports.js";
 import { syncRouter } from "./routes/sync.js";
@@ -39,7 +40,7 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api/auth", authRouter);
-app.use("/api", requireAuth, restrictMarketingApiSurface);
+app.use("/api", requireAuth, restrictRoleApiSurface);
 app.use("/api/analytics", analyticsRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/reports", turnoverRouter);
@@ -47,6 +48,7 @@ app.use("/api/nomenclature", nomenclatureRouter);
 app.use("/api/marketing", marketingRouter);
 app.use("/api/inventory", inventoryRouter);
 app.use("/api/management", managementRouter);
+app.use("/api/finance", financeRouter);
 app.use("/api/sync", syncRouter);
 
 const clientDistPath = path.resolve(process.cwd(), "web/dist");

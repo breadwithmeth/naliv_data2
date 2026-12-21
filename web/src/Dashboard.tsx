@@ -71,6 +71,8 @@ import type {
   User
 } from "./api";
 import { MetricLabel } from "./MetricHint";
+import { MetricCard } from "./MetricCard";
+import { BuhCashPanel, BuhMoneyPanel, BuhReconciliationPanel } from "./FinanceBuh";
 import { metricDefinitions, type MetricId, type MetricStatus } from "./metric-definitions";
 import {
   formatStorageBytes,
@@ -113,14 +115,17 @@ const workspaceViews: Record<AppPage, readonly WorkspaceView[]> = {
   sales: [{ key: "summary", label: "Динамика" }, { key: "products", label: "Товары" }, { key: "activity", label: "Время покупок" }, { key: "comparison", label: "Сравнение годов" }],
   stores: [{ key: "performance", label: "Результаты магазинов" }, { key: "losses", label: "Списания и недостачи" }, { key: "lost-sales", label: "Упущенные продажи" }, { key: "productivity", label: "Дополнительные показатели" }],
   stock: [{ key: "inventory", label: "Остатки" }, { key: "turnover", label: "Оборачиваемость" }, { key: "purchasing", label: "К закупке" }, { key: "assortment", label: "Ассортимент" }, { key: "store-stock", label: "По магазинам" }],
-  finance: [{ key: "money", label: "Деньги" }, { key: "cash", label: "Кассовые операции" }, { key: "cards", label: "Оплата картой" }, { key: "profit", label: "Доходность" }, { key: "payments", label: "Плановые платежи" }, { key: "suppliers", label: "Поставщики" }, { key: "projects", label: "Развитие" }],
+  finance: [{ key: "money", label: "Деньги" }, { key: "cash", label: "Кассовые операции" }, { key: "cards", label: "Оплата картой" }, { key: "profit", label: "Доходность" }, { key: "payments", label: "Плановые платежи" }, { key: "suppliers", label: "Поставщики" }, { key: "projects", label: "Развитие" }, { key: "reconciliation", label: "Сверка с 1С" }],
   marketing: [{ key: "summary", label: "Сводка" }, { key: "promotions", label: "Акции" }, { key: "stores", label: "Магазины" }, { key: "items", label: "Товары" }, { key: "compensations", label: "Компенсации" }],
   admin: [{ key: "settings", label: "Параметры расчетов" }, { key: "sync", label: "Обновление данных" }, { key: "diagnostics", label: "Диагностика" }]
 };
 
+// The only workspace views the finance account may open (they read the 1C Accounting API only).
+const buhViews: readonly WorkspaceView[] = [{ key: "money", label: "Деньги" }, { key: "cash", label: "Кассовые операции" }, { key: "reconciliation", label: "Сверка с 1С" }];
+
 const dateIndependentViews: Record<string, true> = {
   "home:rules": true, "stores:productivity": true,
-  "finance:payments": true, "finance:projects": true,
+  "finance:payments": true, "finance:projects": true, "finance:reconciliation": true,
   "admin:settings": true, "admin:sync": true
 };
 
@@ -174,8 +179,10 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
   const [tableNotice, setTableNotice] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const pageHeading = useRef<HTMLHeadingElement>(null);
-  const currentPage: AppPage = user.role === "marketing" ? "marketing" : location.page;
-  const currentView = currentPage === location.page ? location.view : selectedViews[currentPage];
+  const financeOnly = user.role === "finance";
+  const currentPage: AppPage = user.role === "marketing" ? "marketing" : financeOnly ? "finance" : location.page;
+  const requestedView = currentPage === location.page ? location.view : selectedViews[currentPage];
+  const currentView = financeOnly && !buhViews.some((view) => view.key === requestedView) ? buhViews[0].key : requestedView;
   const showPeriod = !dateIndependentViews[`${currentPage}:${currentView}`] && !(currentPage === "stock" && currentView === "turnover");
   const overview = overviewState.data;
   const filteredTables = useMemo(() => {
@@ -195,6 +202,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
 
   const navigate = (page: AppPage, view = selectedViews[page]) => {
     if (user.role === "marketing" && page !== "marketing") return;
+    if (financeOnly && page !== "finance") return;
     setLocation({ page, view });
     setSelectedViews((previous) => ({ ...previous, [page]: view }));
     const hash = `#${page}/${view}`;
@@ -205,6 +213,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
     const restoreLocation = () => {
       const next = readWorkspaceLocation();
       if (user.role === "marketing" && next.page !== "marketing") return;
+      if (user.role === "finance" && next.page !== "finance") return;
       setLocation(next);
       setSelectedViews((previous) => ({ ...previous, [next.page]: next.view }));
     };
@@ -250,7 +259,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
             <NavButton page="stock" currentPage={currentPage} icon={<Boxes size={18} />} onSelect={navigate} />
             <NavButton page="finance" currentPage={currentPage} icon={<ArrowLeftRight size={18} />} onSelect={navigate} />
           </> : null}
-          <NavButton page="marketing" currentPage={currentPage} icon={<Megaphone size={18} />} onSelect={navigate} />
+          {financeOnly ? <NavButton page="finance" currentPage={currentPage} icon={<ArrowLeftRight size={18} />} onSelect={navigate} /> : <NavButton page="marketing" currentPage={currentPage} icon={<Megaphone size={18} />} onSelect={navigate} />}
         </nav>
         {user.role === "admin" ? <div className="sidebar-footer">
           <NavButton page="admin" currentPage={currentPage} icon={<ShieldCheck size={18} />} onSelect={navigate} />
@@ -266,17 +275,17 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
           <details className="account-menu">
             <summary><ShieldCheck size={16} /><span>Профиль</span><ChevronDown size={15} /></summary>
             <div className="account-menu-panel">
-              <strong>{user.role === "admin" ? "Администратор" : "Маркетолог"}</strong>
+              <strong>{user.role === "admin" ? "Администратор" : financeOnly ? "Финансист" : "Маркетолог"}</strong>
               <span>{user.email}</span>
               <button type="button" onClick={onLogout}><LogOut size={16} />Выйти</button>
             </div>
           </details>
         </header>
-        <WorkspaceNavigation views={workspaceViews[currentPage]} selected={currentView} onSelect={(view) => navigate(currentPage, view)} label={`Анализы: ${pageMeta[currentPage].label}`} />
+        <WorkspaceNavigation views={financeOnly ? buhViews : workspaceViews[currentPage]} selected={currentView} onSelect={(view) => navigate(currentPage, view)} label={`Анализы: ${pageMeta[currentPage].label}`} />
         {showPeriod ? <div className="workspace-filter">
           <ReportFilterBar dateRange={dateRange} onDateRangeChange={setDateRange} />
         </div> : null}
-        {!(currentPage === "stock" && currentView === "turnover") ? <HandbookDifferences /> : null}
+        {!(currentPage === "stock" && currentView === "turnover") && !financeOnly ? <HandbookDifferences /> : null}
 
         <div className="workspace-body">
           {currentPage === "home" ? (
@@ -288,7 +297,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
           ) : currentPage === "stock" ? (
             <StockWorkspace dateRange={dateRange} onDateRangeChange={setDateRange} view={currentView} />
           ) : currentPage === "finance" ? (
-            <FinanceWorkspace dateRange={dateRange} view={currentView} />
+            <FinanceWorkspace dateRange={dateRange} view={currentView} buhOnly={financeOnly} />
           ) : currentPage === "marketing" ? (
             currentView === "compensations" ? <MarketingCompensation dateRange={dateRange} /> : <MarketingReports dateRange={dateRange} view={currentView} />
           ) : currentView === "settings" ? <ManagementSettingsPanel /> : currentView === "sync" ? <SyncPanel /> : (
@@ -844,17 +853,28 @@ function SalesWorkspace({ dateRange, view }: { dateRange: DateRangeValue; view: 
   return view === "comparison" ? <YearComparisonExport dateRange={dateRange} /> : <SalesReports dateRange={dateRange} view={view} />;
 }
 
-function FinanceWorkspace({ dateRange, view }: { dateRange: DateRangeValue; view: string }) {
+function FinanceWorkspace({ dateRange, view, buhOnly = false }: { dateRange: DateRangeValue; view: string; buhOnly?: boolean }) {
+  if (buhOnly) {
+    // The finance account has no access to retail endpoints: only the 1C Accounting blocks.
+    if (view === "reconciliation") return <BuhReconciliationPanel />;
+    if (view === "cash") return <BuhCashPanel dateRange={dateRange} />;
+    return <BuhMoneyPanel dateRange={dateRange} />;
+  }
   if (view === "profit") return <PnlWorkspace dateRange={dateRange} />;
   if (view === "projects") return <ReinvestmentWorkspace />;
   if (view === "payments") return <ObligationDirectory />;
   if (view === "suppliers") return <ManagementDashboard dateRange={dateRange} panel="suppliers" />;
   if (view === "cards") return <ManagementDashboard dateRange={dateRange} panel="cards" />;
-  if (view === "cash") return <ManagementDashboard dateRange={dateRange} panel="cash" />;
+  if (view === "reconciliation") return <BuhReconciliationPanel />;
+  if (view === "cash") return <>
+    <ManagementDashboard dateRange={dateRange} panel="cash" />
+    <BuhCashPanel dateRange={dateRange} />
+  </>;
   return <>
+    <BuhMoneyPanel dateRange={dateRange} />
     <ManagementDashboard dateRange={dateRange} panel="money" />
     <UnavailableMetricPanel title="Ограничения полной денежной картины" metrics={[
-      { metricId: "money.position", reason: "Показаны кассы и кассовые аппараты. Для полной суммы нужны банковские остатки и еще не зачисленные оплаты картой." },
+      { metricId: "money.position", reason: "Выше показаны кассы и аппараты Рознички и, отдельно, касса и банк по Бухгалтерии. Для полной суммы нужны ещё не зачисленные оплаты картой." },
       { metricId: "money.free", reason: "Для доступных к расходованию денег нужно учесть банк, все обязательства и резерв." },
       { metricId: "money.calendar", reason: "Плановые платежи можно вести отдельно. Прогноз поступлений и банковские остатки пока не загружены." },
       { metricId: "debt.payments-12m", reason: "Нужны список кредитов и графики платежей." },
@@ -1797,7 +1817,7 @@ function MoneyPositionPanel({ state }: { state: LoadState<MoneyPositionMetrics> 
             <MetricCard icon={<Receipt size={18} />} metricId="money.cash" label="Кассы" value={formatMoney(state.data.summary.cashBalance)} />
             <MetricCard icon={<Store size={18} />} metricId="money.kkm" label="В ККМ" value={formatMoney(state.data.summary.kkmBalance)} />
             <MetricCard icon={<TrendingUp size={18} />} metricId="money.cash-total" label="Наличные итого" value={formatMoney(state.data.summary.totalCash)} status="partial" reason="Банковские счета в сумму не входят." />
-            <MetricCard icon={<Database size={18} />} metricId="money.bank" label="Банк" value={null} status="unavailable" reason="Остатки на банковских счетах пока не загружены." />
+            <MetricCard icon={<Database size={18} />} metricId="money.bank" label="Банк" value={null} status="unavailable" reason="Банк по данным Бухгалтерии показан выше, в блоке «Бухгалтерия (1С)»; здесь, в данных Рознички, банковских счетов нет." />
             <MetricCard icon={<ShieldCheck size={18} />} metricId="supplier.balance-raw" label="Расчеты с поставщиками — до проверки" value={formatMoney(state.data.summary.supplierPayableRaw)} status="experimental" reason="Финансист еще не подтвердил, как различать долг поставщику и переплату. Эта сумма не считается подтвержденным долгом." />
             <MetricCard icon={<Clock size={18} />} metricId="money.cash-days" value={state.data.summary.uncollectedCashDays === null ? null : `${formatDecimal(state.data.summary.uncollectedCashDays, 1)} дн.`} status={state.data.summary.cashDaysStatus} coveragePct={state.data.summary.cashSalesCoveragePct} reason={state.data.summary.uncollectedCashDays === null ? "Недостаточно дней наличной выручки для расчёта." : undefined} />
           </section>
@@ -4603,46 +4623,6 @@ function TableDetail({ tableName, onTableRemoved }: { tableName: string; onTable
         </div>
       </div>
     </section>
-  );
-}
-
-function MetricCard({
-  icon,
-  metricId,
-  label,
-  value,
-  detail,
-  status,
-  coveragePct,
-  asOf,
-  reason
-}: {
-  icon: ReactNode;
-  metricId: MetricId;
-  label?: string;
-  value: string | null;
-  detail?: ReactNode;
-  status?: MetricStatus;
-  coveragePct?: number;
-  asOf?: string | null;
-  reason?: string;
-}) {
-  const resolvedStatus = value === null ? "unavailable" : status;
-  return (
-    <div className={`metric-card${resolvedStatus ? ` metric-card-${resolvedStatus}` : ""}`}>
-      <div className="metric-icon">{icon}</div>
-      <MetricLabel
-        metricId={metricId}
-        status={resolvedStatus}
-        coveragePct={coveragePct}
-        asOf={asOf}
-        reason={reason}
-      >
-        {label}
-      </MetricLabel>
-      <strong>{value ?? "Нет данных"}</strong>
-      {detail || reason ? <small className="metric-detail">{detail ?? reason}</small> : null}
-    </div>
   );
 }
 

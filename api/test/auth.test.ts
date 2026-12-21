@@ -8,13 +8,15 @@ process.env.APP_ADMIN_EMAIL ??= "admin@test.local";
 process.env.APP_ADMIN_PASSWORD ??= "admin-test-password";
 process.env.APP_MARKETING_EMAIL ??= "marketing@test.local";
 process.env.APP_MARKETING_PASSWORD ??= "marketing-test-password";
+process.env.APP_FINANCE_EMAIL ??= "finance@test.local";
+process.env.APP_FINANCE_PASSWORD ??= "finance-test-password";
 process.env.JWT_SECRET ??= "test-jwt-secret-with-at-least-24-characters";
 process.env.REPORT_CACHE_SYNC_POLL_SECONDS = "0";
 
 const {
   requireAuth,
   requireRole,
-  restrictMarketingApiSurface,
+  restrictRoleApiSurface,
   sessionCookieName,
   signSession
 } = await import("../src/middleware/auth.js");
@@ -50,14 +52,21 @@ app.get(
 app.get(
   "/marketing",
   requireAuth,
-  restrictMarketingApiSurface,
+  restrictRoleApiSurface,
   requireRole("admin", "marketing"),
   (_req, res) => res.json({ marketing: true })
 );
 app.get(
+  "/finance/money",
+  requireAuth,
+  restrictRoleApiSurface,
+  requireRole("admin", "finance"),
+  (_req, res) => res.json({ finance: true })
+);
+app.get(
   "/future-unprotected-api",
   requireAuth,
-  restrictMarketingApiSurface,
+  restrictRoleApiSurface,
   (_req, res) => res.json({ accidentallyExposed: true })
 );
 app.use("/api/analytics", analyticsRouter);
@@ -82,7 +91,7 @@ after(
     })
 );
 
-function sessionCookie(email: string, role: "admin" | "marketing") {
+function sessionCookie(email: string, role: "admin" | "marketing" | "finance") {
   const token = signSession({ email, role });
   return `${sessionCookieName}=${token}`;
 }
@@ -155,6 +164,34 @@ test("session role must match its configured account", async () => {
   assert.equal(response.status, 401);
 });
 
+test("finance account can open only the finance API", async () => {
+  const cookie = sessionCookie(process.env.APP_FINANCE_EMAIL!, "finance");
+  const allowed = await fetch(`${baseUrl}/finance/money`, { headers: { cookie } });
+  assert.equal(allowed.status, 200);
+  assert.deepEqual(await allowed.json(), { finance: true });
+
+  for (const path of [
+    "/analytics/overview", "/reports/sales", "/nomenclature", "/inventory", "/marketing", "/future-unprotected-api",
+    "/api/analytics/overview", "/api/analytics/tables", "/api/reports/sales", "/api/nomenclature", "/api/inventory"
+  ]) {
+    const response = await fetch(`${baseUrl}${path}`, { headers: { cookie } });
+    assert.equal(response.status, 403, path);
+    assert.deepEqual(await response.json(), { error: "Недостаточно прав" }, path);
+  }
+});
+
+test("marketing and unauthenticated users are denied the finance API; finance cannot use a forged role", async () => {
+  const marketing = await fetch(`${baseUrl}/finance/money`, {
+    headers: { cookie: sessionCookie(process.env.APP_MARKETING_EMAIL!, "marketing") }
+  });
+  assert.equal(marketing.status, 403);
+  assert.equal((await fetch(`${baseUrl}/finance/money`)).status, 401);
+  const forged = await fetch(`${baseUrl}/finance/money`, {
+    headers: { cookie: sessionCookie(process.env.APP_ADMIN_EMAIL!, "finance") }
+  });
+  assert.equal(forged.status, 401);
+});
+
 test("admin account retains access to all API groups", async () => {
   const cookie = sessionCookie(process.env.APP_ADMIN_EMAIL!, "admin");
   const paths = [
@@ -162,7 +199,8 @@ test("admin account retains access to all API groups", async () => {
     "/reports/sales",
     "/nomenclature",
     "/inventory",
-    "/marketing"
+    "/marketing",
+    "/finance/money"
   ];
 
   for (const path of paths) {
