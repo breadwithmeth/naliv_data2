@@ -9,9 +9,12 @@ import { snake } from "./odata.js";
 const [fromArg, toArg, ...entities] = process.argv.slice(2);
 if (!fromArg || !toArg || !entities.length) throw new Error("usage: run <from> <to> <Entity>...");
 const config = odataConfig();
+// IMPORT_WINDOW=day reads one day at a time: 1C pages with $skip get slower the deeper they go, so big months
+// are much faster in small windows. The default is a month.
+const daily = process.env.IMPORT_WINDOW === "day";
 const months: [Date, Date][] = [];
 for (let d = new Date(fromArg); d < new Date(toArg); ) {
-  const next = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+  const next = daily ? new Date(d.getTime() + 86_400_000) : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
   months.push([d, next < new Date(toArg) ? next : new Date(toArg)]);
   d = next;
 }
@@ -31,7 +34,7 @@ for (const entity of entities) {
       try { await loadRows(byTable, "raw_1c_legacy", () => undefined); break; }
       catch (error) { if (attempt >= 4) throw error; console.log(`retry ${attempt}: ${String(error).slice(0, 120)}`); await new Promise((r) => setTimeout(r, 5000 * attempt)); }
     }
-    console.log(`${entity} ${from.toISOString().slice(0, 7)}: ${documents} documents, ${Math.round((performance.now() - started) / 1000)}s`);
+    console.log(`${entity} ${from.toISOString().slice(0, daily ? 10 : 7)}: ${documents} documents, ${Math.round((performance.now() - started) / 1000)}s`);
   }
 }
 await prisma.$disconnect();
