@@ -5,7 +5,7 @@ import { prisma } from "../../prisma.js";
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 const table = (schema: string, name: string) => Prisma.raw(`${quote(schema)}.${quote(name)}`);
 
-export type SaleRow = { store: string; day: string; item: string; revenue: number; qty: number };
+export type SaleRow = { store: string; day: string; item: string; revenue: number; qty: number; /** Distinct days with sales, monthly shape only. */ days?: number };
 export type DateRange = readonly [from: string, toExclusive: string];
 
 type Layout = { liveFrom: string | null; legacy: boolean };
@@ -47,7 +47,7 @@ export async function salesLines(ranges: readonly DateRange[], shape: "line" | "
   const grouping = {
     line: Prisma.sql`select store, day, item, revenue, qty from lines`,
     daily: Prisma.sql`select store, day, ''::text as item, sum(revenue) as revenue, sum(qty) as qty from lines group by store, day`,
-    monthly: Prisma.sql`select store, substr(day, 1, 7) as day, ''::text as item, sum(revenue) as revenue, sum(qty) as qty from lines group by store, substr(day, 1, 7)`,
+    monthly: Prisma.sql`select store, substr(day, 1, 7) as day, ''::text as item, sum(revenue) as revenue, sum(qty) as qty, count(distinct day)::int as days from lines group by store, substr(day, 1, 7)`,
     item: Prisma.sql`select store, substr(day, 1, 7) as day, item, sum(revenue) as revenue, sum(qty) as qty from lines group by store, substr(day, 1, 7), item`
   }[shape];
   return prisma.$queryRaw<SaleRow[]>`with lines as (${lines}) ${grouping}`;

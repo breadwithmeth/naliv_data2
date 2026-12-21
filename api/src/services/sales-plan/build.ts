@@ -2,6 +2,7 @@ import { z } from "zod";
 import { businessToday } from "../../lib/business-day.js";
 import { addMonths, allocatePlan, growthCoefficient, monthLength, monthShares, type Growth, type PlanDay, type PlanPeriod } from "./calc.js";
 import { catalogEntries, salesLines, storeNames, type DateRange, type SaleRow } from "./source.js";
+import { groupStores } from "./stores.js";
 import { buildGroupTree, type GroupNode } from "./tree.js";
 
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -29,7 +30,7 @@ export const salesPlanQuerySchema = z.object({
 export type SalesPlanQuery = z.infer<typeof salesPlanQuerySchema>;
 
 export type SalesPlanStore = {
-  key: string; name: string;
+  key: string; name: string; memberKeys: string[];
   baseMonth: string; baseSales: number;
   growth: Growth & { used: number; source: "store" | "network" | "none" };
   computedPlan: number; plan: number; planSource: "computed" | "manual" | "none";
@@ -48,6 +49,7 @@ export type SalesPlanReport = {
 
 // A store's own year-over-year growth is trusted only when it sold in every prior-year month and the change is plausible;
 // a store that opened or reopened would otherwise multiply (or wipe out) its plan.
+export const MIN_ACTIVE_DAYS = 0.9;
 export const GROWTH_LIMITS = { min: -0.5, max: 1 } as const;
 
 const rangeOf = (month: string): DateRange => [`${month}-01`, `${addMonths(month, 1)}-01`];
@@ -77,39 +79,64 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     catalogEntries()
   ]);
 
+  // Stores of several legal entities at one address are one store: merge their rows under one key.
+  const allKeys = [...new Set(monthlyRows.map((row) => row.store))].filter((key) => key !== "none");
+  const names = await storeNames(allKeys);
+  const recentRevenue = new Map<string, number>();
+  for (const row of monthlyRows) if (recent.includes(row.day) || baseMonths.includes(row.day)) recentRevenue.set(row.store, (recentRevenue.get(row.store) ?? 0) + row.revenue);
+  const storeGroups = groupStores(names, (key) => recentRevenue.get(key) ?? 0);
+  const merged = (row: SaleRow): SaleRow => { const group = storeGroups.get(row.store); return group && group.key !== row.store ? { ...row, store: group.key } : row; };
+  monthlyRows.forEach((row, i) => { monthlyRows[i] = merged(row); });
+  dailyRows.forEach((row, i) => { dailyRows[i] = merged(row); });
+  itemRows.forEach((row, i) => { itemRows[i] = merged(row); });
+
   const monthly = new Map<string, Map<string, number>>(); // store -> month -> revenue
   for (const row of monthlyRows) {
     const byMonth = monthly.get(row.store) ?? new Map<string, number>(); monthly.set(row.store, byMonth);
     byMonth.set(row.day, (byMonth.get(row.day) ?? 0) + row.revenue);
   }
   const revenueIn = (store: string, months: readonly string[]) => sum(months.map((m) => monthly.get(store)?.get(m) ?? 0));
+  // Days with sales per store and month (summed over merged keys, at most the month's length).
+  const activeDays = new Map<string, Map<string, number>>();
+  for (const row of monthlyRows) {
+    const byMonth = activeDays.get(row.store) ?? new Map<string, number>(); activeDays.set(row.store, byMonth);
+    byMonth.set(row.day, Math.min(monthLength(row.day), (byMonth.get(row.day) ?? 0) + (row.days ?? 0)));
+  }
+  const isComplete = (store: string, month: string) => (activeDays.get(store)?.get(month) ?? 0) >= Math.ceil(monthLength(month) * MIN_ACTIVE_DAYS);
+  // Months compared for growth: the store sold on nearly every day both this year and a year earlier.
+  const comparableMonths = (store: string) => recent.filter((m) => isComplete(store, m) && isComplete(store, addMonths(m, -12)));
 
   let storeKeys = [...monthly.keys()].filter((key) => key !== "none" && (revenueIn(key, recent) > 0 || revenueIn(key, baseMonths) > 0));
   if (query.stores) storeKeys = storeKeys.filter((key) => query.stores!.includes(key));
-  const names = await storeNames(storeKeys);
 
   // Like-for-like growth of the whole network: stores that sold in both the recent and the prior months.
-  const comparable = storeKeys.filter((key) => revenueIn(key, prior) > 0);
-  const networkGrowth = growthCoefficient(sum(comparable.map((k) => revenueIn(k, recent))), sum(comparable.map((k) => revenueIn(k, prior))));
+  const comparable = storeKeys.filter((key) => comparableMonths(key).length > 0);
+  const networkGrowth = growthCoefficient(
+    sum(comparable.map((k) => revenueIn(k, comparableMonths(k)))),
+    sum(comparable.map((k) => revenueIn(k, comparableMonths(k).map((m) => addMonths(m, -12))))));
 
   const daily = groupBy(dailyRows, (row) => row.store);
   const items = groupBy(itemRows, (row) => row.store);
   const stores: SalesPlanStore[] = [];
   for (const key of storeKeys) {
     const notes: string[] = [];
+    const members = storeGroups.get(key)?.members ?? [key];
+    if (members.length > 1) notes.push(`Объединены магазины одного адреса (${members.length} ключа 1С): продажи складываются.`);
     const baseMonth = baseMonths[0]!;
     const baseSales = revenueIn(key, [baseMonth]);
-    const own = growthCoefficient(revenueIn(key, recent), revenueIn(key, prior));
-    const priorMonthsWithSales = prior.filter((m) => (monthly.get(key)?.get(m) ?? 0) > 0).length;
-    const trusted = own.coefficient !== null && priorMonthsWithSales === prior.length && own.coefficient >= GROWTH_LIMITS.min && own.coefficient <= GROWTH_LIMITS.max;
+    const used = comparableMonths(key);
+    const own = growthCoefficient(revenueIn(key, used), revenueIn(key, used.map((m) => addMonths(m, -12))));
+    const skipped = recent.filter((m) => !used.includes(m));
+    if (skipped.length && used.length) notes.push(`В прирост не вошли месяцы с неполными продажами (меньше ${MIN_ACTIVE_DAYS * 100}% дней в этом или прошлом году): ${skipped.join(", ")}.`);
+    const trusted = own.coefficient !== null && used.length > 0 && own.coefficient >= GROWTH_LIMITS.min && own.coefficient <= GROWTH_LIMITS.max;
     const growth = trusted
       ? { ...own, used: own.coefficient!, source: "store" as const }
       : networkGrowth.coefficient !== null
         ? { ...own, used: networkGrowth.coefficient, source: "network" as const }
         : { ...own, used: 0, source: "none" as const };
     if (growth.source === "network") {
-      notes.push(own.coefficient === null || priorMonthsWithSales < prior.length
-        ? "Нет продаж магазина во всех прошлогодних месяцах роста: взят средний прирост по сети."
+      notes.push(own.coefficient === null || !used.length
+        ? "Нет полных месяцев для сравнения с прошлым годом: взят средний прирост по сети."
         : `Прирост магазина ${(own.coefficient! * 100).toFixed(1)}% вне допустимых пределов (${GROWTH_LIMITS.min * 100}%…${GROWTH_LIMITS.max * 100}%): взят средний прирост по сети.`);
     }
     if (growth.source === "none") notes.push("Прирост посчитать не из чего, он принят равным нулю.");
@@ -132,7 +159,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     const groups = groupMonth ? buildGroupTree(catalog, (itemsByMonth.get(groupMonth) ?? []).map((row) => ({ item: row.item, revenue: row.revenue, qty: row.qty })), plan) : [];
 
     stores.push({
-      key, name: names.get(key) ?? key, baseMonth, baseSales, growth, computedPlan, plan, planSource,
+      key, name: storeGroups.get(key)?.name ?? names.get(key) ?? key, memberKeys: storeGroups.get(key)?.members ?? [key], baseMonth, baseSales, growth, computedPlan, plan, planSource,
       shareMonths: shares.usedMonths, periods, days: days.map((d) => ({ ...d, date: `${month}-${String(d.day).padStart(2, "0")}` })),
       groupMonth, groups, notes
     });

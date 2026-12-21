@@ -385,7 +385,7 @@ export type SalesPlanGroup = { key: string; name: string; depth: number; folder:
 export type SalesPlanDay = { date: string; day: number; period: 0 | 1 | 2; periodShare: number; dayShare: number; share: number; plan: number };
 export type SalesPlanPeriod = { period: 0 | 1 | 2; fromDay: number; toDay: number; share: number; plan: number };
 export type SalesPlanStore = {
-  key: string; name: string; baseMonth: string; baseSales: number;
+  key: string; name: string; memberKeys: string[]; baseMonth: string; baseSales: number;
   growth: { coefficient: number | null; recent: number; prior: number; used: number; source: "store" | "network" | "none" };
   computedPlan: number; plan: number; planSource: "computed" | "manual" | "none";
   shareMonths: string[]; periods: SalesPlanPeriod[]; days: SalesPlanDay[];

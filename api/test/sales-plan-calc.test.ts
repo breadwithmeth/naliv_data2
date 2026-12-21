@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { addMonths, allocatePlan, growthCoefficient, monthLength, monthShares, periodOf } from "../src/services/sales-plan/calc.js";
+import { addressKey, groupStores } from "../src/services/sales-plan/stores.js";
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 
 // First ten days of January 2024 of the "Анет Баба 7/2" store from the planning workbook (row "тг").
@@ -91,4 +92,21 @@ test("a cycle in the catalog does not hang the tree", () => {
   ]);
   const tree = buildGroupTree(catalog, [{ item: "i", revenue: 10, qty: 1 }], 10);
   assert.ok(tree.some((n) => n.key === "i"));
+});
+
+test("stores of different legal entities at one address are one store", () => {
+  assert.equal(addressKey("ИП Ансатов А. Н. г.Караганда ул. Гоголя 75/1 пивоварня"), addressKey("ИП Другой г.Караганда ул.Гоголя 75/1 Пивоварня"));
+  assert.notEqual(addressKey("ИП A г.Павлодар ул.Толстого 90"), addressKey("ИП A г.Павлодар ул.Толстого 91"));
+  assert.equal(addressKey("Отдел IT"), null);
+  const names = new Map([
+    ["a", "ИП BaZZa Logistics г.Караганда ул.Гоголя 57"], ["b", "ИП Ансатов А. Н. г.Караганда ул.Гоголя 57"],
+    ["c", "ИП Ансатов А. Н. г.Караганда ул.Маркса 7"], ["d", "Офис КРГ"]
+  ]);
+  const groups = groupStores(names, (key) => key === "b" ? 100 : 1);
+  assert.equal(groups.get("a")!.key, "b");
+  assert.equal(groups.get("b")!.key, "b");
+  assert.deepEqual(groups.get("a")!.members, ["b", "a"]);
+  assert.equal(groups.get("a")!.name, "ИП Ансатов А. Н. + ИП BaZZa Logistics г.Караганда ул.Гоголя 57");
+  assert.equal(groups.get("c")!.name, "ИП Ансатов А. Н. г.Караганда ул.Маркса 7");
+  assert.equal(groups.get("d")!.key, "d");
 });
