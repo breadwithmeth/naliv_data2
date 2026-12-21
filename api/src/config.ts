@@ -8,6 +8,8 @@ const configSchema = z
     DATABASE_URL: z.string().min(1),
     PGSCHEMA: z.string().min(1).default("raw_1c"),
     APP_SCHEMA: z.string().min(1).default("public"),
+    // Schema with retail history loaded from the old 1C and the gap before PGSCHEMA starts ("" = not used).
+    LEGACY_SCHEMA: z.string().regex(/^([a-z_][a-z0-9_]*)?$/).default("raw_1c_legacy"),
     DB_CONNECTION_LIMIT: z.coerce.number().int().positive().max(50).default(5),
     REPORT_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
     REPORT_CACHE_MAX_MB: z.coerce.number().int().positive().max(1024).default(64),

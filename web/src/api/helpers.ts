@@ -67,3 +67,9 @@ export function turnoverParams(filters: TurnoverRequest): URLSearchParams {
   if (filters.norms) params.set("norms", JSON.stringify(filters.norms));
   return params;
 }
+
+export function salesPlanParams(filters: { month: string; plans?: Record<string, number> }): URLSearchParams {
+  const params = new URLSearchParams({ month: filters.month });
+  if (filters.plans && Object.keys(filters.plans).length) params.set("plans", JSON.stringify(filters.plans));
+  return params;
+}

@@ -2,10 +2,10 @@ import type { CompensationActivityOption, MarketingCompensationReport } from "..
 import type { TurnoverOptions, TurnoverPreview, TurnoverRequest, TurnoverRowDetail } from "../../../api/src/services/turnover-types";
 import { ReportTransfer, authRequest, loadManagementSettings, managementRequest, request, saveManagementSetting } from "./client";
 import { downloadWorkbook } from "./download";
-import { appendReportParams, marketingCompensationParams, turnoverParams, yearComparisonParams } from "./helpers";
+import { appendReportParams, marketingCompensationParams, salesPlanParams, turnoverParams, yearComparisonParams } from "./helpers";
 import type { MarketingCompensationFilters, MarketingCompensationWorkbookFilters, Overview, PresentationReportRequest, ReportDateRange, ReportRequest, SyncHealth, TableProfile, TimeSeriesPoint, User, YearComparisonRequest } from "./types-core";
 import type { AcquiringMetrics, CashArticleMetrics, LossMetrics, LostSalesMetrics, ManagementRequest, MoneyPositionMetrics, PurchasingRecommendations, SourceHealth, StorePerformanceMetrics, StoreStockMetrics, SupplierTermsMetrics } from "./types-management";
-import type { IncomeReport, InventoryReport, MarketingReport, NomenclatureReport, SalesReport, YearComparisonPreview } from "./types-reports";
+import type { IncomeReport, InventoryReport, MarketingReport, NomenclatureReport, SalesPlanReport, SalesPlanRequest, SalesReport, YearComparisonPreview } from "./types-reports";
 
 export const api = {
   login(email: string, password: string) {
@@ -52,6 +52,12 @@ export const api = {
   async yearComparisonWorkbook(filters: YearComparisonRequest, signal?: AbortSignal) {
     const params = yearComparisonParams(filters);
     return downloadWorkbook(`/api/reports/year-comparison.xlsx?${params}`, signal);
+  },
+  salesPlan(filters: SalesPlanRequest, signal?: AbortSignal) {
+    return request<SalesPlanReport>(`/api/reports/sales-plan?${salesPlanParams(filters)}`, { signal, cache: "no-store" });
+  },
+  salesPlanWorkbook(filters: SalesPlanRequest, signal?: AbortSignal) {
+    return downloadWorkbook(`/api/reports/sales-plan.xlsx?${salesPlanParams(filters)}`, signal);
   },
   presentationReportWorkbook(filters: PresentationReportRequest, signal?: AbortSignal) {
     const params = new URLSearchParams({

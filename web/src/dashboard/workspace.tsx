@@ -13,7 +13,7 @@ export const pageMeta: Record<AppPage, { label: string; title: string; descripti
 
 export const workspaceViews: Record<AppPage, readonly WorkspaceView[]> = {
   home: [{ key: "summary", label: "Сводка" }, { key: "rules", label: "Правила контроля" }],
-  sales: [{ key: "summary", label: "Динамика" }, { key: "products", label: "Товары" }, { key: "activity", label: "Время покупок" }, { key: "comparison", label: "Сравнение годов" }],
+  sales: [{ key: "summary", label: "Динамика" }, { key: "products", label: "Товары" }, { key: "activity", label: "Время покупок" }, { key: "comparison", label: "Сравнение годов" }, { key: "plan", label: "План продаж" }],
   stores: [{ key: "performance", label: "Результаты магазинов" }, { key: "losses", label: "Списания и недостачи" }, { key: "lost-sales", label: "Упущенные продажи" }, { key: "productivity", label: "Дополнительные показатели" }],
   stock: [{ key: "inventory", label: "Остатки" }, { key: "turnover", label: "Оборачиваемость" }, { key: "purchasing", label: "К закупке" }, { key: "assortment", label: "Ассортимент" }, { key: "store-stock", label: "По магазинам" }],
   finance: [{ key: "money", label: "Деньги" }, { key: "cash", label: "Кассовые операции" }, { key: "cards", label: "Оплата картой" }, { key: "profit", label: "Доходность" }, { key: "payments", label: "Плановые платежи" }, { key: "suppliers", label: "Поставщики" }, { key: "projects", label: "Развитие" }],
@@ -22,7 +22,7 @@ export const workspaceViews: Record<AppPage, readonly WorkspaceView[]> = {
 };
 
 export const dateIndependentViews: Record<string, true> = {
-  "home:rules": true, "stores:productivity": true,
+  "home:rules": true, "sales:plan": true, "stores:productivity": true,
   "finance:payments": true, "finance:projects": true,
   "admin:settings": true, "admin:sync": true
 };

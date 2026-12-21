@@ -11,6 +11,7 @@ import { UnavailableMetricPanel } from "./shared";
 import { ObligationDirectory, ProjectDirectory } from "./directories";
 import { StorePerformanceDashboard, ManagementDashboard } from "./ManagementDashboard";
 import { SalesReports } from "./SalesReports";
+import { SalesPlan } from "./SalesPlan";
 import { IncomeReports } from "./IncomeReports";
 import { InventoryReports } from "./InventoryReports";
 import { NomenclatureReports } from "./NomenclatureReports";
@@ -34,6 +35,7 @@ export function OwnerHome({ dateRange, onNavigate }: { dateRange: DateRangeValue
 }
 
 export function SalesWorkspace({ dateRange, view }: { dateRange: DateRangeValue; view: string }) {
+  if (view === "plan") return <SalesPlan />;
   return view === "comparison" ? <YearComparisonExport dateRange={dateRange} /> : <SalesReports dateRange={dateRange} view={view} />;
 }
 

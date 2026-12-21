@@ -1,0 +1,75 @@
+import ExcelJS from "exceljs";
+import type { Writable } from "node:stream";
+import type { SalesPlanReport } from "./build.js";
+
+const money = "#,##0";
+const percent = "0.00%";
+const bold = { bold: true } as const;
+const head: Partial<ExcelJS.Style> = { font: bold, fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE8EBF0" } }, alignment: { vertical: "middle", horizontal: "center", wrapText: true } };
+
+const sourceLabel = { store: "по магазину", network: "по сети", none: "нет данных" } as const;
+const planLabel = { computed: "расчёт", manual: "вручную", none: "нет базы" } as const;
+
+function styleHeader(row: ExcelJS.Row) { row.eachCell((cell) => { cell.style = head; }); row.height = 32; }
+
+export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Writable): Promise<void> {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "Naliv";
+  const n = report.daysInMonth;
+
+  const summary = workbook.addWorksheet("Сводка", { views: [{ state: "frozen", ySplit: 3, xSplit: 1 }] });
+  summary.addRow([`План продаж на ${report.month}`]).font = { bold: true, size: 14 };
+  summary.addRow([`Доли берутся за ${report.baseMonths.join(", ")}; прирост: ${report.growthWindow.recent.join(", ")} к ${report.growthWindow.prior.join(", ")}`]);
+  styleHeader(summary.addRow(["Магазин", "Базовый месяц", "Продажи базового месяца", "Прирост", "Прирост взят", "План на месяц", "Как получен план", "1–10", "11–20", `21–${n}`, "Примечания"]));
+  for (const s of report.stores) {
+    summary.addRow([s.name, s.baseMonth, s.baseSales, s.growth.used, sourceLabel[s.growth.source], s.plan, planLabel[s.planSource],
+      ...s.periods.map((p) => p.plan), s.notes.join(" ")]);
+  }
+  const first = 4, last = 3 + report.stores.length;
+  const total = summary.addRow(["Итого", "", { formula: `SUM(C${first}:C${last})`, result: report.stores.reduce((a, s) => a + s.baseSales, 0) }, "", "",
+    { formula: `SUM(F${first}:F${last})`, result: report.network.plan }, "",
+    ...[0, 1, 2].map((i) => ({ formula: `SUM(${String.fromCharCode(72 + i)}${first}:${String.fromCharCode(72 + i)}${last})`, result: report.stores.reduce((a, s) => a + s.periods[i]!.plan, 0) })), ""]);
+  total.font = bold;
+  for (const col of ["C", "F", "H", "I", "J"]) summary.getColumn(col).numFmt = money;
+  summary.getColumn("D").numFmt = percent;
+  summary.getColumn("A").width = 46; summary.getColumn("B").width = 12; summary.getColumn("C").width = 18; summary.getColumn("D").width = 10;
+  summary.getColumn("E").width = 14; summary.getColumn("F").width = 18; summary.getColumn("G").width = 16;
+  for (const col of ["H", "I", "J"]) summary.getColumn(col).width = 16;
+  summary.getColumn("K").width = 80;
+
+  const days = workbook.addWorksheet("По дням", { views: [{ state: "frozen", ySplit: 1, xSplit: 1 }] });
+  styleHeader(days.addRow(["Магазин", ...Array.from({ length: n }, (_, i) => i + 1), "1–10", "11–20", `21–${n}`, "Итого"]));
+  for (const s of report.stores) days.addRow([s.name, ...s.days.map((d) => d.plan), ...s.periods.map((p) => p.plan), s.plan]);
+  const totalDays = days.addRow(["Итого", ...report.totalsByDay.map((d) => d.plan),
+    ...[0, 1, 2].map((i) => report.stores.reduce((a, s) => a + s.periods[i]!.plan, 0)), report.network.plan]);
+  totalDays.font = bold;
+  days.getColumn(1).width = 46;
+  for (let c = 2; c <= n + 5; c++) { days.getColumn(c).width = 13; days.getColumn(c).numFmt = money; }
+
+  const shares = workbook.addWorksheet("Доли", { views: [{ state: "frozen", ySplit: 1, xSplit: 1 }] });
+  styleHeader(shares.addRow(["Магазин", "Годы в долях", "1–10", "11–20", `21–${n}`, ...Array.from({ length: n }, (_, i) => `день ${i + 1}`)]));
+  for (const s of report.stores) shares.addRow([s.name, s.shareMonths.join(", "), ...s.periods.map((p) => p.share), ...s.days.map((d) => d.dayShare)]);
+  shares.getColumn(1).width = 46; shares.getColumn(2).width = 26;
+  for (let c = 3; c <= n + 5; c++) { shares.getColumn(c).width = 11; shares.getColumn(c).numFmt = percent; }
+
+  const groups = workbook.addWorksheet("Группы", { views: [{ state: "frozen", ySplit: 1 }], properties: { outlineLevelRow: 6 } });
+  styleHeader(groups.addRow(["Магазин", "Группа / товар", "Продажи базы", "Количество", "Доля", "План"]));
+  for (const s of report.stores) {
+    if (!s.groups.length) continue;
+    const title = groups.addRow([s.name, `Базовый месяц групп: ${s.groupMonth}`, s.groups.filter((g) => g.depth === 0).reduce((a, g) => a + g.revenue, 0), "", 1, s.plan]);
+    title.font = bold;
+    for (const g of s.groups) {
+      const row = groups.addRow(["", g.name, g.revenue, g.qty, g.share, g.plan]);
+      row.getCell(2).alignment = { indent: Math.min(g.depth, 8) };
+      row.outlineLevel = Math.min(g.depth + 1, 7);
+      if (g.folder) row.font = bold;
+    }
+  }
+  groups.getColumn(1).width = 46; groups.getColumn(2).width = 70;
+  groups.getColumn(3).numFmt = money; groups.getColumn(3).width = 16;
+  groups.getColumn(4).numFmt = "#,##0.###"; groups.getColumn(4).width = 14;
+  groups.getColumn(5).numFmt = percent; groups.getColumn(5).width = 10;
+  groups.getColumn(6).numFmt = money; groups.getColumn(6).width = 16;
+
+  await workbook.xlsx.write(output);
+}

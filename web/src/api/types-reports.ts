@@ -380,3 +380,22 @@ export type InventoryReport = {
   slowMoving: InventoryItem[];
   dead: InventoryItem[];
 };
+
+export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; plan: number };
+export type SalesPlanDay = { date: string; day: number; period: 0 | 1 | 2; periodShare: number; dayShare: number; share: number; plan: number };
+export type SalesPlanPeriod = { period: 0 | 1 | 2; fromDay: number; toDay: number; share: number; plan: number };
+export type SalesPlanStore = {
+  key: string; name: string; baseMonth: string; baseSales: number;
+  growth: { coefficient: number | null; recent: number; prior: number; used: number; source: "store" | "network" | "none" };
+  computedPlan: number; plan: number; planSource: "computed" | "manual" | "none";
+  shareMonths: string[]; periods: SalesPlanPeriod[]; days: SalesPlanDay[];
+  groupMonth: string | null; groups: SalesPlanGroup[]; notes: string[];
+};
+export type SalesPlanReport = {
+  month: string; daysInMonth: number; baseMonths: string[];
+  growthWindow: { recent: string[]; prior: string[] };
+  network: { growth: { coefficient: number | null; recent: number; prior: number }; plan: number };
+  totalsByDay: { date: string; plan: number }[];
+  stores: SalesPlanStore[];
+};
+export type SalesPlanRequest = { month: string; plans?: Record<string, number> };
