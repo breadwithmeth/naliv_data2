@@ -7,7 +7,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 import { getMarketingReport, requireMarketingAttribution } from "../services/marketing.js";
 import { compensationPeriodSchema, compensationQuerySchema, compensationWorkbookQuerySchema, getMarketingCompensationActivities } from "../services/marketing-compensation.js";
 import { sendHeavyReport } from "../lib/heavy-reports.js";
-import { businessToday, evaluateCoverage, readReloadReadiness, ReloadIncompleteError } from "../services/reload-readiness.js";
+import { businessToday, evaluateCoverage, getReloadReadiness, readReloadReadiness, ReloadIncompleteError } from "../services/reload-readiness.js";
 import { getCertifiedRetailCoverage } from "../services/retail-report-coverage.js";
 
 const querySchema = z.object({
@@ -23,7 +23,8 @@ marketingRouter.get(
   "/",
   asyncHandler(async (req, res) => {
     const query = resolveReportRange(querySchema.parse(req.query));
-    const readiness = await readReloadReadiness();
+    // The entry check may use the one-second shared reader; the recheck after computing stays uncached.
+    const readiness = await getReloadReadiness();
     const today = businessToday();
     const from = query.from ?? new Date(readiness.from ?? "2026-06-01");
     const to = query.to ?? new Date(Date.parse(today) + 86_400_000);

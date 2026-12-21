@@ -11,6 +11,8 @@ import { writeYearComparisonWorkbook } from "../services/year-comparison-workboo
 import { getPresentationReport, presentationReportQuerySchema } from "../services/presentation-report.js";
 import type { PresentationReport } from "../services/presentation-report-types.js";
 import { writePresentationReportWorkbook } from "../services/presentation-report-workbook.js";
+import { getSalesPlan, salesPlanQuerySchema, writeSalesPlanWorkbook } from "../services/sales-plan.js";
+import type { SalesPlanReport } from "../services/sales-plan.js";
 
 const querySchema = z.object({
   period: z.enum(["day", "week", "month"]).default("day"),
@@ -82,3 +84,21 @@ reportsRouter.get(
     await writePresentationReportWorkbook(report, res);
   })
 );
+
+// History comes from the legacy schema as well, which the live reload readiness does not describe: no readiness guard.
+reportsRouter.get("/sales-plan", asyncHandler(async (req, res) => {
+  const query = salesPlanQuerySchema.parse(req.query);
+  await sendCachedJson(req, res, ["getSalesPlan", query], () => getSalesPlan(query));
+}));
+
+reportsRouter.get("/sales-plan.xlsx", asyncHandler(async (req, res) => {
+  const query = salesPlanQuerySchema.parse(req.query);
+  const snapshot = await loadCachedJson(req, ["getSalesPlan", query], () => getSalesPlan(query));
+  const report = JSON.parse(snapshot.value) as SalesPlanReport;
+  const filename = `sales-plan_${query.month}.xlsx`;
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Report-Cache", snapshot.status);
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  await writeSalesPlanWorkbook(report, res);
+}));

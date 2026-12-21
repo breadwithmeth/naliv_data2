@@ -1,0 +1,20 @@
+.plan-page { display: grid; gap: 1rem; }
+.plan-page h2 { margin: 0.5rem 0 0; font-size: 1.15rem; }
+.plan-page h3 { margin: 1.25rem 0 0.25rem; font-size: 1rem; }
+.plan-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
+.plan-controls label { display: grid; gap: 0.25rem; font-size: 0.85rem; }
+.plan-controls input[type="month"] { padding: 0.4rem 0.5rem; }
+.plan-controls button, .plan-actions button, .plan-depth button {
+  display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.45rem 0.8rem; cursor: pointer;
+  border: 1px solid #c9d1dc; border-radius: 6px; background: #fff; font: inherit;
+}
+.plan-controls button:disabled { opacity: 0.6; cursor: wait; }
+.plan-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.plan-depth { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.5rem 0; }
+.plan-depth button.active { background: #1f2937; color: #fff; border-color: #1f2937; }
+.plan-input { width: 9rem; padding: 0.3rem 0.4rem; text-align: right; border: 1px solid #c9d1dc; border-radius: 4px; font: inherit; }
+.plan-page .link-button { border: 0; background: none; padding: 0; font: inherit; color: #1d4ed8; text-align: left; cursor: pointer; }
+.plan-page tr.selected td { background: #eef3fb; }
+.plan-group td { font-weight: 600; }
+.plan-notes { margin: 0.25rem 0 0.75rem; padding-left: 1.2rem; }
+.plan-days { max-width: 40rem; }

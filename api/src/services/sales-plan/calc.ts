@@ -1,0 +1,90 @@
+// Pure arithmetic of the sales plan, mirroring the "Расчет плана продаж" workbook:
+//   plan of a month -> share of three ten-day periods -> share of a day inside its period.
+// Shares are averaged over the same month of previous years ("three yardsticks").
+
+export type DayAmount = { day: number; revenue: number };
+export type BaseMonth = { month: string; days: DayAmount[] };
+export type PeriodIndex = 0 | 1 | 2;
+
+export const periodOf = (day: number): PeriodIndex => day <= 10 ? 0 : day <= 20 ? 1 : 2;
+export const periodRange = (period: PeriodIndex, daysInMonth: number): [number, number] =>
+  period === 0 ? [1, 10] : period === 1 ? [11, 20] : [21, daysInMonth];
+
+export type MonthShares = {
+  /** Months that contributed, in the order given. */
+  usedMonths: string[];
+  /** Share of each ten-day period in the month; sums to 1. */
+  periodShares: [number, number, number];
+  /** Share of each day inside its own period (index day-1); sums to 1 within a period. */
+  dayShares: number[];
+  /** False when no base month had sales, so shares are an even split. */
+  hasBase: boolean;
+};
+
+export function monthLength(month: string): number {
+  const [year, mon] = month.split("-").map(Number) as [number, number];
+  return new Date(Date.UTC(year, mon, 0)).getUTCDate();
+}
+
+export function addMonths(month: string, delta: number): string {
+  const [year, mon] = month.split("-").map(Number) as [number, number];
+  const index = year * 12 + (mon - 1) + delta;
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
+}
+
+export function monthShares(bases: readonly BaseMonth[], daysInMonth: number): MonthShares {
+  const used: { month: string; byDay: Map<number, number>; period: [number, number, number]; total: number }[] = [];
+  for (const base of bases) {
+    const byDay = new Map<number, number>();
+    for (const { day, revenue } of base.days) byDay.set(day, (byDay.get(day) ?? 0) + revenue);
+    const period: [number, number, number] = [0, 0, 0];
+    for (const [day, revenue] of byDay) period[periodOf(day)] += revenue;
+    const total = period[0] + period[1] + period[2];
+    if (total > 0) used.push({ month: base.month, byDay, period, total });
+  }
+  const evenDays = new Array<number>(daysInMonth).fill(0);
+  for (const period of [0, 1, 2] as const) {
+    const [from, to] = periodRange(period, daysInMonth);
+    for (let day = from; day <= to; day++) evenDays[day - 1] = 1 / (to - from + 1);
+  }
+  if (!used.length) {
+    const lengths = [0, 1, 2].map((p) => { const [a, b] = periodRange(p as PeriodIndex, daysInMonth); return b - a + 1; });
+    return { usedMonths: [], periodShares: [lengths[0]! / daysInMonth, lengths[1]! / daysInMonth, lengths[2]! / daysInMonth], dayShares: evenDays, hasBase: false };
+  }
+  const periodShares: [number, number, number] = [0, 0, 0];
+  for (const m of used) for (const p of [0, 1, 2] as const) periodShares[p] += m.period[p] / m.total / used.length;
+  const dayShares = new Array<number>(daysInMonth).fill(0);
+  for (const period of [0, 1, 2] as const) {
+    const [from, to] = periodRange(period, daysInMonth);
+    const raw: number[] = [];
+    for (let day = from; day <= to; day++) {
+      const shares = used.filter((m) => m.period[period] > 0).map((m) => (m.byDay.get(day) ?? 0) / m.period[period]);
+      raw.push(shares.length ? shares.reduce((a, b) => a + b, 0) / shares.length : 0);
+    }
+    const sum = raw.reduce((a, b) => a + b, 0);
+    for (let day = from; day <= to; day++) dayShares[day - 1] = sum > 0 ? raw[day - from]! / sum : 1 / (to - from + 1);
+  }
+  return { usedMonths: used.map((m) => m.month), periodShares, dayShares, hasBase: true };
+}
+
+export type PlanDay = { day: number; period: PeriodIndex; periodShare: number; dayShare: number; share: number; plan: number };
+export type PlanPeriod = { period: PeriodIndex; fromDay: number; toDay: number; share: number; plan: number };
+
+export function allocatePlan(plan: number, shares: MonthShares, daysInMonth: number): { periods: PlanPeriod[]; days: PlanDay[] } {
+  const periods = ([0, 1, 2] as const).map((period) => {
+    const [fromDay, toDay] = periodRange(period, daysInMonth);
+    return { period, fromDay, toDay, share: shares.periodShares[period], plan: plan * shares.periodShares[period] };
+  });
+  const days = Array.from({ length: daysInMonth }, (_, i) => {
+    const day = i + 1, period = periodOf(day), periodShare = shares.periodShares[period], dayShare = shares.dayShares[i]!;
+    return { day, period, periodShare, dayShare, share: periodShare * dayShare, plan: plan * periodShare * dayShare };
+  });
+  return { periods, days };
+}
+
+export type Growth = { coefficient: number | null; recent: number; prior: number };
+
+/** Year-over-year change of the latest months; null when the prior year had no sales. */
+export function growthCoefficient(recent: number, prior: number): Growth {
+  return { coefficient: prior > 0 ? recent / prior - 1 : null, recent, prior };
+}

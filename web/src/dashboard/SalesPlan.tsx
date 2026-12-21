@@ -1,0 +1,151 @@
+import { useEffect, useMemo, useState } from "react";
+import { Download } from "lucide-react";
+import { api } from "../api";
+import type { SalesPlanReport, SalesPlanStore } from "../api";
+import { formatDecimal, formatMoney, formatNumber } from "../format";
+import { FullScreenState } from "./FullScreenState";
+import type { LoadState } from "./types";
+
+const percent = (value: number, digits = 1) => `${formatDecimal(value * 100, digits)}%`;
+const growthSource = { store: "по магазину", network: "по сети", none: "нет данных" } as const;
+const planSource = { computed: "расчёт", manual: "вручную", none: "нет базы" } as const;
+const periodLabel = (from: number, to: number) => `${from}–${to}`;
+
+function nextMonth(): string {
+  const now = new Date();
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function StoreDetail({ store, daysInMonth }: { store: SalesPlanStore; daysInMonth: number }) {
+  const [depth, setDepth] = useState(1);
+  const groups = useMemo(() => store.groups.filter((g) => g.depth <= depth), [store.groups, depth]);
+  return (
+    <div className="plan-detail">
+      {store.notes.length ? <ul className="context-note plan-notes">{store.notes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
+      <h3>Периоды и дни</h3>
+      <p className="context-note">Доли берутся за {store.shareMonths.length ? store.shareMonths.join(", ") : "—"}: доля десятидневки в месяце и доля дня внутри десятидневки усредняются по этим месяцам.</p>
+      <div className="data-table-wrap">
+        <table className="data-table">
+          <thead><tr><th>Период</th><th className="num">Доля месяца</th><th className="num">План, ₸</th></tr></thead>
+          <tbody>{store.periods.map((p) => <tr key={p.period}>
+            <td>{periodLabel(p.fromDay, p.toDay)}</td><td className="num">{percent(p.share, 2)}</td><td className="num">{formatMoney(p.plan)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <div className="data-table-wrap">
+        <table className="data-table plan-days">
+          <thead><tr><th>День</th><th className="num">Доля в периоде</th><th className="num">Доля месяца</th><th className="num">План, ₸</th></tr></thead>
+          <tbody>{store.days.map((d) => <tr key={d.date}>
+            <td>{d.day}</td><td className="num">{percent(d.dayShare, 2)}</td><td className="num">{percent(d.share, 2)}</td><td className="num">{formatMoney(d.plan)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <h3>План по группам{store.groupMonth ? ` — доли продаж за ${store.groupMonth}` : ""}</h3>
+      {store.groups.length ? <>
+        <div className="plan-depth" role="group" aria-label="Глубина групп">
+          {[1, 2, 3, 99].map((d) => <button key={d} type="button" className={depth === d ? "active" : ""} onClick={() => setDepth(d)}>{d === 99 ? "До товаров" : `Уровней: ${d + 1}`}</button>)}
+        </div>
+        <div className="data-table-wrap">
+          <table className="data-table">
+            <thead><tr><th>Группа / товар</th><th className="num">Продажи базы, ₸</th><th className="num">Кол-во</th><th className="num">Доля</th><th className="num">План, ₸</th></tr></thead>
+            <tbody>{groups.map((g, i) => <tr key={`${g.key}-${i}`} className={g.folder ? "plan-group" : undefined}>
+              <td style={{ paddingLeft: `${0.75 + g.depth * 1.1}rem` }}>{g.name}</td>
+              <td className="num">{formatMoney(g.revenue)}</td><td className="num">{formatNumber(Math.round(g.qty))}</td>
+              <td className="num">{percent(g.share, 2)}</td><td className="num">{formatMoney(g.plan)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      </> : <p className="context-note">Нет продаж для разбивки по группам.</p>}
+      <p className="context-note">Всего дней в месяце: {daysInMonth}.</p>
+    </div>
+  );
+}
+
+export function SalesPlan() {
+  const [month, setMonth] = useState(nextMonth);
+  const [overrides, setOverrides] = useState<Record<string, number>>({});
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [state, setState] = useState<LoadState<SalesPlanReport>>({ status: "idle" });
+  const [selected, setSelected] = useState<string | null>(null);
+  const [download, setDownload] = useState<{ status: "idle" | "loading" | "error"; error?: string }>({ status: "idle" });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setState((previous) => ({ status: "loading", data: previous.data }));
+    api.salesPlan({ month, plans: overrides }, controller.signal)
+      .then((data) => { setState({ status: "success", data }); setSelected((key) => key && data.stores.some((s) => s.key === key) ? key : data.stores[0]?.key ?? null); })
+      .catch((caught: unknown) => { if (!controller.signal.aborted) setState({ status: "error", error: caught instanceof Error ? caught.message : "Не удалось рассчитать план" }); });
+    return () => controller.abort();
+  }, [month, overrides]);
+
+  async function downloadExcel() {
+    setDownload({ status: "loading" });
+    try {
+      const result = await api.salesPlanWorkbook({ month, plans: overrides });
+      const url = URL.createObjectURL(result.blob);
+      const link = document.createElement("a");
+      link.href = url; link.download = result.filename; document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      setDownload({ status: "idle" });
+    } catch (caught) {
+      setDownload({ status: "error", error: caught instanceof Error ? caught.message : "Не удалось скачать файл" });
+    }
+  }
+
+  function applyOverrides() {
+    const next: Record<string, number> = {};
+    for (const [key, text] of Object.entries(draft)) {
+      const value = Number(text.replace(/\s/g, "").replace(",", "."));
+      if (text.trim() !== "" && Number.isFinite(value) && value >= 0) next[key] = value;
+    }
+    setOverrides(next);
+  }
+
+  const report = state.data;
+  const store = report?.stores.find((s) => s.key === selected) ?? null;
+  return (
+    <section className="plan-page" aria-label="План продаж">
+      <div className="plan-controls">
+        <label>Месяц плана <input type="month" value={month} onChange={(event) => { if (event.target.value) { setMonth(event.target.value); setOverrides({}); setDraft({}); } }} /></label>
+        <button type="button" onClick={downloadExcel} disabled={download.status === "loading" || !report}><Download size={16} />{download.status === "loading" ? "Готовим файл…" : "Скачать Excel"}</button>
+      </div>
+      {download.status === "error" ? <div className="empty-state" role="alert">{download.error}</div> : null}
+      {state.status === "loading" && !report ? <FullScreenState title="Считаем план" compact /> : null}
+      {state.status === "error" ? <div className="empty-state" role="alert">{state.error}</div> : null}
+      {report ? <>
+        <p className="context-note">
+          План месяца = продажи {report.baseMonths[0]} × (1 + прирост). Прирост — продажи {report.growthWindow.recent.join(", ")} к тем же месяцам годом раньше.
+          Доли десятидневок и дней усредняются за {report.baseMonths.join(", ")}. План по сети: <strong>{formatMoney(report.network.plan)} ₸</strong>
+          {report.network.growth.coefficient !== null ? <>; прирост сети {percent(report.network.growth.coefficient)}</> : null}.
+          {state.status === "loading" ? " Пересчитываем…" : ""}
+        </p>
+        <div className="data-table-wrap">
+          <table className="data-table">
+            <thead><tr>
+              <th>Магазин</th><th className="num">Продажи {report.baseMonths[0]}, ₸</th><th className="num">Прирост</th><th>Прирост</th>
+              <th className="num">План на месяц, ₸</th><th>Источник</th><th className="num">Свой план, ₸</th>
+              {["1–10", "11–20", `21–${report.daysInMonth}`].map((label) => <th className="num" key={label}>{label}</th>)}
+            </tr></thead>
+            <tbody>{report.stores.map((s) => <tr key={s.key} className={s.key === selected ? "selected" : undefined}>
+              <td><button type="button" className="link-button" onClick={() => setSelected(s.key)}>{s.name}</button></td>
+              <td className="num">{formatMoney(s.baseSales)}</td>
+              <td className="num">{percent(s.growth.used)}</td><td>{growthSource[s.growth.source]}</td>
+              <td className="num"><strong>{formatMoney(s.plan)}</strong></td><td>{planSource[s.planSource]}</td>
+              <td className="num"><input className="plan-input" inputMode="decimal" aria-label={`Свой план: ${s.name}`} placeholder={formatMoney(s.computedPlan)}
+                value={draft[s.key] ?? (overrides[s.key] !== undefined ? String(overrides[s.key]) : "")}
+                onChange={(event) => setDraft((d) => ({ ...d, [s.key]: event.target.value }))}
+                onKeyDown={(event) => { if (event.key === "Enter") applyOverrides(); }} /></td>
+              {s.periods.map((p) => <td className="num" key={p.period}>{formatMoney(p.plan)}</td>)}
+            </tr>)}</tbody>
+          </table>
+        </div>
+        <div className="plan-actions">
+          <button type="button" onClick={applyOverrides}>Пересчитать со своими планами</button>
+          {Object.keys(overrides).length ? <button type="button" onClick={() => { setOverrides({}); setDraft({}); }}>Сбросить свои планы</button> : null}
+        </div>
+        {store ? <><h2>{store.name}</h2><StoreDetail store={store} daysInMonth={report.daysInMonth} /></> : null}
+      </> : null}
+    </section>
+  );
+}

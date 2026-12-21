@@ -1,0 +1,401 @@
+import type { ReloadCoverage, SalesPeriod } from "./types-core";
+
+export type YearComparisonPreview = {
+  periods: {
+    current: { from: string; to: string };
+    previous: { from: string; to: string };
+  };
+  stores: Array<{
+    key: string;
+    name: string;
+    city: string;
+    sourceStoreKeys: string[];
+    comparableByActivity: boolean;
+  }>;
+  coverage: Array<{
+    period: "current" | "previous";
+    coveredDays: number;
+    expectedDays: number;
+    receiptCount: number;
+    status: "observed" | "partial" | "empty";
+    dateFrom: string | null;
+    dateTo: string | null;
+    reloadCoverage: ReloadCoverage;
+  }>;
+  quality: Array<{
+    period: "current" | "previous";
+    headerRevenue: number | null;
+    lineRevenue: number | null;
+    difference: number | null;
+    unvaluedQuantity: number;
+    unvaluedRevenue: number | null;
+  }>;
+};
+export type SalesReport = {
+  period: SalesPeriod;
+  reloadCoverage: ReloadCoverage;
+  summary: {
+    dateFrom: string | null;
+    dateTo: string | null;
+    grossRevenue: number;
+    returns: number;
+    revenue: number;
+    orderCount: number;
+    returnCount: number;
+    avgCheck: number | null;
+    avgItemsPerCheck: number;
+    reportCount: number;
+    coveredDays: number;
+    expectedDays: number | null;
+    checkCoveragePct: number | null;
+    checkStatus: "ready" | "partial";
+  };
+  revenueSeries: Array<{
+    bucket: string;
+    grossRevenue: number;
+    returns: number;
+    revenue: number;
+    orderCount: number;
+    returnCount: number;
+    avgCheck: number | null;
+    avgItemsPerCheck: number;
+  }>;
+  composition: Array<{
+    itemKey: string;
+    itemName: string;
+    quantity: number;
+    revenue: number;
+    checkCount: number;
+    checkSharePct: number;
+  }>;
+  heatmap: {
+    days: string[];
+    hours: number[];
+    stores: Array<{
+      key: string;
+      name: string;
+      revenue: number;
+      orderCount: number;
+    }>;
+    cells: Array<{
+      day: string;
+      storeKey: string;
+      hour: number;
+      revenue: number;
+      orderCount: number;
+      intensity: number;
+    }>;
+  };
+  reconciliation: {
+    checkRevenue: number;
+    retailReportRevenue: number;
+    difference: number | null;
+    comparable: boolean;
+    retailReportDays: number;
+    retailReportCoveragePct: number;
+    linkedCheckCount: number;
+    loadedCheckCount: number;
+    linkedCheckPct: number;
+  };
+  source: "Document_ЧекККМ";
+};
+
+export type IncomeReport = {
+  period: SalesPeriod;
+  reloadCoverage: ReloadCoverage;
+  summary: {
+    dateFrom: string | null;
+    dateTo: string | null;
+    soldQty: number;
+    revenue: number;
+    cost: number;
+    grossProfit: number;
+    marginPct: number | null;
+    losses: number;
+    grossProfitAfterLoss: number;
+    marginAfterLossPct: number | null;
+    costCoveragePct: number;
+    unvaluedRevenue: number;
+  };
+  incomeSeries: Array<{
+    bucket: string;
+    soldQty: number;
+    revenue: number;
+    cost: number;
+    grossProfit: number;
+    marginPct: number | null;
+    losses: number;
+    grossProfitAfterLoss: number;
+    marginAfterLossPct: number | null;
+    costCoveragePct: number;
+  }>;
+  stores: Array<{
+    key: string;
+    name: string;
+    soldQty: number;
+    revenue: number;
+    cost: number;
+    grossProfit: number;
+    marginPct: number | null;
+    losses: number;
+    grossProfitAfterLoss: number;
+    marginAfterLossPct: number | null;
+  }>;
+  items: Array<{
+    key: string;
+    name: string;
+    soldQty: number;
+    revenue: number;
+    cost: number;
+    grossProfit: number;
+    marginPct: number | null;
+  }>;
+  storeItems: Array<{
+    storeKey: string;
+    storeName: string;
+    itemKey: string;
+    itemName: string;
+    soldQty: number;
+    revenue: number;
+    cost: number;
+    grossProfit: number;
+    marginPct: number | null;
+  }>;
+};
+
+export type ItemAnalysis = {
+  key: string;
+  name: string;
+  qty: number;
+  revenue: number;
+  cost: number | null;
+  grossProfit: number | null;
+  marginPct: number | null;
+  costAvailable: boolean;
+  unvaluedRevenue: number;
+  abcClass: string;
+  xyzClass: string;
+  cvPct: number;
+  salesVelocity: number;
+  daysWithSales: number;
+  daysWithoutSales: number;
+  firstSaleDate: string | null;
+  lastSaleDate: string | null;
+  ageCategory: "new" | "regular" | "old";
+  revenuePct: number;
+};
+
+export type ExitProductReason =
+  | "no_sales"
+  | "dead_stock"
+  | "slow_moving"
+  | "overstock";
+
+export type ExitProduct = {
+  key: string;
+  name: string;
+  stockQty: number;
+  reservedQty: number;
+  availableQty: number;
+  warehouseCount: number;
+  recentSoldQty: number;
+  recentRevenue: number;
+  dailySalesRate: number;
+  daysOfStock: number | null;
+  stockCost: number | null;
+  frozenStockCost: number | null;
+  costAvailable: boolean;
+  lastSaleDate: string | null;
+  lastPurchaseDate: string | null;
+  stockPeriod: string | null;
+  daysSinceLastSale: number | null;
+  daysSinceLastPurchase: number | null;
+  reason: ExitProductReason;
+};
+
+export type NomenclatureReport = {
+  period: SalesPeriod;
+  items: ItemAnalysis[];
+  exitItems: ExitProduct[];
+  exitSummary: {
+    totalItems: number;
+    stockQty: number;
+    stockCost: number;
+    frozenStockCost: number;
+    unvaluedQty: number;
+    costCoveragePct: number;
+    noSalesCount: number;
+    deadStockCount: number;
+    slowMovingCount: number;
+    overstockCount: number;
+    stockPeriod: string | null;
+  };
+  totalDays: number;
+  costCoveragePct: number;
+  unvaluedRevenue: number;
+  methodology: {
+    returnsIncluded: boolean;
+    calendarDaysIncluded: boolean;
+    frozenStockTargetDays: number;
+    costHierarchy: string;
+  };
+};
+
+export type MarketingPromotionItem = {
+  key: string;
+  name: string;
+  reportCount: number;
+  lineCount: number;
+  quantity: number;
+  revenue: number;
+  listRevenue: number;
+  discountAmount: number;
+  discountPct: number;
+  avgPrice: number;
+};
+
+export type MarketingPromotionStore = {
+  key: string;
+  name: string;
+  reportCount: number;
+  lineCount: number;
+  quantity: number;
+  itemCount: number;
+  revenue: number;
+  listRevenue: number;
+  discountAmount: number;
+  discountPct: number;
+  avgCheck: number;
+  items: MarketingPromotionItem[];
+};
+
+export type MarketingPromotion = {
+  key: string;
+  name: string;
+  number: string | null;
+  status: "active" | "finished" | "upcoming";
+  startsOn: string | null;
+  endsOn: string | null;
+  discountPctMin: number;
+  discountPctMax: number;
+  reportCount: number;
+  lineCount: number;
+  quantity: number;
+  itemCount: number;
+  assortmentSize: number;
+  storeCount: number;
+  revenue: number;
+  listRevenue: number;
+  discountAmount: number;
+  avgCheck: number;
+  revenuePerDiscount: number;
+  stores: MarketingPromotionStore[];
+};
+
+export type MarketingStore = {
+  key: string;
+  name: string;
+  totalReports: number;
+  totalRevenue: number;
+  promoReports: number;
+  promoRevenue: number;
+  promoDiscountAmount: number;
+  promoQuantity: number;
+  promoItemCount: number;
+  promotionCount: number;
+  promoSharePct: number;
+};
+
+export type MarketingReport = {
+  period: SalesPeriod;
+  reloadCoverage: ReloadCoverage & { from: string; toExclusive: string };
+  summary: {
+    totalRevenue: number;
+    totalReports: number;
+    promoRevenue: number;
+    promoListRevenue: number;
+    promoDiscountAmount: number;
+    promoQuantity: number;
+    promoReportCount: number;
+    promoLineCount: number;
+    promoItemCount: number;
+    promoStoreCount: number;
+    promotionCount: number;
+    promotionWithSalesCount: number;
+    activePromotionCount: number;
+    promoSharePct: number;
+    avgDiscountPct: number;
+    avgCheck: number;
+    revenuePerDiscount: number;
+  };
+  promotions: MarketingPromotion[];
+  stores: MarketingStore[];
+};
+
+export type InventoryItem = {
+  key: string;
+  name: string;
+  totalPurchased: number;
+  totalSold: number;
+  stockQty: number;
+  negativeStockQty: number;
+  reservedQty: number;
+  availableQty: number;
+  warehouseCount: number;
+  recentSoldQty: number;
+  recentDaysActive: number;
+  dailySalesRate: number;
+  daysOfStock: number | null;
+  depletionDays: number | null;
+  stockCost: number;
+  costAvailable: boolean;
+  stockRetailValue: number;
+  lastSaleDate: string | null;
+  lastPurchaseDate: string | null;
+  stockPeriod: string | null;
+  daysSinceLastSale: number | null;
+  category: "out_of_stock" | "overstock" | "slow_moving" | "dead" | "normal";
+};
+
+export type InventoryReport = {
+  period: SalesPeriod;
+  summary: {
+    totalItems: number;
+    itemsWithStock: number;
+    totalStockCost: number;
+    totalStockRetail: number;
+    outOfStockCount: number;
+    overstockCount: number;
+    slowMovingCount: number;
+    deadCount: number;
+    reservedQty: number;
+    negativeStockQty: number;
+    unvaluedQty: number;
+    costCoveragePct: number;
+    stockPeriod: string | null;
+  };
+  items: InventoryItem[];
+  outOfStock: InventoryItem[];
+  overstock: InventoryItem[];
+  slowMoving: InventoryItem[];
+  dead: InventoryItem[];
+};
+
+export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; plan: number };
+export type SalesPlanDay = { date: string; day: number; period: 0 | 1 | 2; periodShare: number; dayShare: number; share: number; plan: number };
+export type SalesPlanPeriod = { period: 0 | 1 | 2; fromDay: number; toDay: number; share: number; plan: number };
+export type SalesPlanStore = {
+  key: string; name: string; memberKeys: string[]; baseMonth: string; baseSales: number;
+  growth: { coefficient: number | null; recent: number; prior: number; used: number; source: "store" | "network" | "none" };
+  computedPlan: number; plan: number; planSource: "computed" | "manual" | "none";
+  shareMonths: string[]; periods: SalesPlanPeriod[]; days: SalesPlanDay[];
+  groupMonth: string | null; groups: SalesPlanGroup[]; notes: string[];
+};
+export type SalesPlanReport = {
+  month: string; daysInMonth: number; baseMonths: string[];
+  growthWindow: { recent: string[]; prior: string[] };
+  network: { growth: { coefficient: number | null; recent: number; prior: number }; plan: number };
+  totalsByDay: { date: string; plan: number }[];
+  stores: SalesPlanStore[];
+};
+export type SalesPlanRequest = { month: string; plans?: Record<string, number> };
