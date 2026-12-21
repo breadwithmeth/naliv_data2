@@ -204,7 +204,7 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
         "document_zakaz_postavschiku (ref_key text, date timestamp, magazin_key text, sklad_key text, deletion_mark boolean, posted boolean, zakryt boolean, data_postupleniya timestamp)",
         "document_zakaz_postavschiku_tovary (\"_parent_ref_key\" text, nomenklatura_key text, kolichestvo numeric)",
         "document_postuplenie_tovarov (ref_key text, date timestamp, deletion_mark boolean, posted boolean, zakaz_postavschiku_key text, magazin_key text, sklad_key text)",
-        "document_postuplenie_tovarov_tovary (\"_parent_ref_key\" text, nomenklatura_key text, kolichestvo numeric)",
+        "document_postuplenie_tovarov_tovary (\"_parent_ref_key\" text, nomenklatura_key text, kolichestvo numeric, summa numeric)",
         "document_chek_kkm (ref_key text, date timestamp, deletion_mark boolean, posted boolean, magazin_key text, otchet_o_roznichnyh_prodazhah_key text)",
         "document_chek_kkm_tovary (\"_parent_ref_key\" text, nomenklatura_key text, shtrihkod text)"
       ];
@@ -857,6 +857,72 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
           await tx.$executeRawUnsafe("rollback to savepoint certified_empty_sales");
           await tx.$executeRawUnsafe("release savepoint certified_empty_sales");
         }
+      });
+      await t.test("a shift closed on the next day covers its day only when every cheque belongs to a report of D or D+1", async () => {
+        const certified = {
+          status: "reloading" as const, from: "2026-06-01", toExclusive: "2026-08-04",
+          completedJobs: 1, totalJobs: 2, sources: [], databaseBytes: 1, pauseAtBytes: 9_000_000_000,
+          binding: "turnover-fixture",
+          returnPriceIntervals: [],
+          coverageSources: (["retail", "receipts"] as const).map((key) => ({
+            source: { key, entity: key === "retail" ? "Document_ОтчетОРозничныхПродажах" : "Document_ЧекККМ",
+              kind: "dated" as const, tables: [key === "retail" ? "document_otchet_o_roznichnyh_prodazhah" : "document_chek_kkm"],
+              floor: "2026-06-01", required: true },
+            intervals: [{ from: "2026-06-01", to: "2026-08-04" }]
+          }))
+        };
+        const reader = async () => certified;
+        const lateWarning = /Смена закрыта на следующий день/;
+        const unclosedWarning = /чеки.*нет.*розничного отчёта/i;
+        const s2Sales = async () => {
+          const report = await getTurnoverReport({ ...params, store: [], sku: "i1" }, reader);
+          return { quantity: report.rows.find((value) => value.storeKey === "key:s2")!.periodSales.quantity, warnings: report.warnings };
+        };
+        const scenario = async (name: string, statements: string[], expectKnown: boolean) => {
+          await tx.$executeRawUnsafe(`savepoint ${name}`);
+          try {
+            for (const statement of statements) await tx.$executeRawUnsafe(statement);
+            const { quantity, warnings } = await s2Sales();
+            if (expectKnown) {
+              assert.equal(quantity, 0, `${name}: the covered day carries no sales`);
+              assert.ok(warnings.some((warning) => lateWarning.test(warning)), `${name}: late closing is disclosed`);
+              assert.ok(!warnings.some((warning) => unclosedWarning.test(warning)), `${name}: no unclosed-shift warning`);
+            } else {
+              assert.equal(quantity, null, `${name}: an open or lost shift stays unknown, never zero`);
+              assert.ok(warnings.some((warning) => unclosedWarning.test(warning)), `${name}: unclosed shift warning stays`);
+              assert.ok(!warnings.some((warning) => lateWarning.test(warning)), `${name}: no late-closing claim`);
+            }
+          } finally {
+            await tx.$executeRawUnsafe(`rollback to savepoint ${name}`);
+            await tx.$executeRawUnsafe(`release savepoint ${name}`);
+          }
+        };
+        const noReport = (day: string) => `delete from document_otchet_o_roznichnyh_prodazhah where date='${day}' and magazin_key='s2'`;
+        const cheque = (ref: string, at: string, link: string | null) =>
+          `insert into document_chek_kkm values ('${ref}','${at}',false,true,'s2',${link ? `'${link}'` : "null"})`;
+        await scenario("late_closed_d1", [
+          noReport("2026-08-02"),
+          cheque("late-1", "2026-08-02 09:10", "rr-s2-2026-08-03"),
+          cheque("late-2", "2026-08-02 23:32", "rr-s2-2026-08-03")
+        ], true);
+        await scenario("late_closed_d2", [
+          noReport("2026-08-01"),
+          cheque("late-3", "2026-08-01 12:00", "rr-s2-2026-08-03")
+        ], false);
+        await scenario("late_closed_partly_unlinked", [
+          noReport("2026-08-02"),
+          cheque("late-4", "2026-08-02 09:10", "rr-s2-2026-08-03"),
+          cheque("late-5", "2026-08-02 20:00", null)
+        ], false);
+        await scenario("late_closed_missing_report", [
+          noReport("2026-08-02"),
+          cheque("late-6", "2026-08-02 09:10", "no-such-report")
+        ], false);
+        await scenario("late_closed_unposted_report", [
+          noReport("2026-08-02"),
+          "insert into document_otchet_o_roznichnyh_prodazhah values ('late-unposted','2026-08-03 06:00','s2',false,false)",
+          cheque("late-7", "2026-08-02 09:10", "late-unposted")
+        ], false);
       });
       await t.test("idle closing stock requires verified, scoped absence of retail and incoming goods lines", async () => {
         await tx.$executeRawUnsafe("savepoint idle_stock_activity");

@@ -140,6 +140,8 @@ type SourceContext = {
   batchSkus: string[];
   idleStockActivity: [sku: string | null, headerStore: string | null, warehouseStore: string | null][];
   salesDays: [store: string, date: string][]; receiptDays: [store: string, date: string][];
+  /** Shop days covered only because their shift was closed on the next day (see `lateClosedDaysSql`). */
+  lateClosedDays?: [store: string, date: string][];
   bounds: { firstStock: string | null; lastStock: string | null; firstSales: string | null; lastSales: string | null };
 };
 type CatalogSkuScope = { selected: string[] | null; blocked: ReadonlySet<string> };
@@ -227,6 +229,27 @@ async function loadStoreDirectory(to?: string, db: SourceClient = prisma): Promi
     stores: stores.map((store) => ({ key: store.key, name: store.name ?? store.key })),
     active: new Set(active.map((store) => store.key))
   };
+}
+
+/**
+ * Shop days whose shift was closed late. 1C dates a retail report (and the shift closing) by the moment it is
+ * formed, and a shift lasts at most 24 hours, so a shop day D may legitimately have no report dated D when its
+ * cheques were closed the next morning. A day counts as covered only when EVERY posted cheque of D is linked to a
+ * posted report formed on D or on D+1: a later closing, a missing link or a report outside the loaded window
+ * (`report_headers`) keeps the day unknown, because that is an open or lost shift, not a late one. Sales stay on the
+ * report's own date; the covered day itself carries no sales. Needs the `report_headers` CTE.
+ */
+function lateClosedDaysSql(
+  checks: Prisma.Sql, storeKey: Prisma.Sql, storeFilter: Prisma.Sql, from: string, to: string
+): Prisma.Sql {
+  return Prisma.sql`
+    select ${storeKey} as store_key, d.date::date as day
+    from ${checks} d
+    left join report_headers rh on rh.ref_key = d.otchet_o_roznichnyh_prodazhah_key
+    where d.posted = true and d.deletion_mark is not true
+      and d.date >= ${from}::timestamp and d.date < ${to}::timestamp and ${storeFilter}
+    group by 1, 2
+    having bool_and(rh.ref_key is not null and rh.date::date >= d.date::date and rh.date::date <= d.date::date + 1)`;
 }
 
 const warehouseCondition = (warehouse: string | undefined, expression: Prisma.Sql) =>
@@ -337,11 +360,13 @@ function idleWindowSourceQuery(
       select r.ref_key, r.date, r.magazin_key from ${reports} r
       where r.posted = true and r.deletion_mark is not true and r.date < ${params.from}::timestamp
     ),
+    late_closed_days as (${lateClosedDaysSql(table("document_chek_kkm"), kkmStore, storeIn(kkmStore), earliest, params.from)}),
     sales_coverage as (
       select coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key, r.date::date as day
       from report_headers r where r.date >= ${earliest}::timestamp
       union ${movementDays(saleLines)}
       union ${movementDays(returnLines)}
+      union select store_key, day from late_closed_days
     ),
     receipt_days as (
       select distinct ${kkmStore} as store_key, d.date::date as day
@@ -418,11 +443,17 @@ function turnoverSourceQuery(
       where d.posted = true and d.deletion_mark is not true and d.zakryt is not true
         and d.date < ${params.to}::timestamp and ${storeCondition(orderStore)} and ${scopeWarehouse(Prisma.sql`d.sklad_key`)}
     ` : undefined;
+    const kkmStore = Prisma.sql`coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN})`;
     return Prisma.sql`
     with ${headerCtes},
+    late_closed_days as (${lateClosedDaysSql(
+      table("document_chek_kkm"), kkmStore, storeCondition(kkmStore), salesFrom, sourceTo
+    )}),
     sales_coverage as (
       select coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key,
         r.date::date as day from report_headers r
+      union
+      select store_key, day from late_closed_days
       union
       select ${movementStore}, r.date::date
       from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key
@@ -437,12 +468,11 @@ function turnoverSourceQuery(
         and ${scopeWarehouse(Prisma.sql`l.sklad_key`)} and ${storeCondition(movementStore)}
     ),
     receipt_days as (
-      select distinct coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key,
-        d.date::date as day
+      select distinct ${kkmStore} as store_key, d.date::date as day
       from ${table("document_chek_kkm")} d
       where d.posted = true and d.deletion_mark is not true
         and d.date >= ${salesFrom}::timestamp and d.date < ${sourceTo}::timestamp
-        and ${storeCondition(Prisma.sql`coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN})`)}
+        and ${storeCondition(kkmStore)}
     )
     select jsonb_build_object(
       'batchSkus', ${candidates ? Prisma.sql`coalesce((select jsonb_agg(sku order by sku)
@@ -456,6 +486,10 @@ function turnoverSourceQuery(
       'idleStockActivity', ${idleStockActivity},
       'salesDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD'))) from sales_coverage where day >= ${salesFrom}::date), '[]'::jsonb),
       'receiptDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD'))) from receipt_days), '[]'::jsonb),
+      'lateClosedDays', coalesce((select jsonb_agg(jsonb_build_array(l.store_key, to_char(l.day, 'YYYY-MM-DD')))
+        from late_closed_days l where l.day >= ${salesFrom}::date and not exists (
+          select 1 from report_headers r where r.date::date = l.day
+            and coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) = l.store_key)), '[]'::jsonb),
       'bounds', jsonb_build_object(
         'firstStock', (select to_char(min(balance_period)::date - 1, 'YYYY-MM-DD') from ${balances}),
         'lastStock', (select to_char(max(balance_period)::date - 1, 'YYYY-MM-DD') from ${balances}),
@@ -1177,6 +1211,11 @@ async function buildTurnoverReport<O extends Output>(
   const { byStore: activityByStore, network: activityInNetwork } = certifyIdleStock
     ? indexIdleActivity(source.idleStockActivity, storeIndex, selectedStoreKeys)
     : { byStore: new Map<string | null, Set<string | null>>(), network: new Set<string | null>() };
+  const lateClosedShiftDays = new Set<string>();
+  for (const [sourceStore, date] of source.lateClosedDays ?? []) {
+    const store = storeIndex.bySource.get(sourceStore) ?? sourceStore;
+    if (date >= params.from && date < params.to && selectedStoreKeys.has(store)) lateClosedShiftDays.add(`${store}|${date}`);
+  }
   source.salesDays.length = source.receiptDays.length = source.idleStockActivity.length = 0;
   const unassignedActivity = activityByStore.get(null);
   const certifiedEmptyDays = new Map<string, boolean>();
@@ -1714,6 +1753,7 @@ async function buildTurnoverReport<O extends Output>(
   if (!snapshots.has(params.from)) warningSet.add("Нет снимка точно на начало периода; начальные остатки неизвестны.");
   if (missingPeriodSales) warningSet.add("Не во все дни выбранного периода есть проведённый розничный отчёт магазина либо подтверждение пустого дня по отчётам и чекам; продажи соответствующих строк — н/д, а не ноль.");
   if (!standardQuantity && missingWindowSales) warningSet.add("Часть окон 7/14/30 дней не покрыта историей розничных отчётов; сравнение этих окон недоступно.");
+  if (lateClosedShiftDays.size) warningSet.add(`Смена закрыта на следующий день: для ${lateClosedShiftDays.size} дней магазинов (${new Set([...lateClosedShiftDays].map((entry) => entry.split("|")[0])).size}) нет отчёта за сам день, но все его чеки вошли в отчёт, сформированный не позднее следующего дня. День считается закрытым без продаж, продажи учтены в день формирования отчёта (дата 1С).`);
   if (receiptsWithoutRetailReport) warningSet.add("В части дней есть проведённые чеки, но нет розничного отчёта магазина (возможна незакрытая смена); продажи этих дней неизвестны, не заменены нулём и не смешаны с чеками.");
   if (missingMoney) warningSet.add("Часть денежных показателей недоступна из-за пропусков снимков или учётных цен. Нулевая, отрицательная или пустая цена не считается бесплатным товаром и не заменяется более старой ценой.");
   if (!standardQuantity && (!source.brands.length || missingBrand)) warningSet.add("Справочник брендов не заполнен или привязки отсутствуют. Бренд по названию товара не угадывается.");
@@ -1778,6 +1818,7 @@ async function buildTurnoverReport<O extends Output>(
       "Снимок на следующую полночь — конец предыдущего рабочего дня. Начало и конец периода — точные снимки from и to. Средний остаток — взвешенное среднее только положительных дневных закрытий: крайние даты имеют вес ½, остальные — 1. При единственном закрытии вес 1. Пропуск делает результат неизвестным. SKU, отсутствующий в существующем сетевом снимке, имеет нулевой остаток.",
       "Продажи и возвраты — строки проведённых неудалённых отчётов о розничных продажах. Возвраты уменьшают количество и розничную сумму один раз, независимо от записанного знака. Перемещения, списания и корректировки не считаются продажами, но уже отражены в остатках.",
       "День без розничного отчёта считается нулевым только при проверенной полной загрузке розничных отчётов и чеков за этот день и отсутствии проведённых чеков физического магазина. Чеки при отсутствии отчёта могут означать незакрытую смену: такой день остаётся н/д. Непроверенные, текущие и будущие дни не превращаются в нули.",
+      "Закрытие смены: 1С датирует отчёт о розничных продажах моментом формирования, смена длится не более 24 часов. День без отчёта считается закрытым только если ВСЕ его проведённые чеки привязаны к проведённым отчётам, сформированным в тот же день или на следующий (строго D+1). Такой день не продаёт: продажи остаются на дате отчёта. Более позднее закрытие, чек без привязки или отчёт вне загруженного окна оставляют день н/д.",
       "Среднедневные продажи за произвольный период делятся на max(1,N−1). Оперативные окна делятся на настоящие 7/14/30 календарных дней; предыдущее окно той же длины непосредственно предшествует текущему. Процент при нулевой/отрицательной базе не рассчитывается.",
       "Стоимость: подтверждённая учётная цена (активный регистр точного магазина/SKU/характеристики → документ установки этого магазина → общий документ) имеет приоритет. Если учётной цены нет, применяется расчётная оценка: последняя известная назначенная закупочная цена на текущую дату (свой магазин → город → другая точка сети), затем историческая закупочная цена магазина и пересчёт товара. Оценка отмечена «расчётная» и не является бухгалтерской себестоимостью. Неизвестная характеристика не получает цену базовой характеристики.",
       "Розничные продажи и возвраты оцениваются на точное время отчёта, включая цену с тем же временем. Для снимка остатка цена ровно на его время не включается. Количество × цена — сопоставимая оценка по учётной цене, не фактическая стоимость партий. Выручка показана отдельно в исходных суммах 1С, с содержащимся в них НДС.",
