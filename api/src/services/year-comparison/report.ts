@@ -1,7 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../prisma.js";
 import { comparisonMembers, yearComparisonQuerySchema, type YearComparisonParams, type YearComparisonReport, type YearComparisonOptions, type YearComparisonPayload, comparisonMethodology } from "./types.js";
-import { legacyCutoff, withHistory } from "../../lib/legacy-history.js";
 import { table, costsForWindow, russianLower, certifyYearComparisonReload } from "./support.js";
 
 export async function getYearComparison(input: YearComparisonParams, options: YearComparisonOptions = {}): Promise<YearComparisonReport> {
@@ -70,9 +69,6 @@ export async function getYearComparison(input: YearComparisonParams, options: Ye
   const presentationValuation = presentationGroups ? Prisma.sql`
     || jsonb_build_object('unvaluedRevenue', case when c.unit_cost is null then f.material_revenue else 0 end)
   ` : Prisma.empty;
-  const cutoff = await legacyCutoff();
-  const checks = withHistory("document_chek_kkm", cutoff, "date");
-  const checkLines = withHistory("document_chek_kkm_tovary", cutoff, null);
   const payloadQuery = Prisma.sql`
     with recursive windows(period, date_from, date_to) as (
       values ('current'::text, ${periods.current.from}::timestamp, ${periods.current.to}::timestamp),
@@ -81,7 +77,7 @@ export async function getYearComparison(input: YearComparisonParams, options: Ye
       select w.period, c.ref_key, c.date, coalesce(nullif(c.magazin_key, ''), 'Без магазина') as store_key,
         coalesce(c.summa_dokumenta, 0)::numeric as document_amount,
         ${russianLower(Prisma.sql`coalesce(c.vid_operatsii, '')`)} like '%возврат%' as is_return
-      from windows w join ${checks} c on c.date >= w.date_from and c.date < w.date_to
+      from windows w join ${table("document_chek_kkm")} c on c.date >= w.date_from and c.date < w.date_to
       where c.deletion_mark is not true and c.posted = true and coalesce(c.summa_dokumenta, 0) <> 0
     ), store_names as (
       select ref_key, max(nullif(description, '')) as name from ${table("catalog_magaziny")} group by ref_key
@@ -121,7 +117,7 @@ export async function getYearComparison(input: YearComparisonParams, options: Ye
         not c.is_return and c.document_amount > 0 as positive_sale,
         case when c.is_return then -abs(coalesce(t.kolichestvo, 0)) else coalesce(t.kolichestvo, 0) end::numeric as quantity,
         case when c.is_return then -abs(coalesce(t.summa, 0)) else coalesce(t.summa, 0) end::numeric as revenue
-      from selected_checks c join ${checkLines} t on t."_parent_ref_key" = c.ref_key
+      from selected_checks c join ${table("document_chek_kkm_tovary")} t on t."_parent_ref_key" = c.ref_key
     ), receipt_line_presence as (
       select period, ref_key, count(*) as line_count from raw_lines group by period, ref_key
     ), item_pair_facts as materialized (
@@ -275,7 +271,7 @@ export async function getYearComparison(input: YearComparisonParams, options: Ye
       from valued_facts group by period
     ), global_coverage as (
       select to_char(min(date), 'YYYY-MM-DD') as date_from, to_char(max(date), 'YYYY-MM-DD') as date_to,
-        count(distinct date::date) as covered_days from ${checks}
+        count(distinct date::date) as covered_days from ${table("document_chek_kkm")}
       where posted = true and deletion_mark is not true and coalesce(summa_dokumenta, 0) <> 0
     )
     select jsonb_build_object(
