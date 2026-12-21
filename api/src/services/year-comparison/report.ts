@@ -70,7 +70,7 @@ export async function getYearComparison(input: YearComparisonParams, options: Ye
   const presentationValuation = presentationGroups ? Prisma.sql`
     || jsonb_build_object('unvaluedRevenue', case when c.unit_cost is null then f.material_revenue else 0 end)
   ` : Prisma.empty;
-  const cutoff = await legacyCutoff();
+  const cutoff = options.client ? null : await legacyCutoff(); // an injected client reads the live schema only
   const checks = withHistory("document_chek_kkm", cutoff, "date");
   const checkLines = withHistory("document_chek_kkm_tovary", cutoff, null);
   const payloadQuery = Prisma.sql`
