@@ -31,7 +31,7 @@ export async function loadRows(byTable: Rows, schema = "raw_1c_legacy", log: (li
           `insert into ${target} (${columns.map(ident).join(", ")}) select ${columns.map(ident).join(", ")} from jsonb_populate_recordset(null::${target}, $1::jsonb)`,
           JSON.stringify(rows.slice(i, i + 2000)));
       }
-    }, { timeout: 300_000 });
+    }, { timeout: 3_600_000, maxWait: 60_000 });
     log(`${schema}.${table}: ${rows.length} rows`);
   }
 
