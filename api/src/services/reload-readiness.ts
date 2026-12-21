@@ -15,7 +15,7 @@ export { businessToday } from "../lib/business-day.js";
 
 type Executor = Pick<Prisma.TransactionClient, "$queryRaw" | "$queryRawUnsafe">;
 /** Mirrors naliv_data1 analytics_reload.PAUSE_AT_BYTES (writer capacity pause). */
-export const RELOAD_PAUSE_AT_BYTES = 12_000_000_000;
+export const RELOAD_PAUSE_AT_BYTES = 30_000_000_000;
 export type ReloadCoverage = { status: "verified" | "partial" | "unavailable"; requestedFrom: string; requestedToExclusive: string; verifiedThrough: string | null; reason: "reloading" | "before_horizon" | "open_period" | null };
 export type ReloadRequirement = { kind: "receipts" | "retail" | "all"; from?: Date; to?: Date };
 export type ReloadReadiness = {

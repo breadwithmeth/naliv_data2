@@ -16,7 +16,7 @@ import type { MarketingCompensationReport } from "../services/marketing-compensa
 import type { TurnoverReport } from "../services/turnover-types.js";
 import { STOCK_ENTRY_EFFECTIVE_CONTRACT_SHA256, parseStockEntryReceiptProofs, reloadContractBinding, stockEntryEvidenceBinding } from "../services/stock-entry-upgrade.js";
 /** Mirrors naliv_data1 analytics_reload.PAUSE_AT_BYTES; kept local to avoid service side effects. */
-const RELOAD_PAUSE_AT_BYTES = 12_000_000_000;
+const RELOAD_PAUSE_AT_BYTES = 30_000_000_000;
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Target = { name: string; oid: number };
 type RequestCase = { path: string; kind: "json" | "xlsx" };
