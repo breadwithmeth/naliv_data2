@@ -64,8 +64,9 @@ async function get(config: ODataConfig, path: string): Promise<unknown> {
       if (!response.ok) throw new Error(`OData ${response.status} for ${path.split("?")[0]}`);
       return await response.json();
     } catch (error) {
-      if (attempt >= 4) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+      if (attempt >= 10) throw error;
+      // A dropped VPN link can last minutes: back off up to 60 s between attempts.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1500 * attempt ** 2, 60_000)));
     }
   }
 }
