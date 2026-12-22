@@ -381,7 +381,7 @@ export type InventoryReport = {
   dead: InventoryItem[];
 };
 
-export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; plan: number; actual: number };
+export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number; plan: number; actual: number };
 export type SalesPlanFact = { actual: number; planToDate: number; deviation: number; completion: number | null };
 export type SalesPlanDay = { date: string; day: number; period: 0 | 1 | 2; periodShare: number; dayShare: number; share: number; plan: number; actual: number | null };
 export type SalesPlanPeriod = { period: 0 | 1 | 2; fromDay: number; toDay: number; share: number; plan: number; actual: number | null };

@@ -4,7 +4,8 @@
 export type CatalogEntry = { key: string; name: string; parent: string | null; folder: boolean };
 /** `revenue` and `qty` are the base month (gives the shares); `actual` is the planned month's fact. */
 export type ItemSales = { item: string; revenue: number; qty: number; actual?: number };
-export type GroupNode = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; plan: number; actual: number };
+/** `share` is of the whole store, `parentShare` of the group one level up (of the store for top groups). */
+export type GroupNode = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number; plan: number; actual: number };
 
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 export const NO_GROUP = "__no_group__";
@@ -45,14 +46,14 @@ export function buildGroupTree(catalog: ReadonlyMap<string, CatalogEntry>, sales
     add(leaf, sale);
   }
   const out: GroupNode[] = [];
-  const walk = (parent: Node, depth: number) => {
+  const walk = (parent: Node, depth: number, parentRevenue: number) => {
     const children = [...parent.children.values()].sort((a, b) => b.revenue - a.revenue || b.actual - a.actual || a.name.localeCompare(b.name, "ru"));
     for (const child of children) {
       const share = total > 0 ? child.revenue / total : 0;
-      out.push({ key: child.key, name: child.name, depth, folder: child.folder, revenue: child.revenue, qty: child.qty, share, plan: plan * share, actual: child.actual });
-      walk(child, depth + 1);
+      out.push({ key: child.key, name: child.name, depth, folder: child.folder, revenue: child.revenue, qty: child.qty, share, parentShare: parentRevenue > 0 ? child.revenue / parentRevenue : 0, plan: plan * share, actual: child.actual });
+      walk(child, depth + 1, child.revenue);
     }
   };
-  walk(root, 0);
+  walk(root, 0, total);
   return out;
 }
