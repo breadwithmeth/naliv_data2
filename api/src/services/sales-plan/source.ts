@@ -116,6 +116,9 @@ export const monthlyChecks = memo(async (from: string, to: string): Promise<{ st
 /** Items sold per store over a long period, for the purchase plan. */
 export const soldItems = memo((from: string, to: string) => salesLines([[from, to]], "item"));
 
+/** Daily sales with pieces over the years of the sales table; the document header has no pieces, so all lines are read. */
+export const dailyHistory = memo((from: string, to: string) => salesLines([[from, to]], "daily"));
+
 export type PriceRow = { store: string; item: string; buy: number | null; retail: number | null };
 
 /**

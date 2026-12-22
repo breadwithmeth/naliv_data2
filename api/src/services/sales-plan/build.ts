@@ -5,7 +5,7 @@ import { lflYears, networkPlan, planWindow, type LflYear } from "./network.js";
 import { lflCoefficient, newStorePlans, type LflCoefficient } from "./new-stores.js";
 import { checksYears, type CheckCell, type ChecksView, type ChecksYear } from "./checks.js";
 import { normativeColumn, purchasePlan, type ItemPrices, type PurchasePlan } from "./purchase.js";
-import { catalogEntries, monthlyChecks, monthlyTotals, normatives, salesLines, soldItems, storePrices, storeNames, type DateRange, type SaleRow } from "./source.js";
+import { catalogEntries, dailyHistory, monthlyChecks, monthlyTotals, normatives, salesLines, soldItems, storePrices, storeNames, type DateRange, type SaleRow } from "./source.js";
 import { groupStores } from "./stores.js";
 import { buildGroupTree, type GroupNode } from "./tree.js";
 
@@ -47,6 +47,8 @@ export type SalesPlanStore = {
   /** Period whose sales give the group shares of this store, inclusive days. */
   groupPeriod: { from: string; to: string };
   shareMonths: string[];
+  /** Days behind the shares, oldest year first: the store's own, or the established network's for a new store. */
+  baseYears: { month: string; days: { day: number; revenue: number; qty: number }[] }[]; baseScope: "store" | "network";
   periods: (PlanPeriod & { actual: number | null })[]; days: (PlanDay & { date: string; actual: number | null })[];
   /** Null while the planned month has no elapsed days with data. */
   fact: FactSummary | null;
@@ -68,7 +70,8 @@ export type SalesPlanReport = {
   };
   /** Average month-over-month LFL change that plans new stores; null without a full year of sales. */
   newStoreCoefficient: LflCoefficient | null;
-  lfl: (Omit<LflYear, "stores"> & { stores: (LflYear["stores"][number] & { name: string })[] })[];
+  /** `units` (pieces sold) come with `details` only. */
+  lfl: (Omit<LflYear, "stores"> & { units: { totals: number[]; lfl: number[] } | null; stores: (LflYear["stores"][number] & { name: string; units: number[] | null })[] })[];
   /** Null without `details`. */
   checks: (Omit<ChecksYear, "actual" | "workbook"> & Record<"actual" | "workbook", Omit<ChecksView, "stores"> & { stores: (ChecksView["stores"][number] & { name: string })[] }>)[] | null;
   /** Days whose sold pieces split the group plans between items, inclusive. */
@@ -79,6 +82,16 @@ export type SalesPlanReport = {
 
 const rangeOf = (month: string): DateRange => [`${month}-01`, `${addMonths(month, 1)}-01`];
 const sum = (values: Iterable<number>) => { let total = 0; for (const v of values) total += v; return total; };
+
+/** Rows of stores merged by address repeat a day: one entry per day. */
+function sumDays(rows: readonly SaleRow[]) {
+  const days = new Map<number, { day: number; revenue: number; qty: number }>();
+  for (const row of rows) {
+    const day = Number(row.day.slice(8, 10)), at = days.get(day);
+    if (at) { at.revenue += row.revenue; at.qty += row.qty; } else days.set(day, { day, revenue: row.revenue, qty: row.qty });
+  }
+  return [...days.values()].sort((a, b) => a.day - b.day);
+}
 
 function groupBy<T>(rows: readonly T[], key: (row: T) => string) {
   const map = new Map<string, T[]>();
@@ -109,7 +122,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   const totalsThrough = lastComplete > through ? lastComplete : through;
   const history = `${Number(through.slice(0, 4)) - 2}-01-01`;
 
-  const [totalRows, checkRows, soldRows, priceRows, dailyRows, itemRows, catalog, factDailyRows, factItemRows, recentRows] = await Promise.all([
+  const [totalRows, checkRows, soldRows, priceRows, dailyRows, itemRows, catalog, factDailyRows, factItemRows, recentRows, historyRows] = await Promise.all([
     monthlyTotals([history, `${addMonths(totalsThrough, 1)}-01`]),
     query.details ? monthlyChecks(history, `${addMonths(through, 1)}-01`) : [],
     query.details ? soldItems(purchasePeriod.from, planningDay) : [],
@@ -119,7 +132,8 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     catalogEntries(),
     started ? salesLines([rangeOf(month)], "daily") : Promise.resolve<SaleRow[]>([]),
     started ? salesLines([rangeOf(month)], "item") : Promise.resolve<SaleRow[]>([]),
-    salesLines([[`${recentFrom}-01`, planningDay]], "daily")
+    salesLines([[`${recentFrom}-01`, planningDay]], "daily"),
+    query.details ? dailyHistory(history, `${addMonths(through, 1)}-01`) : []
   ]);
   const factThrough = factDailyRows.reduce<string | null>((last, row) => row.day < today && (!last || row.day > last) ? row.day : last, null);
   const factDays = factThrough ? Number(factThrough.slice(8, 10)) : 0;
@@ -165,9 +179,10 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   const latestItems = planned.length ? groupBy((await salesLines([[latestPeriod.from, planningDay]], "item", planned.flatMap((key) => storeGroups.get(key)?.members ?? [key]))).map(merged), (row) => row.store) : new Map<string, SaleRow[]>();
   const basesOf = (rows: readonly SaleRow[]) => {
     const byMonth = groupBy(rows, (row) => row.day.slice(0, 7));
-    return baseMonths.map((m) => ({ month: m, days: (byMonth.get(m) ?? []).map((row) => ({ day: Number(row.day.slice(8, 10)), revenue: row.revenue })) }));
+    return baseMonths.map((m) => ({ month: m, days: sumDays(byMonth.get(m) ?? []) }));
   };
-  const networkShares = planned.length ? roundShares(monthShares(basesOf(dailyRows.filter((row) => row.store !== "none" && !newStores.has(row.store))), daysInMonth), daysInMonth) : null;
+  const networkBases = planned.length ? basesOf(dailyRows.filter((row) => row.store !== "none" && !newStores.has(row.store))) : null;
+  const networkShares = networkBases && roundShares(monthShares(networkBases, daysInMonth), daysInMonth);
   const soldByStore = groupBy(soldRows.map(merged), (row) => row.store) /* the rows are shared between requests: never changed in place */;
   const columns = new Map(storeKeys.map((key) => [key, normativeColumn(nameOf(key))]));
   const normative = query.details ? await normatives([...new Set([...columns.values()].filter((c): c is string => c !== null))]) : new Map<string, Map<string, number>>();
@@ -195,7 +210,8 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     const plan = manual ?? computedPlan;
     const planSource = manual !== undefined ? "manual" as const : opening ? opening.plan === null ? "none" as const : opening.projected ? "pace" as const : "recent" as const : own.share > 0 ? "computed" as const : "none" as const;
 
-    const shares = opening && networkShares ? networkShares : roundShares(monthShares(basesOf(daily.get(key) ?? []), daysInMonth), daysInMonth);
+    const bases = opening && networkBases ? networkBases : basesOf(daily.get(key) ?? []);
+    const shares = opening && networkShares ? networkShares : roundShares(monthShares(bases, daysInMonth), daysInMonth);
     if (opening) notes.push("Доли дней взяты средние по сети: своей истории мало.");
     else for (const m of baseMonths) if (!shares.usedMonths.includes(m)) notes.push(`Нет продаж в ${m}: этот год не участвует в долях.`);
     if (!shares.hasBase) notes.push("Нет прошлых продаж для долей: план разложен поровну по дням.");
@@ -220,7 +236,8 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
 
     stores.push({
       key, name: nameOf(key), memberKeys: storeGroups.get(key)?.members ?? [key], baseMonth, baseSales, windowSales: own.sales, share: own.share, filePlan: own.plan, computedPlan, plan, planSource,
-      groupPeriod: opening ? latestPeriod : groupPeriod, shareMonths: shares.usedMonths, fact,
+      groupPeriod: opening ? latestPeriod : groupPeriod, shareMonths: shares.usedMonths,
+      baseYears: [...bases].reverse(), baseScope: opening ? "network" : "store", fact,
       periods: periods.map((p) => ({ ...p, actual: p.fromDay <= factDays ? sum(days.filter((d) => d.period === p.period && d.day <= factDays).map((d) => actualByDay.get(d.day) ?? 0)) : null })),
       days: days.map((d) => ({ ...d, date: `${month}-${String(d.day).padStart(2, "0")}`, actual: d.day <= factDays ? actualByDay.get(d.day) ?? 0 : null })),
       groups, purchase, notes
@@ -240,13 +257,22 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     const at = byMonth.get(m);
     byMonth.set(m, at ? { count: at.count + cell.count, sum: at.sum + cell.sum, distinctCount: at.distinctCount + cell.distinctCount, distinctSum: at.distinctSum + cell.distinctSum } : cell);
   }
+  const pieces = new Map<string, Map<string, number>>(); // store -> month -> pieces
+  for (const row of historyRows.map(merged)) {
+    const byMonth = pieces.get(row.store) ?? new Map<string, number>(); pieces.set(row.store, byMonth);
+    byMonth.set(row.day.slice(0, 7), (byMonth.get(row.day.slice(0, 7)) ?? 0) + row.qty);
+  }
   const named = (view: ChecksView) => ({ ...view, stores: view.stores.map((s) => ({ ...s, name: nameOf(s.key) })) });
   const { stores: _shares, ...networkFields } = network;
   return {
     month, daysInMonth, baseMonths, groupPeriod, factThrough,
     network: { ...networkFields, plan: sum(stores.map((s) => s.plan)), fact: networkFact },
     newStoreCoefficient,
-    lfl: lfl.map((year) => ({ ...year, stores: year.stores.map((s) => ({ ...s, name: nameOf(s.key) })) })),
+    lfl: lfl.map((year) => {
+      const rows = year.stores.map((s) => ({ ...s, name: nameOf(s.key), units: query.details ? year.months.map((m) => pieces.get(s.key)?.get(m) ?? 0) : null }));
+      const total = (only: (s: (typeof rows)[number], i: number) => boolean) => year.months.map((_, i) => sum(rows.filter((s) => only(s, i)).map((s) => s.units?.[i] ?? 0)));
+      return { ...year, stores: rows, units: query.details ? { totals: total(() => true), lfl: total((s, i) => s.comparable[i]!) } : null };
+    }),
     checks: !query.details ? null : checksYears(checks, through).map((y) => ({ ...y, actual: named(y.actual), workbook: named(y.workbook) })),
     purchasePeriod, totalsByDay, stores
   };
