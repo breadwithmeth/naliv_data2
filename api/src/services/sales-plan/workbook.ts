@@ -110,5 +110,52 @@ export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Wr
   for (let c = 2; c <= 14; c++) { lfl.getColumn(c).width = 15; lfl.getColumn(c).eachCell((cell) => { if (!cell.numFmt) cell.numFmt = money; }); }
   lfl.getColumn(15).width = 10; lfl.getColumn(15).eachCell((cell) => { if (typeof cell.value === "number") cell.numFmt = percent; });
 
+  if (report.checks) addChecks(workbook, report.checks);
+  addPurchase(workbook, report);
+
   await workbook.xlsx.write(output);
+}
+
+function addChecks(workbook: ExcelJS.Workbook, years: NonNullable<SalesPlanReport["checks"]>) {
+  const sheet = workbook.addWorksheet("Чеки", { views: [{ state: "frozen", xSplit: 1 }] });
+  sheet.addRow(["«Все чеки» — каждый чек продажи. «Как в таблице» — число разных сумм чеков за месяц, так считает исходная таблица."]);
+  for (const year of years) for (const [view, label] of [[year.actual, "все чеки"], [year.workbook, "как в таблице"]] as const) {
+    const pad = Array.from({ length: 12 - year.months.length }, () => ["", ""]).flat();
+    styleHeader(sheet.addRow([`${year.year}: ${label}`, ...Array.from({ length: 12 }, (_, i) => [`${i + 1} шт`, `${i + 1} средний чек`]).flat(), "Итого шт", "Средний чек"]));
+    const line = (name: string, row: typeof view.total) => sheet.addRow([name, ...row.counts.flatMap((c, i) => [c || "", row.averages[i] ?? ""]), ...pad, row.count, row.average ?? ""]);
+    for (const s of view.stores) line(s.name, s);
+    line("Итого", view.total).font = bold;
+    line("LFL итого", view.lfl).font = bold;
+    if (view.countGrowth !== null) sheet.addRow(["LFL: чеки к прошлому году", view.countGrowth]).getCell(2).numFmt = percent;
+    if (view.averageGrowth !== null) sheet.addRow(["LFL: средний чек к прошлому году", view.averageGrowth]).getCell(2).numFmt = percent;
+    sheet.addRow([]);
+  }
+  sheet.getColumn(1).width = 60;
+  for (let c = 2; c <= 27; c++) { sheet.getColumn(c).width = 12; sheet.getColumn(c).eachCell((cell) => { if (!cell.numFmt) cell.numFmt = money; }); }
+}
+
+function addPurchase(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
+  if (!report.stores.some((s) => s.purchase)) return;
+  const sheet = workbook.addWorksheet("Закуп", { views: [{ state: "frozen", ySplit: 2 }], properties: { outlineLevelRow: 2 } });
+  sheet.addRow([`План группы × доля товара в проданных штуках (${report.purchasePeriod.from}…${report.purchasePeriod.to}) ÷ розничная цена = штуки; штуки × цены = продажи и закуп.`]);
+  styleHeader(sheet.addRow(["Магазин", "Группа / товар", "Продано, шт", "Доля в группе", "Норматив запаса", "Цена закупа", "Розничная цена", "План товара, ₸", "План, шт", "План продаж, ₸", "План закупа, ₸", "Валовая прибыль, ₸", "Маржа"]));
+  const margin = (profit: number, sales: number) => sales ? profit / sales : "";
+  for (const s of report.stores) {
+    const p = s.purchase;
+    if (!p?.groups.length) continue;
+    sheet.addRow([s.name, "Всего", "", "", "", "", "", s.plan, "", p.sales, p.cost, p.profit, margin(p.profit, p.sales)]).font = bold;
+    for (const g of p.groups) {
+      const row = sheet.addRow([s.name, g.unpriced ? `${g.name} (без цены: ${g.unpriced})` : g.name, "", "", "", "", "", g.plan, "", g.sales, g.cost, g.profit, margin(g.profit, g.sales)]);
+      row.font = bold; row.outlineLevel = 1;
+      for (const i of p.items) {
+        if (i.group !== g.key) continue;
+        const item = sheet.addRow([s.name, i.name, i.sold, i.share, i.normative ?? "", i.buy ?? "", i.retail ?? "", i.target, i.units ?? "", i.units ? i.sales : "", i.units ? i.cost : "", i.units ? i.profit : "", margin(i.profit, i.sales)]);
+        item.outlineLevel = 2; item.getCell(2).alignment = { indent: 1 };
+      }
+    }
+  }
+  [46, 64, 13, 11, 12, 13, 13, 16, 11, 16, 16, 16, 10].forEach((width, i) => { sheet.getColumn(i + 1).width = width; });
+  for (const c of [5, 6, 7, 8, 10, 11, 12]) sheet.getColumn(c).numFmt = money;
+  for (const c of [3, 9]) sheet.getColumn(c).numFmt = "#,##0.##";
+  for (const c of [4, 13]) sheet.getColumn(c).numFmt = percent;
 }

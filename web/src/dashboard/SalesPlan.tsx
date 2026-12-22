@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import { api } from "../api";
+import { PurchasePlan, ChecksTables } from "./SalesPlanDetails";
 import type { SalesPlanLflYear, SalesPlanReport, SalesPlanStore } from "../api";
 import { formatDecimal, formatMoney, formatNumber } from "../format";
 import { FullScreenState } from "./FullScreenState";
@@ -35,7 +36,7 @@ function nextMonth(): string {
   return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
-function StoreDetail({ store, daysInMonth, factThrough, groupPeriod }: { store: SalesPlanStore; daysInMonth: number; factThrough: string | null; groupPeriod: SalesPlanReport["groupPeriod"] }) {
+function StoreDetail({ store, daysInMonth, factThrough, groupPeriod, purchasePeriod }: { purchasePeriod: SalesPlanReport["purchasePeriod"]; store: SalesPlanStore; daysInMonth: number; factThrough: string | null; groupPeriod: SalesPlanReport["groupPeriod"] }) {
   const [depth, setDepth] = useState(1);
   const factDays = factThrough ? Number(factThrough.slice(8, 10)) : 0;
   // Plan of the elapsed days: of a period, and (as a share of the month) of a group.
@@ -82,6 +83,7 @@ function StoreDetail({ store, daysInMonth, factThrough, groupPeriod }: { store: 
           </table>
         </div>
       </> : <p className="context-note">Нет продаж для разбивки по группам.</p>}
+      {store.purchase ? <PurchasePlan key={store.key} purchase={store.purchase} period={purchasePeriod} /> : null}
       <p className="context-note">Всего дней в месяце: {daysInMonth}.</p>
     </div>
   );
@@ -129,15 +131,31 @@ export function SalesPlan() {
   const [overrides, setOverrides] = useState<Record<string, number>>({});
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [state, setState] = useState<LoadState<SalesPlanReport>>({ status: "idle" });
+  const [details, setDetails] = useState<"idle" | "loading" | "error">("idle");
   const [selected, setSelected] = useState<string | null>(null);
   const [download, setDownload] = useState<{ status: "idle" | "loading" | "error"; error?: string }>({ status: "idle" });
 
   useEffect(() => {
     const controller = new AbortController();
     setState((previous) => ({ status: "loading", data: previous.data }));
-    api.salesPlan({ month, growth, plans: overrides }, controller.signal)
-      .then((data) => { setState({ status: "success", data }); setSelected((key) => key && data.stores.some((s) => s.key === key) ? key : data.stores[0]?.key ?? null); })
-      .catch((caught: unknown) => { if (!controller.signal.aborted) setState({ status: "error", error: caught instanceof Error ? caught.message : "Не удалось рассчитать план" }); });
+    const request = { month, growth, plans: overrides };
+    setDetails("idle");
+    // The plan is shown at once; receipts and the purchase plan take longer and follow.
+    void (async () => {
+      try {
+        const data = await api.salesPlan(request, controller.signal);
+        setState({ status: "success", data });
+        setSelected((key) => key && data.stores.some((s) => s.key === key) ? key : data.stores[0]?.key ?? null);
+      } catch (caught) {
+        if (!controller.signal.aborted) setState({ status: "error", error: caught instanceof Error ? caught.message : "Не удалось рассчитать план" });
+        return;
+      }
+      setDetails("loading");
+      try {
+        const data = await api.salesPlan({ ...request, details: true }, controller.signal);
+        setState({ status: "success", data }); setDetails("idle");
+      } catch { if (!controller.signal.aborted) setDetails("error"); }
+    })();
     return () => controller.abort();
   }, [month, growth, overrides]);
 
@@ -220,8 +238,11 @@ export function SalesPlan() {
           <button type="button" onClick={applyOverrides}>Пересчитать со своими планами</button>
           {Object.keys(overrides).length ? <button type="button" onClick={() => { setOverrides({}); setDraft({}); }}>Сбросить свои планы</button> : null}
         </div>
-        {store ? <><h2>{store.name}</h2><StoreDetail store={store} daysInMonth={report.daysInMonth} factThrough={report.factThrough} groupPeriod={report.groupPeriod} /></> : null}
+        {store ? <><h2>{store.name}</h2><StoreDetail store={store} daysInMonth={report.daysInMonth} factThrough={report.factThrough} groupPeriod={report.groupPeriod} purchasePeriod={report.purchasePeriod} /></> : null}
         <LflTables years={report.lfl} />
+        {details === "loading" ? <p className="context-note" role="status">Считаем чеки и закуп…</p> : null}
+        {details === "error" ? <div className="empty-state" role="alert">Не удалось посчитать чеки и закуп. План выше рассчитан полностью.</div> : null}
+        {report.checks ? <ChecksTables years={report.checks} /> : null}
       </> : null}
     </section>
   );

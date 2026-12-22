@@ -2,7 +2,9 @@ import { z } from "zod";
 import { businessToday } from "../../lib/business-day.js";
 import { addMonths, allocatePlan, compareDays, factSummary, monthLength, monthShares, roundShares, type FactSummary, type PlanDay, type PlanPeriod } from "./calc.js";
 import { lflYears, networkPlan, planWindow, type LflYear } from "./network.js";
-import { catalogEntries, monthlyTotals, salesLines, storeNames, type DateRange, type SaleRow } from "./source.js";
+import { checksYears, type CheckCell, type ChecksView, type ChecksYear } from "./checks.js";
+import { normativeColumn, purchasePlan, type ItemPrices, type PurchasePlan } from "./purchase.js";
+import { catalogEntries, monthlyChecks, monthlyTotals, normatives, salesLines, soldItems, storePrices, storeNames, type DateRange, type SaleRow } from "./source.js";
 import { groupStores } from "./stores.js";
 import { buildGroupTree, type GroupNode } from "./tree.js";
 
@@ -26,7 +28,9 @@ export const salesPlanQuerySchema = z.object({
   growth: z.coerce.number().min(-0.9).max(5).default(0.2),
   stores: z.string().optional().transform((v) => v ? v.split(",").map((s) => s.trim()).filter(Boolean) : undefined),
   /** Manual month plan per store key, JSON: {"<storeKey>": 36000000}. */
-  plans: planOverrides.optional()
+  plans: planOverrides.optional(),
+  /** Also compute receipts and the purchase plan; they read far more data than the plan itself. */
+  details: z.enum(["0", "1"]).default("0").transform((v) => v === "1")
 });
 export type SalesPlanQuery = z.infer<typeof salesPlanQuerySchema>;
 
@@ -41,6 +45,8 @@ export type SalesPlanStore = {
   /** Null while the planned month has no elapsed days with data. */
   fact: FactSummary | null;
   groups: GroupNode[];
+  /** Null without `details`. */
+  purchase: PurchasePlan | null;
   notes: string[];
 };
 export type SalesPlanReport = {
@@ -55,6 +61,10 @@ export type SalesPlanReport = {
     target: number; plan: number; fact: FactSummary | null;
   };
   lfl: (Omit<LflYear, "stores"> & { stores: (LflYear["stores"][number] & { name: string })[] })[];
+  /** Null without `details`. */
+  checks: (Omit<ChecksYear, "actual" | "workbook"> & Record<"actual" | "workbook", Omit<ChecksView, "stores"> & { stores: (ChecksView["stores"][number] & { name: string })[] }>)[] | null;
+  /** Days whose sold pieces split the group plans between items, inclusive. */
+  purchasePeriod: { from: string; to: string };
   totalsByDay: { date: string; plan: number; actual: number | null }[];
   stores: SalesPlanStore[];
 };
@@ -80,8 +90,16 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   const baseMonth = baseMonths[0]!;
   const groupPeriod = { from: `${baseMonth}-${monthLength(baseMonth)}`, to: `${addMonths(baseMonth, 2)}-${monthLength(addMonths(baseMonth, 2))}` };
 
-  const [totalRows, dailyRows, itemRows, catalog, factDailyRows, factItemRows] = await Promise.all([
-    monthlyTotals([`${Number(through.slice(0, 4)) - 2}-01-01`, `${addMonths(through, 1)}-01`]),
+  // The workbook splits by pieces sold from the start of the plan window to the day of planning.
+  const planningDay = today < `${month}-01` ? today : `${month}-01`;
+  const purchasePeriod = { from: `${baseMonth}-01`, to: new Date(Date.parse(planningDay) - 86_400_000).toISOString().slice(0, 10) };
+  const history = `${Number(through.slice(0, 4)) - 2}-01-01`;
+
+  const [totalRows, checkRows, soldRows, priceRows, dailyRows, itemRows, catalog, factDailyRows, factItemRows] = await Promise.all([
+    monthlyTotals([history, `${addMonths(through, 1)}-01`]),
+    query.details ? monthlyChecks(history, `${addMonths(through, 1)}-01`) : [],
+    query.details ? soldItems(purchasePeriod.from, planningDay) : [],
+    query.details ? storePrices(planningDay) : [],
     salesLines(baseMonths.map(rangeOf), "daily"),
     salesLines([[groupPeriod.from, `${addMonths(baseMonth, 3)}-01`]], "item"),
     catalogEntries(),
@@ -92,7 +110,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   const factDays = factThrough ? Number(factThrough.slice(8, 10)) : 0;
 
   // Stores of several legal entities at one address are one store: merge their rows under one key.
-  const allKeys = [...new Set([...totalRows, ...dailyRows, ...factDailyRows].map((row) => row.store))].filter((key) => key !== "none");
+  const allKeys = [...new Set([...totalRows, ...checkRows, ...dailyRows, ...factDailyRows].map((row) => row.store))].filter((key) => key !== "none");
   const names = await storeNames(allKeys);
   const recentRevenue = new Map<string, number>();
   for (const row of totalRows) if (windowMonths.includes(row.month)) recentRevenue.set(row.store, (recentRevenue.get(row.store) ?? 0) + row.revenue);
@@ -122,6 +140,10 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
 
   const daily = groupBy(dailyRows, (row) => row.store);
   const items = groupBy(itemRows, (row) => row.store);
+  const soldByStore = groupBy(soldRows.map(merged), (row) => row.store) /* the rows are shared between requests: never changed in place */;
+  const columns = new Map(storeKeys.map((key) => [key, normativeColumn(nameOf(key))]));
+  const normative = query.details ? await normatives([...new Set([...columns.values()].filter((c): c is string => c !== null))]) : new Map<string, Map<string, number>>();
+  const prices = groupBy(priceRows, (row) => row.store);
   const stores: SalesPlanStore[] = [];
   for (const key of storeKeys) {
     const notes: string[] = [];
@@ -150,6 +172,11 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     for (const row of factItems.get(key) ?? []) sale(row.item).actual += row.revenue;
     const groups = buildGroupTree(catalog, [...sales.values()], plan);
 
+    const pieces = new Map<string, number>();
+    for (const row of soldByStore.get(key) ?? []) pieces.set(row.item, (pieces.get(row.item) ?? 0) + row.qty);
+    const purchase = !query.details ? null : purchasePlan(catalog, groups.filter((g) => g.depth === 0), pieces,
+      new Map<string, ItemPrices>((prices.get(key) ?? []).map((row) => [row.item, row])), normative.get(columns.get(key) ?? "") ?? new Map());
+
     const actualByDay = new Map<number, number>();
     for (const row of factDaily.get(key) ?? []) { const d = Number(row.day.slice(8, 10)); actualByDay.set(d, (actualByDay.get(d) ?? 0) + row.revenue); }
     const fact = factDays ? compareDays(days, actualByDay, factDays) : null;
@@ -161,7 +188,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
       shareMonths: shares.usedMonths, fact,
       periods: periods.map((p) => ({ ...p, actual: p.fromDay <= factDays ? sum(days.filter((d) => d.period === p.period && d.day <= factDays).map((d) => actualByDay.get(d.day) ?? 0)) : null })),
       days: days.map((d) => ({ ...d, date: `${month}-${String(d.day).padStart(2, "0")}`, actual: d.day <= factDays ? actualByDay.get(d.day) ?? 0 : null })),
-      groups, notes
+      groups, purchase, notes
     });
   }
   stores.sort((a, b) => b.plan - a.plan || a.name.localeCompare(b.name, "ru"));
@@ -171,11 +198,20 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     actual: i < factDays ? sum(stores.map((s) => s.days[i]!.actual ?? 0)) : null
   }));
   const networkFact = factDays ? factSummary(sum(stores.map((s) => s.fact!.actual)), sum(stores.map((s) => s.fact!.planToDate))) : null;
+  const checks = new Map<string, Map<string, CheckCell>>();
+  for (const { store, month: m, ...cell } of checkRows) {
+    const key = storeGroups.get(store)?.key ?? store;
+    const byMonth = checks.get(key) ?? new Map<string, CheckCell>(); checks.set(key, byMonth);
+    const at = byMonth.get(m);
+    byMonth.set(m, at ? { count: at.count + cell.count, sum: at.sum + cell.sum, distinctCount: at.distinctCount + cell.distinctCount, distinctSum: at.distinctSum + cell.distinctSum } : cell);
+  }
+  const named = (view: ChecksView) => ({ ...view, stores: view.stores.map((s) => ({ ...s, name: nameOf(s.key) })) });
   const { stores: _shares, ...networkFields } = network;
   return {
     month, daysInMonth, baseMonths, groupPeriod, factThrough,
     network: { ...networkFields, plan: sum(stores.map((s) => s.plan)), fact: networkFact },
     lfl: lflYears(monthly, through).map((year) => ({ ...year, stores: year.stores.map((s) => ({ ...s, name: nameOf(s.key) })) })),
-    totalsByDay, stores
+    checks: !query.details ? null : checksYears(checks, through).map((y) => ({ ...y, actual: named(y.actual), workbook: named(y.workbook) })),
+    purchasePeriod, totalsByDay, stores
   };
 }

@@ -4,6 +4,8 @@ import { addMonths, allocatePlan, compareDays, monthLength, monthShares, periodO
 import { addressKey, groupStores } from "../src/services/sales-plan/stores.js";
 import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/network.js";
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
+import { checksYears } from "../src/services/sales-plan/checks.js";
+import { planUnits, purchasePlan } from "../src/services/sales-plan/purchase.js";
 
 // First ten days of January 2024 of the "Анет Баба 7/2" store from the planning workbook (row "тг").
 const januaryFirstDecade = [709766, 452885, 337388, 147805, 152913, 312315, 279358, 205491, 199832, 186514];
@@ -139,4 +141,33 @@ test("LFL counts a store in the months it also sold a year earlier", () => {
   assert.deepEqual(y26!.lfl, [130, 210]);
   assert.equal(y26!.lflGrowth, 340 / 230 - 1); // workbook: against last year's LFL row (without "new")
   assert.equal(y26!.comparableGrowth, 340 / 280 - 1); // the same store-months on both sides
+});
+
+test("purchase plan repeats the workbook rows of Лист3", () => {
+  // Row 436: 250 of 8901 pieces of a 10 140 280.58 plan at 1520 / 1008 -> 187 pieces.
+  const catalog = new Map([["g", { name: "Алкоголь", parent: null, folder: true }], ["a", { name: "Jagermeister", parent: "g", folder: false }], ["b", { name: "Прочее", parent: "g", folder: false }]]);
+  const plan = purchasePlan(catalog as never, [{ key: "g", name: "Алкоголь", plan: 10140280.57855924 }], new Map([["a", 250], ["b", 8651]]), new Map([["a", { buy: 1008, retail: 1520 }]]), new Map([["a", 10]]));
+  const item = plan.items.find((i) => i.key === "a")!;
+  assert.ok(Math.abs(item.target - 284807.3412694989) < 1e-6);
+  assert.deepEqual([item.units, item.sales, item.cost, item.profit, item.normative], [187, 284240, 188496, 95744, 10]);
+  assert.equal(plan.groups[0]!.unpriced, 1);
+  assert.equal(plan.sales, 284240);
+  assert.equal(planUnits(140, 1000), 0.14); // below half a piece stays a fraction
+  assert.equal(planUnits(500, 1000), 1);
+});
+
+test("receipts: actual counts every receipt, workbook counts distinct amounts", () => {
+  const cell = (count: number, sum: number, distinctCount: number, distinctSum: number) => ({ count, sum, distinctCount, distinctSum });
+  const years = checksYears(new Map([
+    ["a", new Map([["2025-01", cell(10, 1000, 4, 600)], ["2026-01", cell(12, 1800, 6, 1200)]])],
+    ["new", new Map([["2026-01", cell(5, 500, 5, 500)]])]
+  ]), "2026-01");
+  const now = years.at(-1)!;
+  assert.equal(now.actual.total.count, 17);
+  assert.equal(now.actual.total.average, 2300 / 17);
+  assert.equal(now.actual.lfl.count, 12);
+  assert.ok(Math.abs(now.actual.countGrowth! - 0.2) < 1e-12);
+  assert.ok(Math.abs(now.actual.averageGrowth! - 0.5) < 1e-12);
+  assert.equal(now.workbook.total.count, 11);
+  assert.equal(now.workbook.total.average, 150); // mean of the stores' averages 200 and 100
 });
