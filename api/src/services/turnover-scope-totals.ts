@@ -216,10 +216,10 @@ export function previewIdleTotals(
   };
 }
 
-/** (sales cost − purchase cost) / purchase cost × 100. Null for an unknown input or a purchase that is not positive; negative results are valid. */
-export function profitabilityPercent(salesCost: Decimal | null, purchaseCost: Decimal | null): Decimal | null {
-  if (salesCost === null || purchaseCost === null || !purchaseCost.gt(0)) return null;
-  return multiplyTurnoverAmounts(subtractTurnoverAmounts(salesCost, purchaseCost), 100).div(purchaseCost);
+/** (retail revenue − purchase cost) / purchase cost × 100. Null for an unknown input or a purchase that is not positive; negative results are valid. */
+export function profitabilityPercent(revenue: Decimal | null, purchaseCost: Decimal | null): Decimal | null {
+  if (revenue === null || purchaseCost === null || !purchaseCost.gt(0)) return null;
+  return multiplyTurnoverAmounts(subtractTurnoverAmounts(revenue, purchaseCost), 100).div(purchaseCost);
 }
 
 type PurchaseRow = Pick<TurnoverRow, "unit" | "daily" | "purchaseQty" | "purchaseCost" | "exact">;
@@ -260,35 +260,34 @@ export function purchaseTotals(rows: readonly PurchaseRow[], start: number, end:
   return { cost: value, partial: known && missing, byUnit: units, unknownUnit, ...(exact ? { exact } : {}) };
 }
 
-/** Profitability of one position; blank when the purchase is zero or unknown or the sales cost is unknown or partial. */
-export function rowProfitabilityPercent(row: Pick<TurnoverRow, "periodSales" | "daily" | "purchaseCost" | "exact">, dates: readonly string[]): Decimal | null {
-  const sales = knownPeriodSalesCost(row, dates);
-  return sales.partial ? null : profitabilityPercent(sales.value, getTurnoverAmount(row, "purchaseCost"));
+/** Profitability of one position; blank when the purchase is zero or unknown or the retail revenue is unknown. */
+export function rowProfitabilityPercent(row: Pick<TurnoverRow, "periodSales" | "purchaseCost" | "exact">): Decimal | null {
+  return profitabilityPercent(getTurnoverAmount(row.periodSales, "revenue"), getTurnoverAmount(row, "purchaseCost"));
 }
 
 export type ProfitabilityTotal = {
   /** Percent units (12.34 = 12,34 %). Null unless status is "ok". */
   value: Decimal | null;
-  /** ok: calculated; partial: some sales cost or purchase is unknown ("—" / "Не рассчитано"); blank: purchases total 0 or less. */
+  /** ok: calculated; partial: some revenue or purchase is unknown ("—" / "Не рассчитано"); blank: purchases total 0 or less. */
   status: "ok" | "partial" | "blank";
-  salesCost: Decimal | null;
+  revenue: Decimal | null;
   purchaseCost: Decimal | null;
 };
 
-/** (Σ sales cost − Σ purchase cost) / Σ purchase cost × 100 over the scope — never an average of row percentages. */
-export function profitabilityTotal(rows: readonly ProfitRow[], start: number, end: number, dates: readonly string[]): ProfitabilityTotal {
-  let sales: Decimal = zero, purchase: Decimal = zero, unknown = end <= start;
+/** (Σ retail revenue − Σ purchase cost) / Σ purchase cost × 100 over the scope — never an average of row percentages. */
+export function profitabilityTotal(rows: readonly ProfitRow[], start: number, end: number): ProfitabilityTotal {
+  let revenue: Decimal = zero, purchase: Decimal = zero, unknown = end <= start;
   for (let index = start; index < end && !unknown; index++) {
     const row = rows[index]!;
-    const rowSales = knownPeriodSalesCost(row, dates);
+    const rowRevenue = getTurnoverAmount(row.periodSales, "revenue");
     const rowPurchase = getTurnoverAmount(row, "purchaseCost");
-    if (rowSales.partial || rowSales.value === null || rowPurchase === null) { unknown = true; break; }
-    sales = addTurnoverAmounts(sales, rowSales.value);
+    if (rowRevenue === null || rowPurchase === null) { unknown = true; break; }
+    revenue = addTurnoverAmounts(revenue, rowRevenue);
     purchase = addTurnoverAmounts(purchase, rowPurchase);
   }
-  if (unknown) return { value: null, status: "partial", salesCost: null, purchaseCost: null };
-  if (!purchase.gt(0)) return { value: null, status: "blank", salesCost: sales, purchaseCost: purchase };
-  return { value: profitabilityPercent(sales, purchase), status: "ok", salesCost: sales, purchaseCost: purchase };
+  if (unknown) return { value: null, status: "partial", revenue: null, purchaseCost: null };
+  if (!purchase.gt(0)) return { value: null, status: "blank", revenue, purchaseCost: purchase };
+  return { value: profitabilityPercent(revenue, purchase), status: "ok", revenue, purchaseCost: purchase };
 }
 
 export type IdleWindowKey = "month" | "quarter";

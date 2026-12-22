@@ -81,7 +81,7 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     Assert-Equal ([bool]$layout.Profit) (-not $Money) 'only quantity basis has the profitability column'
     if (-not $Money) {
         Assert-Equal $fields.ContainsKey('Закуп, шт') $true 'purchase quantity column'
-        Assert-Equal $Sheet.Cells.Item(1, $layout.Profit).Comment.Text() "(Себестоимость продаж − Закуп) / Закуп × 100. Если закупа за период не было — пусто" 'profitability header note'
+        Assert-Equal $Sheet.Cells.Item(1, $layout.Profit).Comment.Text() "(Розничная выручка − Закуп) / Закуп × 100. Если закупа за период не было — пусто" 'profitability header note'
     }
     Assert-Equal ($fields.ContainsKey('Источник стоимости')) $false 'no provenance column'
     Assert-Equal $Sheet.Cells.Item(1, $width).Value2 $null 'sortable ID has no public heading'
@@ -132,7 +132,8 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     $unitSlots = @($firstMetric..($firstMetric + 5) | Where-Object { $_ -notin @($layout.Stock, $layout.Cost, $layout.Excess) })
     $layout.UnitColumns = @($unitSlots | Select-Object -First $units.Count)
     $layout.Title = $layout.BodyEnd + 2
-    $layout.SummaryHeader = $layout.BodyEnd + 3
+    while ($layout.Title -lt $layout.Last -and [string]$Sheet.Cells.Item($layout.Title, 1).Value2 -cne 'Итоги') { $layout.Title++ } # aligned «ИТОГО» rows precede the grid
+    $layout.SummaryHeader = $layout.Title + 1
     $layout.ScopeRows = @{}
     Assert-Label $Sheet.Cells.Item($layout.Title, 1) 'Итоги' "$($Sheet.Name) single grid title"
     $headers = @{ 'Категория' = $layout.Category; 'ТБД' = $layout.Idle }
@@ -674,7 +675,7 @@ function Test-WideTotals {
     $quantity = [double]123456789012.34
     $quantityPattern = "123${textGroupPattern}456${textGroupPattern}789${textGroupPattern}012${decimalPattern}34"
     Assert-ProductCount $layout 4
-    Assert-Equal $layout.Grand 11 'large values do not add padding rows'
+    Assert-Equal $layout.Grand 15 'large values do not add padding rows'
     Assert-Total $layout $layout.Grand $visibleTotal 600 0 400 '0 из 4 \(0%\)' @('0', '0')
     Complete-Scenario 'cancelling amounts have one row per scope'
 

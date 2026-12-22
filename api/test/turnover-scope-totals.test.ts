@@ -7,8 +7,7 @@ import {
 } from "../src/services/turnover-scope-totals.js";
 
 type Cell = number | null;
-const dates = ["2026-11-01", "2026-11-02"];
-const sales = (cost: Cell) => ({ quantity: 1, cost, revenue: 1, averageDailyQty: 1, averageDailyCost: 1 });
+const sales = (revenue: Cell) => ({ quantity: 1, cost: 1, revenue, averageDailyQty: 1, averageDailyCost: 1 });
 const product = (over: { unit?: string; qty?: Cell; cost?: Cell; sales?: Cell; exact?: Record<string, string>; daily?: never[] } = {}) => ({
   unit: over.unit ?? "л", daily: over.daily ?? [], purchaseQty: over.qty === undefined ? 1 : over.qty,
   purchaseCost: over.cost === undefined ? 100 : over.cost, periodSales: sales(over.sales === undefined ? 150 : over.sales),
@@ -27,13 +26,13 @@ test("profitability is (sales − purchase) / purchase × 100: negative values a
   assert.equal(profitabilityPercent(dec("1"), dec("3"))?.toFixed(2), "-66.67");
 });
 
-test("a row's profitability ignores partial sales cost and a missing purchase", () => {
-  assert.equal(rowProfitabilityPercent(product(), dates)?.toFixed(), "50");
-  assert.equal(rowProfitabilityPercent(product({ cost: 0 }), dates), null);
-  assert.equal(rowProfitabilityPercent(product({ cost: null }), dates), null);
-  assert.equal(rowProfitabilityPercent(product({ sales: null }), dates), null, "unknown sales cost");
-  const partial = { ...product({ sales: null }), daily: dates.map((date, index) => ({ date, salesCost: index === 0 ? 120 : null, salesQty: 1 })) };
-  assert.equal(rowProfitabilityPercent(partial as never, dates), null, "a sales cost summed from some days only is partial");
+test("a row's profitability uses retail revenue, not the cost of sales; unknown revenue or purchase is blank", () => {
+  assert.equal(rowProfitabilityPercent(product())?.toFixed(), "50");
+  assert.equal(rowProfitabilityPercent(product({ cost: 0 })), null);
+  assert.equal(rowProfitabilityPercent(product({ cost: null })), null);
+  assert.equal(rowProfitabilityPercent(product({ sales: null })), null, "unknown revenue");
+  const noCost = { ...product(), periodSales: { ...sales(150), cost: null } };
+  assert.equal(rowProfitabilityPercent(noCost as never)?.toFixed(), "50");
 });
 
 test("purchase totals add known amounts, flag unknown positions and never turn them into zero", () => {
@@ -80,23 +79,23 @@ test("purchase totals keep digits a JSON number would lose", () => {
 test("total profitability divides summed amounts instead of averaging row percentages", () => {
   const rows = [product({ sales: 100, cost: 60 }), product({ sales: 50, cost: 40 })];
   // Row percentages are 66.67 and 25; their mean (45.83) is not the answer.
-  const total = profitabilityTotal(rows, 0, 2, dates);
+  const total = profitabilityTotal(rows, 0, 2);
   assert.equal(total.status, "ok");
   assert.equal(total.value?.toFixed(), "50");
-  assert.equal(total.salesCost?.toFixed(), "150");
+  assert.equal(total.revenue?.toFixed(), "150");
   assert.equal(total.purchaseCost?.toFixed(), "100");
 
-  const loss = profitabilityTotal([product({ sales: 30, cost: 60 }), product({ sales: 10, cost: 40 })], 0, 2, dates);
+  const loss = profitabilityTotal([product({ sales: 30, cost: 60 }), product({ sales: 10, cost: 40 })], 0, 2);
   assert.equal(loss.value?.toFixed(), "-60");
 });
 
 test("total profitability is partial when any product is unknown and blank without a positive purchase total", () => {
-  assert.equal(profitabilityTotal([product(), product({ cost: null })], 0, 2, dates).status, "partial");
-  assert.equal(profitabilityTotal([product(), product({ sales: null })], 0, 2, dates).status, "partial");
-  assert.equal(profitabilityTotal([], 0, 0, dates).status, "partial", "an empty scope proves nothing");
-  const noPurchases = profitabilityTotal([product({ cost: 0 }), product({ cost: 0 })], 0, 2, dates);
+  assert.equal(profitabilityTotal([product(), product({ cost: null })], 0, 2).status, "partial");
+  assert.equal(profitabilityTotal([product(), product({ sales: null })], 0, 2).status, "partial");
+  assert.equal(profitabilityTotal([], 0, 0).status, "partial", "an empty scope proves nothing");
+  const noPurchases = profitabilityTotal([product({ cost: 0 }), product({ cost: 0 })], 0, 2);
   assert.deepEqual([noPurchases.status, noPurchases.value], ["blank", null]);
-  assert.equal(profitabilityTotal([product({ cost: 0 }), product({ cost: 50 })], 1, 2, dates).status, "ok", "only the requested range is reduced");
+  assert.equal(profitabilityTotal([product({ cost: 0 }), product({ cost: 50 })], 1, 2).status, "ok", "only the requested range is reduced");
 });
 
 test("prior-window idle share needs every position proven; one unknown makes the scope unproven", () => {

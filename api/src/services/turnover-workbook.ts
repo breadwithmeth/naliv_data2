@@ -10,6 +10,7 @@ import type {
 import { excelTurnoverAmount, hasEstimatedSalesCost, turnoverCostEstimateLabel, writeTurnoverSampleWorkbook } from "./turnover-sample-workbook.js";
 import { formatTurnoverCoefficientRange, styleTurnoverCoefficient } from "./turnover-coefficient-workbook.js";
 import { completeTurnoverReport } from "./turnover-domain.js";
+import { D, type Decimal } from "./turnover-decimal.js";
 
 type Value = string | number | null;
 type Column<T> = { label: string; block: string; value: (row: T) => Value; footer?: (total: TurnoverTotal, label: string) => Value; footerOnly?: boolean; coefficient?: boolean; optional?: boolean; width?: number; format?: string };
@@ -76,6 +77,72 @@ function identityColumns(includeBarcodes = true): Column<TurnoverRow>[] {
   if (includeBarcodes) columns.push({ label: "Штрихкоды", block: "Идентификация", value: r => r.barcodes.join(", "), width: 24 });
   columns.push({ label: "Единица учёта 1С", block: "Идентификация", value: r => r.unit, footer: total => total.unit, width: 19 });
   return columns;
+}
+
+const TRANSFER_COLUMNS: Column<TurnoverTransfer>[] = [
+    { label: "SKU", block: "Товар", value: r => r.sku, width: 38 },
+    { label: "Наименование", block: "Товар", value: r => r.name, width: 42 },
+    { label: "Единица 1С", block: "Товар", value: r => r.unit },
+    { label: "Из магазина", block: "Перемещение", value: r => r.fromStoreName, width: 35 },
+    { label: "В магазин", block: "Перемещение", value: r => r.toStoreName, width: 35 },
+    { label: "Рекомендуемое количество", block: "Перемещение", value: r => r.quantity }
+];
+
+/** A totals line of a sheet: values by column label; columns without a total stay empty. */
+type Summary = Record<string, Value>;
+
+/** Sum of the known values; null (never a partial sum or zero) as soon as one row is unknown. */
+function sumKnown<T>(rows: readonly T[], read: (row: T) => number | null | undefined, exact: (row: T) => string | undefined): Decimal | null {
+  let sum: Decimal = new D(0);
+  for (const row of rows) {
+    const value = exact(row) ?? read(row);
+    if (value === null || value === undefined) return null;
+    sum = sum.plus(value);
+  }
+  return sum;
+}
+
+function transferTotals(transfers: readonly TurnoverTransfer[]): Summary[] {
+  return [...new Set(transfers.map(row => row.unit))].map(unit => ({
+    "Наименование": `ИТОГО · ${unit}`, "Единица 1С": unit,
+    "Рекомендуемое количество": sumKnown(transfers.filter(row => row.unit === unit), row => row.quantity, () => undefined)?.toNumber() ?? null
+  }));
+}
+
+/** One line per window length and unit for quantities, then one per window length for money. */
+function windowTotals(rows: readonly TurnoverRow[], includeIncomplete: boolean): Summary[] {
+  const all = rows.flatMap(row => row.windows.map(window => ({ unit: row.unit, window })));
+  const result: Summary[] = [];
+  const lengths = [...new Set(all.map(entry => entry.window.days))].sort((a, b) => a - b);
+  for (const days of lengths) {
+    const sized = all.filter(entry => entry.window.days === days);
+    const change = (current: Decimal | null, previous: Decimal | null): Value => current !== null && previous !== null && previous.gt(0)
+      ? current.minus(previous).div(previous).toNumber() : includeIncomplete ? "n/a" : null;
+    const read = (entries: typeof sized, period: "sales" | "previousSales", key: "quantity" | "cost" | "revenue" | "averageDailyQty" | "averageDailyCost") =>
+      sumKnown(entries, entry => entry.window[period][key], entry => entry.window[period].exact?.[key]);
+    const excel = (value: Decimal | null): Value => value === null ? null : excelTurnoverAmount(value.toNumber(), value.toFixed(), 3);
+    const head = (label: string): Summary => ({ "Наименование": label, "Длина окна, календарных дней": days,
+      "Текущий интервал [с, по)": `[${sized[0]!.window.current.from}, ${sized[0]!.window.current.to})`,
+      "Предыдущий интервал [с, по)": `[${sized[0]!.window.previous.from}, ${sized[0]!.window.previous.to})` });
+    for (const unit of new Set(sized.map(entry => entry.unit))) {
+      const entries = sized.filter(entry => entry.unit === unit);
+      const now = read(entries, "sales", "quantity"), before = read(entries, "previousSales", "quantity");
+      result.push({ ...head(`ИТОГО · ${unit}`), "Единица учёта 1С": unit,
+        "Нетто продажи сейчас": excel(now), "Нетто продажи раньше": excel(before),
+        "Среднедневные продажи сейчас": excel(read(entries, "sales", "averageDailyQty")),
+        "Среднедневные продажи раньше": excel(read(entries, "previousSales", "averageDailyQty")),
+        "Изменение количества, % / статус": change(now, before) });
+    }
+    const now = read(sized, "sales", "cost"), before = read(sized, "previousSales", "cost");
+    result.push({ ...head("ИТОГО, ₸"),
+      "Себестоимость продаж сейчас, ₸": excel(now), "Себестоимость продаж раньше, ₸": excel(before),
+      "Среднедневная себестоимость сейчас, ₸": excel(read(sized, "sales", "averageDailyCost")),
+      "Среднедневная себестоимость раньше, ₸": excel(read(sized, "previousSales", "averageDailyCost")),
+      "Изменение себестоимости, % / статус": change(now, before),
+      "Розничная выручка сейчас, ₸": excel(read(sized, "sales", "revenue")),
+      "Розничная выручка раньше, ₸": excel(read(sized, "previousSales", "revenue")) });
+  }
+  return result;
 }
 
 function reportColumns(report: TurnoverReport): Column<TurnoverRow>[] {
@@ -246,6 +313,15 @@ function table<T>(workbook: StreamingWorkbook, name: string, columns: Column<T>[
       row.commit();
       footerCount++;
     },
+    summary(columns: readonly { label: string }[], values: Summary) {
+      const row = sheet.addRow(columns.map(column => values[column.label] ?? null));
+      row.eachCell({ includeEmpty: true }, cell => {
+        cell.font = { name: "Calibri", size: 11, bold: true };
+        cell.border = { top: { style: "thin", color: { argb: "FF9CA3AF" } } };
+      });
+      row.commit();
+      footerCount++;
+    },
     finish,
     async nextPart() { await finish(); open(); }
   };
@@ -357,6 +433,7 @@ async function writeAnalyticalTurnoverWorkbook(report: TurnoverReport, output: W
       if (!demand.add(value)) { await demand.nextPart(); demand.add(value); }
       if (++written % 1024 === 0) await checkpoint();
     }
+    for (const footer of windowTotals(report.rows, includeIncomplete)) demand.summary(windows, footer);
     await demand.finish();
 
     const skuAudit = report.rows.some(row => row.daily.length > 0);
@@ -385,20 +462,16 @@ async function writeAnalyticalTurnoverWorkbook(report: TurnoverReport, output: W
         if (++written % 1024 === 0) await checkpoint();
       }
     }
+    for (const total of report.totals.byUnit) daily.footer(total, `ИТОГО · ${total.unit ?? total.unitKey}`);
+    daily.footer(report.totals.overall);
     await daily.finish();
 
-    const transfers = table<TurnoverTransfer>(workbook, "Перемещения", [
-      { label: "SKU", block: "Товар", value: r => r.sku, width: 38 },
-      { label: "Наименование", block: "Товар", value: r => r.name, width: 42 },
-      { label: "Единица 1С", block: "Товар", value: r => r.unit },
-      { label: "Из магазина", block: "Перемещение", value: r => r.fromStoreName, width: 35 },
-      { label: "В магазин", block: "Перемещение", value: r => r.toStoreName, width: 35 },
-      { label: "Рекомендуемое количество", block: "Перемещение", value: r => r.quantity }
-    ], "Рекомендации межфилиальных перемещений", "Проверить доступность и логистику перед исполнением. Перемещения не включены в продажи. " + note, canceled.signal, includeIncomplete);
+    const transfers = table<TurnoverTransfer>(workbook, "Перемещения", TRANSFER_COLUMNS, "Рекомендации межфилиальных перемещений", "Проверить доступность и логистику перед исполнением. Перемещения не включены в продажи. " + note, canceled.signal, includeIncomplete);
     for (const row of report.transfers) {
       if (!transfers.add(row)) { await transfers.nextPart(); transfers.add(row); }
       if (++written % 1024 === 0) await checkpoint();
     }
+    for (const footer of transferTotals(report.transfers)) transfers.summary(TRANSFER_COLUMNS, footer);
     await transfers.finish();
     }
 

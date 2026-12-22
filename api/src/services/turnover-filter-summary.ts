@@ -13,7 +13,7 @@ const EXCLUDED = "—";
 const EMPTY = "Нет позиций";
 const IDLE_NOT_CALCULATED = "Не рассчитан";
 const PROFIT_FORMAT = '0.00"%"';
-export const PROFIT_NOTE = "(Себестоимость продаж − Закуп) / Закуп × 100. Если закупа за период не было — пусто";
+export const PROFIT_NOTE = "(Розничная выручка − Закуп) / Закуп × 100. Если закупа за период не было — пусто";
 const CURRENCY = "₸";
 const MONEY_SUFFIX = `${NBSP}${CURRENCY}`;
 const AMOUNT_FORMAT = '#,##0.00" ₸"';
@@ -113,7 +113,7 @@ function writeAmount(row: ExcelJS.Row, column: number, value: Decimal, arithmeti
 }
 
 function record(entry: Scope, row: number, idle: boolean, sale: Sale, excess: Decimal | null, id: number, quantity: Decimal | null,
-  purchase: Decimal | null) {
+  purchase: Decimal | null, revenue: Decimal | null) {
   entry.first ||= row;
   entry.last = row;
   entry.count++;
@@ -123,9 +123,9 @@ function record(entry: Scope, row: number, idle: boolean, sale: Sale, excess: De
   recordAmount(entry.sales, sale.value);
   recordAmount(entry.excess, excess);
   recordAmount(entry.purchase, purchase);
-  if (!sale.partial && sale.value !== null && purchase !== null) {
+  if (revenue !== null && purchase !== null) {
     entry.pairs++;
-    entry.pairSales = addTurnoverAmounts(entry.pairSales, sale.value);
+    entry.pairSales = addTurnoverAmounts(entry.pairSales, revenue);
     entry.pairPurchase = addTurnoverAmounts(entry.pairPurchase, purchase);
   }
   let unit = entry.units.get(id);
@@ -198,6 +198,7 @@ export class TurnoverFilterSummary {
     const quantity = key === null ? null : getTurnoverAmount(source.periodSales, "quantity");
     const idle = this.certified && source.idleStock === true;
     const purchase = this.layout.purchase === undefined ? null : getTurnoverAmount(source, "purchaseCost");
+    const revenue = this.layout.profit === undefined ? null : getTurnoverAmount(source.periodSales, "revenue");
     const storeKey = this.splitStores ? source.storeKey : null;
     let store = this.stores.get(storeKey);
     if (!store) {
@@ -216,13 +217,13 @@ export class TurnoverFilterSummary {
     this.allRows.push(source);
     const categoryScope = category.scope;
     this.helper(target, productField.category, categoryScope.membership!.id);
-    record(categoryScope, original, idle, sale, excess, id, quantity, purchase);
+    record(categoryScope, original, idle, sale, excess, id, quantity, purchase, revenue);
     if (store.total) {
       const storeScope = store.total.scope;
       this.helper(target, productField.store, storeScope.membership!.id);
-      record(storeScope, original, idle, sale, excess, id, quantity, purchase);
+      record(storeScope, original, idle, sale, excess, id, quantity, purchase, revenue);
     }
-    record(this.overall, original, idle, sale, excess, id, quantity, purchase);
+    record(this.overall, original, idle, sale, excess, id, quantity, purchase, revenue);
     this.recordStock(target, source, categoryScope.stock, store.total?.scope.stock);
 
     const position = `${this.sortId}$${original}`;
@@ -240,9 +241,9 @@ export class TurnoverFilterSummary {
     }
     if (excess !== null) writeAmount(target, this.firstHelper + productField.excess, excess, this.exact.excess);
     if (purchase !== null) writeAmount(target, this.firstHelper + productField.purchase, purchase, this.exact.purchase);
-    if (!sale.partial && sale.value !== null && purchase !== null) {
+    if (revenue !== null && purchase !== null) {
       // Plain numbers are enough: a percentage is shown to hundredths, not summed exactly.
-      this.helper(target, productField.pairSales, sale.value.toNumber());
+      this.helper(target, productField.pairSales, revenue.toNumber());
       this.helper(target, productField.pairPurchase, purchase.toNumber());
     }
     this.helper(target, productField.unit, id);
@@ -289,6 +290,24 @@ export class TurnoverFilterSummary {
       category.priced = overall.priced = true;
       if (store) store.priced = true;
     }
+  }
+
+  /** SUMIFS/COUNTIFS criteria selecting the visible products, optionally of one unit. */
+  visibleProducts(unitKey?: string): string {
+    const visible = `${this.span(productField.visible, this.overall)},1`;
+    return unitKey === undefined ? visible : `${visible},${this.span(productField.unit, this.overall)},${this.unitIndexes.get(unitKey)}`;
+  }
+
+  /** Average stock cost and profitability of all visible products, placed under their columns. */
+  overallMeasures(row: ExcelJS.Row, stockColumn: number, profitColumn: number) {
+    const entry = this.overall;
+    const count = this.ref(summaryField.count, row.number);
+    const eligible = this.eligible(entry);
+    this.helper(row, summaryField.count, { formula: `COUNTIFS(${eligible})`, result: entry.count });
+    this.display(row, stockColumn, this.stock(row, entry, count, eligible), "right", "subtotal");
+    this.display(row, profitColumn, this.profit(row, entry, count, eligible), "right", "subtotal");
+    row.getCell(stockColumn).numFmt = AMOUNT_FORMAT;
+    row.getCell(profitColumn).numFmt = PROFIT_FORMAT;
   }
 
   endCategory(group: string) {
@@ -527,7 +546,7 @@ export class TurnoverFilterSummary {
     return { formula, value };
   }
 
-  /** (Σ sales − Σ purchase) / Σ purchase × 100 over the visible products whose sales and purchase are both known. */
+  /** (Σ revenue − Σ purchase) / Σ purchase × 100 over the visible products whose revenue and purchase are both known. */
   private profit(row: ExcelJS.Row, entry: Scope, count: string, eligible: string): Measure {
     const pairs = `COUNTIFS(${eligible},${this.span(productField.pairPurchase, entry)},"<>")`;
     const purchase = `SUMIFS(${this.span(productField.pairPurchase, entry)},${eligible})`;

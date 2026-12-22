@@ -26,7 +26,7 @@ const METRIC_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 
 const PROFIT_FORMAT = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const IDLE_NOT_CALCULATED = "не рассчитан";
 const IDLE_PRIOR_NOTE = "ТБД за прошлый календарный месяц или квартал перед выбранным периодом. «не рассчитан» — данные того периода загружены не полностью или состояние части товаров не подтверждено.";
-const PROFIT_NOTE = "(Себестоимость продаж − Закуп) / Закуп × 100. Если закупа за период не было — пусто";
+const PROFIT_NOTE = "(Розничная выручка − Закуп) / Закуп × 100. Если закупа за период не было — пусто";
 const IDLE_PRIOR_WINDOWS = [["month", "за прошлый месяц"], ["quarter", "за прошлый квартал"]] as const;
 const STOCK_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 20 });
 const INDICATORS_LABEL = "Как считаются показатели";
@@ -130,11 +130,11 @@ function rowPurchase(row: TurnoverPreviewRow, days: readonly string[]): Purchase
   const quantity = getTurnoverAmount(row, "purchaseQty");
   const cost = getTurnoverAmount(row, "purchaseCost");
   return { quantity: quantity?.toFixed() ?? null, cost: cost?.toFixed() ?? null,
-    profit: rowProfitabilityPercent(row, days)?.toNumber() ?? null, total: false };
+    profit: rowProfitabilityPercent(row)?.toNumber() ?? null, total: false };
 }
 
 function scopePurchase(rows: readonly TurnoverPreviewRow[], start: number, end: number, days: readonly string[]): PurchaseScope {
-  return { totals: purchaseTotals(rows, start, end), profit: profitabilityTotal(rows, start, end, days) };
+  return { totals: purchaseTotals(rows, start, end), profit: profitabilityTotal(rows, start, end) };
 }
 
 /** Quantity total for one unit row; `unit` null means the scope has a single unit (its key may differ from the sales key). */
@@ -445,7 +445,7 @@ const INDICATOR_FORMULAS = [
   ["Излишек запаса, ₸", " = Остаток на конец периода, ₸ − Себестоимость продаж за период, ₸. Если получилось меньше нуля — 0. Это деньги в товаре, который при текущих продажах не продастся за такой же срок, как выбранный период."],
   ["Закуп, шт", " = количество товара по проведённым поступлениям от поставщиков за выбранный период. Берётся как записано в поступлении, в единице измерения товара. Если количество в какой-то строке поступления не указано, показатель не рассчитан."],
   ["Закуп, ₸", " = сумма по проведённым поступлениям от поставщиков за выбранный период; цена берётся из строки поступления. Если сумма в какой-то строке не указана, показатель не рассчитан, а в итогах стоит пометка «Неполная сумма»."],
-  ["Рентабельность, %", " = (Себестоимость продаж − Закуп) / Закуп × 100. Если закупа за период не было — пусто. В итогах считается по суммам всех товаров группы, а не как среднее процентов. Результат может быть отрицательным."],
+  ["Рентабельность, %", " = (Розничная выручка − Закуп) / Закуп × 100. Если закупа за период не было — пусто. В итогах считается по суммам всех товаров группы, а не как среднее процентов. Результат может быть отрицательным."],
   ["Товары без движения", " = на конец периода есть остаток, а за период не было продаж, возвратов покупателей и поступлений от поставщиков."],
   ["Доля товаров без движения (ТБД)", " = Количество товаров без движения / (Общее количество товаров / 100). При разбивке по магазинам один товар в двух магазинах — две позиции."],
   ["Доля товаров без движения за прошлый календарный месяц и за прошлый квартал", " — то же правило, что и для выбранного периода, но для календарного месяца (квартала) перед ним. Например, для периода с 10 декабря: прошлый месяц — ноябрь, прошлый квартал — июль, август и сентябрь. Показывается как «не рассчитан», если данные этого месяца (квартала) загружены не полностью или состояние хотя бы одного товара подтвердить нельзя; это не ноль."],

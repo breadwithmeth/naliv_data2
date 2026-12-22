@@ -246,6 +246,116 @@ function formatWholeQuantity(cell: ExcelJS.Cell) {
       new D(value).toDecimalPlaces(2, D.ROUND_HALF_UP).isInteger()))) cell.numFmt = "#,##0";
 }
 
+type TotalsColumns = { label: number; idColumn: number; quantity: number[]; money: number[];
+  measures?: { stock: number; profit: number } };
+type ColumnSum = { sum: Decimal; known: number };
+type TotalsBucket = { count: number; columns: Map<number, ColumnSum> };
+
+/**
+ * «ИТОГО» rows aligned under the product columns. Quantities are totalled per unit and money once;
+ * ratios are recalculated from those totals by the product-row formulas, never summed.
+ */
+class ColumnTotals {
+  private readonly units = new Map<string, TotalsBucket & { label: string }>();
+  private readonly overall: TotalsBucket = { count: 0, columns: new Map() };
+  private first = 0;
+  private last = 0;
+
+  constructor(private readonly sheet: StreamingSheet, private readonly summary: TurnoverFilterSummary,
+    private readonly layout: CalculationLayout, private readonly columns: TotalsColumns) {}
+
+  add(row: ExcelJS.Row, source: TurnoverStandardRow) {
+    this.first ||= row.number;
+    this.last = row.number;
+    this.record(this.overall, row, this.columns.money);
+    const key = previewUnitKey(source);
+    if (key === null || !this.columns.quantity.length) return;
+    let unit = this.units.get(key);
+    if (!unit) this.units.set(key, unit = { label: key === "unit:pieces" ? "шт" : turnoverUnitDisplayName(source.unit), count: 0, columns: new Map() });
+    this.record(unit, row, this.columns.quantity);
+  }
+
+  private record(bucket: TotalsBucket, row: ExcelJS.Row, columns: number[]) {
+    bucket.count++;
+    for (const column of columns) {
+      const cell = row.getCell(column);
+      const value = cell.formula ? cell.result : cell.value;
+      let entry = bucket.columns.get(column);
+      if (!entry) bucket.columns.set(column, entry = { sum: new D(0), known: 0 });
+      if (typeof value === "number") { entry.sum = entry.sum.plus(value); entry.known++; }
+    }
+  }
+
+  write() {
+    if (!this.first) return;
+    this.sheet.addRow([]).commit();
+    const money = this.layout.basis === "money";
+    for (const [key, unit] of this.units) this.row(`ИТОГО, ${unit.label}`, unit, this.columns.quantity, key, true);
+    this.row("ИТОГО, ₸", this.overall, this.columns.money, undefined, money);
+  }
+
+  private row(label: string, bucket: TotalsBucket, columns: number[], unitKey: string | undefined, ratios: boolean) {
+    const row = this.sheet.addRow([]);
+    row.getCell(this.columns.label).value = label;
+    const criteria = this.summary.visibleProducts(unitKey);
+    const values = new Map<number, number | null>();
+    for (const column of columns) {
+      const entry = bucket.columns.get(column)!;
+      const letter = columnLetter(column);
+      const range = `$${letter}$${this.first}:$${letter}$${this.last}`;
+      const sum = `SUMIFS(${range},${criteria})`, count = `COUNTIFS(${criteria})`;
+      const complete = entry.known === bucket.count;
+      values.set(column, complete ? entry.sum.toNumber() : null);
+      // A visible product without a number makes the total partial, never a silent zero.
+      row.getCell(column).value = {
+        formula: `IF(${count}=0,"",IF(COUNTIFS(${criteria},${range},">=-9E+307")<${count},"Частично: "&FIXED(${sum},2),${sum}))`,
+        result: complete ? entry.sum.toNumber() : `Частично: ${entry.sum.toFixed(2)}`
+      };
+      row.getCell(column).numFmt = this.sheet.getColumn(column).numFmt ?? MONEY_FORMAT;
+    }
+    if (ratios) this.ratios(row, values);
+    if (unitKey === undefined && this.columns.measures) {
+      this.summary.overallMeasures(row, this.columns.measures.stock, this.columns.measures.profit);
+    }
+    row.getCell(this.columns.idColumn).value = null;
+    row.eachCell(cell => {
+      cell.font = { name: "Calibri", size: 11, bold: true };
+      cell.border = { top: { style: "thin", color: { argb: "FF9CA3AF" } } };
+    });
+    row.commit();
+  }
+
+  private ratios(row: ExcelJS.Row, values: Map<number, number | null>) {
+    const { columns, refs, periodDays, unavailable } = this.layout;
+    const at = (kind: TurnoverStandardColumn["kind"]) => this.columns.label + 2 + columns.findIndex(column => column.kind === kind);
+    const missing = unavailable ? '"n/a"' : '""';
+    const ref = (letter: string) => `${letter}${row.number}`;
+    const firstHalf = at("weighted") - periodDays - 1;
+    const range = Array.from({ length: periodDays }, (_, i) => values.get(firstHalf + i) ?? null);
+    const known = range.every(value => value !== null);
+    const positive = (range as number[]).filter(value => value > 0);
+    const weighted = known ? positive.reduce((sum, value) => sum + value, 0) : null;
+    const weight = known ? positive.length - (range[0]! > 0 ? 0.5 : 0) - (range[periodDays - 1]! > 0 ? 0.5 : 0) : 0;
+    const average = weighted === null ? null : weighted === 0 ? 0 : weighted / weight;
+    const sales = values.get(at("sales")) ?? null;
+    const coefficient = sales !== null && average !== null && sales >= 0 && average > 0 ? sales / average : null;
+    const days = coefficient !== null && coefficient > 0 ? periodDays / coefficient : null;
+    const half = `${ref(refs.halfFirst)}:${ref(refs.halfLast)}`;
+    const set = (kind: TurnoverStandardColumn["kind"], formula: string, result: number | null, numFmt: string) => {
+      const cell = row.getCell(at(kind));
+      cell.value = { formula, result: result ?? unavailable ?? "" };
+      cell.numFmt = numFmt;
+    };
+    const measureFormat = this.layout.basis === "money" ? MONEY_FORMAT : QUANTITY_FORMAT;
+    set("weighted", `IFERROR(IF(COUNT(${half})=${periodDays},SUMIF(${half},">0"),${missing}),${missing})`, weighted, measureFormat);
+    set("average", `IFERROR(IF(ISNUMBER(${ref(refs.weighted)}),IF(${ref(refs.weighted)}=0,0,${ref(refs.weighted)}/(COUNTIF(${half},">0")-IF(${ref(refs.halfFirst)}>0,0.5,0)-IF(${ref(refs.halfLast)}>0,0.5,0))),${missing}),${missing})`, average, measureFormat);
+    set("coefficient", `IFERROR(IF(AND(ISNUMBER(${ref(refs.sales)}),ISNUMBER(${ref(refs.average)}),${ref(refs.sales)}>=0,${ref(refs.average)}>0),${ref(refs.sales)}/${ref(refs.average)},${missing}),${missing})`, coefficient, "0.00");
+    row.getCell(at("periodDays")).value = periodDays;
+    set("turnoverDays", `IFERROR(IF(AND(ISNUMBER(${ref(refs.coefficient)}),${ref(refs.coefficient)}>0),${ref(refs.periodDays)}/${ref(refs.coefficient)},${missing}),${missing})`, days, "#,##0.00");
+    styleTurnoverCoefficient(row.getCell(at("coefficient")), coefficient);
+  }
+}
+
 async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandardReport, days: string[], basis: Basis, signal: AbortSignal) {
   const splitStores = report.params.profile !== "sample";
   const itemColumn = splitStores ? 3 : 2;
@@ -280,13 +390,14 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
     { label: "Средний запас, ₸", width: 26, numFmt: MONEY_FORMAT },
     { label: "Себестоимость продаж, ₸", width: 26, numFmt: MONEY_FORMAT },
     { label: "Излишек запаса, ₸", width: 24, numFmt: MONEY_FORMAT },
+    { label: "Розничная выручка, ₸", width: 24, numFmt: MONEY_FORMAT },
     { label: "Закуп, шт", width: 16, numFmt: QUANTITY_FORMAT },
     { label: "Закуп, ₸", width: 24, numFmt: MONEY_FORMAT },
     { label: "Рентабельность, %", width: 20, numFmt: PROFIT_FORMAT }
   ];
   const firstCost = identity.length + columns.length + 1;
-  const cost = { stock: firstCost, sales: firstCost + 1, excess: firstCost + 2,
-    purchaseQty: firstCost + 3, purchaseCost: firstCost + 4, profit: firstCost + 5 };
+  const cost = { stock: firstCost, sales: firstCost + 1, excess: firstCost + 2, revenue: firstCost + 3,
+    purchaseQty: firstCost + 4, purchaseCost: firstCost + 5, profit: firstCost + 6 };
   const totalsMoney = money
     ? { stock: metric("average"), sales: metric("sales"), excess: metric("coefficient") }
     : { stock: cost.stock, sales: cost.sales, excess: cost.excess, purchase: cost.purchaseCost, profit: cost.profit };
@@ -329,6 +440,13 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   }
   header.commit();
 
+  const totals = new ColumnTotals(sheet, summary, calculation, {
+    label: itemColumn, idColumn,
+    quantity: money ? [] : [...days.map((_, i) => firstDay + i), firstDay + days.length, firstDay + days.length + 1, metric("sales"), cost.purchaseQty],
+    money: money ? [...days.map((_, i) => firstDay + i), firstDay + days.length, firstDay + days.length + 1, metric("sales")]
+      : [cost.sales, cost.excess, cost.revenue, cost.purchaseCost],
+    measures: money ? undefined : { stock: cost.stock, profit: cost.profit }
+  });
   let firstProduct = 0, lastProduct = 1;
   const writeProduct = (source: TurnoverStandardRow) => {
     if (source.daily.length !== days.length || !source.daily.every((day, index) => day.date === days[index])) {
@@ -357,22 +475,21 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
       row.getCell(cost.sales).value = salesCost ?? unavailable;
       // Closing stock cost beyond one period of sales; unknown when either side is not fully known.
       row.getCell(cost.excess).value = excess === null ? unavailable : excelCalculatedAmount(excess);
+      const revenue = excelTurnoverAmount(source.periodSales.revenue, source.periodSales.exact?.revenue);
+      row.getCell(cost.revenue).value = revenue ?? unavailable;
       const purchaseCost = excelTurnoverAmount(source.purchaseCost, source.exact?.purchaseCost);
       row.getCell(cost.purchaseCost).value = purchaseCost ?? unavailable;
-      // Blank unless sales cost is fully known and a purchase happened; partial sales never give a percentage.
-      const salesRef = `${columnLetter(cost.sales)}${row.number}`, purchaseRef = `${columnLetter(cost.purchaseCost)}${row.number}`;
-      const missing = unavailable ? '"n/a"' : '""';
-      if (entry.partialSales) row.getCell(cost.profit).value = unavailable;
-      else {
-        const known = typeof salesCost === "number" && typeof purchaseCost === "number" && purchaseCost > 0;
-        row.getCell(cost.profit).value = {
-          formula: `IF(AND(ISNUMBER(${salesRef}),ISNUMBER(${purchaseRef}),${purchaseRef}>0),(${salesRef}-${purchaseRef})/${purchaseRef}*100,${missing})`,
-          result: known ? (salesCost - purchaseCost) / purchaseCost * 100 : unavailable ?? ""
-        };
-      }
+      // Blank unless the revenue is known and a purchase happened.
+      const revenueRef = `${columnLetter(cost.revenue)}${row.number}`, purchaseRef = `${columnLetter(cost.purchaseCost)}${row.number}`;
+      const known = typeof revenue === "number" && typeof purchaseCost === "number" && purchaseCost > 0;
+      row.getCell(cost.profit).value = {
+        formula: `IF(AND(ISNUMBER(${revenueRef}),ISNUMBER(${purchaseRef}),${purchaseRef}>0),(${revenueRef}-${purchaseRef})/${purchaseRef}*100,${missing})`,
+        result: known ? (revenue - purchaseCost) / purchaseCost * 100 : unavailable ?? ""
+      };
     }
     row.getCell(idColumn).value = row.number;
     summary.product(row, source, contribution, excess);
+    totals.add(row, source);
     // Excel applies the fourth format section to exact amounts stored as text.
     if (entry.partialSales) {
       const target = row.getCell(money ? metric("sales") : cost.sales);
@@ -402,6 +519,7 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   }
   sheet.autoFilter = `A1:${columnLetter(idColumn)}${lastProduct}`;
   if (firstProduct) formatTurnoverCoefficientRange(sheet, refs.coefficient, firstProduct, lastProduct);
+  totals.write();
   summary.finish();
   await finishSheet(workbook, sheet, signal);
 }
