@@ -39,10 +39,11 @@ function part(schema: string, ranges: readonly DateRange[], extra: Prisma.Sql) {
  * Sales lines of retail reports (sold goods, before returns) for the given date ranges, one row per line.
  * History before the live schema's first document comes from the legacy schema, so no document is counted twice.
  */
-export async function salesLines(ranges: readonly DateRange[], shape: "daily" | "item"): Promise<SaleRow[]> {
+export async function salesLines(ranges: readonly DateRange[], shape: "daily" | "item", stores?: readonly string[]): Promise<SaleRow[]> {
+  const only = stores ? Prisma.sql`and r.magazin_key = any(${stores as string[]}::text[])` : Prisma.empty;
   const { legacy, liveFrom } = await layout();
-  const parts = [part(config.PGSCHEMA, ranges, liveFrom ? Prisma.sql`and r.date >= ${liveFrom}::timestamp` : Prisma.empty)];
-  if (legacy && liveFrom) parts.push(part(config.LEGACY_SCHEMA, ranges, Prisma.sql`and r.date < ${liveFrom}::timestamp`));
+  const parts = [part(config.PGSCHEMA, ranges, liveFrom ? Prisma.sql`and r.date >= ${liveFrom}::timestamp ${only}` : only)];
+  if (legacy && liveFrom) parts.push(part(config.LEGACY_SCHEMA, ranges, Prisma.sql`and r.date < ${liveFrom}::timestamp ${only}`));
   const lines = Prisma.join(parts.map((sql) => Prisma.sql`(${sql})`), " union all ");
   const grouping = {
     daily: Prisma.sql`select store, day, ''::text as item, sum(revenue) as revenue, sum(qty) as qty from lines group by store, day`,

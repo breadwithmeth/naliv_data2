@@ -8,7 +8,7 @@ import { FullScreenState } from "./FullScreenState";
 import type { LoadState } from "./types";
 
 const percent = (value: number, digits = 1) => `${formatDecimal(value * 100, digits)}%`;
-const planSource = { computed: "расчёт", manual: "вручную", none: "нет базы" } as const;
+const planSource = { computed: "расчёт", recent: "новый магазин", pace: "новый, предварительно", manual: "вручную", none: "нет базы" } as const;
 const periodLabel = (from: number, to: number) => `${from}–${to}`;
 const dayMonth = (date: string) => date.split("-").reverse().join(".");
 
@@ -36,7 +36,7 @@ function nextMonth(): string {
   return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
-function StoreDetail({ store, daysInMonth, factThrough, groupPeriod, purchasePeriod }: { purchasePeriod: SalesPlanReport["purchasePeriod"]; store: SalesPlanStore; daysInMonth: number; factThrough: string | null; groupPeriod: SalesPlanReport["groupPeriod"] }) {
+function StoreDetail({ store, daysInMonth, factThrough, purchasePeriod }: { purchasePeriod: SalesPlanReport["purchasePeriod"]; store: SalesPlanStore; daysInMonth: number; factThrough: string | null }) {
   const [depth, setDepth] = useState(1);
   const factDays = factThrough ? Number(factThrough.slice(8, 10)) : 0;
   // Plan of the elapsed days: of a period, and (as a share of the month) of a group.
@@ -66,7 +66,7 @@ function StoreDetail({ store, daysInMonth, factThrough, groupPeriod, purchasePer
           </tr>)}</tbody>
         </table>
       </div>
-      <h3>План по группам — доли продаж за {dayMonth(groupPeriod.from)}–{dayMonth(groupPeriod.to)}</h3>
+      <h3>План по группам — доли продаж за {dayMonth(store.groupPeriod.from)}–{dayMonth(store.groupPeriod.to)}</h3>
       {store.groups.length ? <>
         <div className="plan-depth" role="group" aria-label="Глубина групп">
           {[1, 2, 3, 99].map((d) => <button key={d} type="button" className={depth === d ? "active" : ""} onClick={() => setDepth(d)}>{d === 99 ? "До товаров" : `Уровней: ${d + 1}`}</button>)}
@@ -206,6 +206,7 @@ export function SalesPlan() {
           План сети = продажи за {report.network.windowMonths[0]} – {report.network.windowMonths.at(-1)} ({formatMoney(report.network.windowSales)}) × {formatDecimal(1 + report.network.growth, 2)} × доля месяца {percent(report.network.monthShare, 0)}
           {" "}(точно {percent(report.network.monthShareExact)}) = <strong>{formatMoney(report.network.target)}</strong>. План магазина = план сети × доля магазина за тот же период.
           Доли десятидневок и дней усредняются за {report.baseMonths.join(", ")}. Сумма по магазинам: <strong>{formatMoney(report.network.plan)}</strong>.
+          {report.stores.some((s) => s.planSource === "recent" || s.planSource === "pace") ? " Недавно открытые магазины считаются по последним продажам, поэтому сумма больше плана сети." : ""}
           {state.status === "loading" ? " Пересчитываем…" : ""}
         </p>
         {report.factThrough && report.network.fact ? <p className="context-note">
@@ -238,7 +239,7 @@ export function SalesPlan() {
           <button type="button" onClick={applyOverrides}>Пересчитать со своими планами</button>
           {Object.keys(overrides).length ? <button type="button" onClick={() => { setOverrides({}); setDraft({}); }}>Сбросить свои планы</button> : null}
         </div>
-        {store ? <><h2>{store.name}</h2><StoreDetail store={store} daysInMonth={report.daysInMonth} factThrough={report.factThrough} groupPeriod={report.groupPeriod} purchasePeriod={report.purchasePeriod} /></> : null}
+        {store ? <><h2>{store.name}</h2><StoreDetail store={store} daysInMonth={report.daysInMonth} factThrough={report.factThrough} purchasePeriod={report.purchasePeriod} /></> : null}
         <LflTables years={report.lfl} />
         {details === "loading" ? <p className="context-note" role="status">Считаем чеки и закуп…</p> : null}
         {details === "error" ? <div className="empty-state" role="alert">Не удалось посчитать чеки и закуп. План выше рассчитан полностью.</div> : null}
