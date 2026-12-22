@@ -82,6 +82,9 @@ export function certifyTurnoverPriceSources(
       // Accounting/recounts contribute at historical instants, while the latest
       // procurement assignment can use later documents, up to its own cutoff.
       if (bound !== "reference" && job.from !== null && job.from >= limit) continue;
+      // An unfinished history re-read below the certified horizon proves nothing and revokes
+      // nothing: it must not take the report down while it runs.
+      if (bound !== "reference" && !job.verification && job.to !== null && source.floor && job.to <= source.floor) continue;
       if (job.invalidScope || (bound === "reference"
         ? job.from !== null || job.to !== null
         : job.from === null || job.to === null || job.from >= job.to)) throw unavailable();

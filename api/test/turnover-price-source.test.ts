@@ -235,3 +235,13 @@ test("a relevant proof change invalidates the revision even without a changed re
   source(readiness, priceDocuments).jobs[0]!.verification!.sourceSha256 = "f".repeat(64);
   assert.notEqual(certifyTurnoverPriceSources(readiness, window).revision, before);
 });
+
+test("an unfinished re-read below the certified horizon does not take the report down", () => {
+  const readiness = fixture();
+  const costs = source(readiness, costDocuments);
+  const [job] = costs.jobs;
+  costs.jobs.push({ ...job!, key: "history", from: "2027-02-09", to: floor, verification: null });
+  assert.match(certifyTurnoverPriceSources(readiness, window).revision, /^[a-f0-9]{64}$/);
+  assert.throws(() => certifyTurnoverPriceSources(readiness, { ...window, from: "2027-02-09" }), unavailable,
+    "but it certifies nothing for a report that needs that day");
+});
