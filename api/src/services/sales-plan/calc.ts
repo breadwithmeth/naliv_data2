@@ -67,6 +67,17 @@ export function monthShares(bases: readonly BaseMonth[], daysInMonth: number): M
   return { usedMonths: used.map((m) => m.month), periodShares, dayShares, hasBase: true };
 }
 
+/** The workbook types shares rounded to 0.01%; scaling back to 1 keeps the days adding up to the plan. */
+export function roundShares(shares: MonthShares, daysInMonth: number): MonthShares {
+  const rounded = (values: number[]) => { const r = values.map((v) => Math.round(v * 10_000) / 10_000); const total = r.reduce((a, b) => a + b, 0); return total > 0 ? r.map((v) => v / total) : values; };
+  const dayShares = [...shares.dayShares];
+  for (const period of [0, 1, 2] as const) {
+    const [from, to] = periodRange(period, daysInMonth);
+    dayShares.splice(from - 1, to - from + 1, ...rounded(dayShares.slice(from - 1, to)));
+  }
+  return { ...shares, periodShares: rounded(shares.periodShares) as [number, number, number], dayShares };
+}
+
 export type PlanDay = { day: number; period: PeriodIndex; periodShare: number; dayShare: number; share: number; plan: number };
 export type PlanPeriod = { period: PeriodIndex; fromDay: number; toDay: number; share: number; plan: number };
 
@@ -80,13 +91,6 @@ export function allocatePlan(plan: number, shares: MonthShares, daysInMonth: num
     return { day, period, periodShare, dayShare, share: periodShare * dayShare, plan: plan * periodShare * dayShare };
   });
   return { periods, days };
-}
-
-export type Growth = { coefficient: number | null; recent: number; prior: number };
-
-/** Year-over-year change of the latest months; null when the prior year had no sales. */
-export function growthCoefficient(recent: number, prior: number): Growth {
-  return { coefficient: prior > 0 ? recent / prior - 1 : null, recent, prior };
 }
 
 /** Fact of the elapsed part of a month against the plan of the same days. */

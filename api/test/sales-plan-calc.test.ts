@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addMonths, allocatePlan, compareDays, growthCoefficient, monthLength, monthShares, periodOf } from "../src/services/sales-plan/calc.js";
+import { addMonths, allocatePlan, compareDays, monthLength, monthShares, periodOf } from "../src/services/sales-plan/calc.js";
 import { addressKey, groupStores } from "../src/services/sales-plan/stores.js";
+import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/network.js";
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 
 // First ten days of January 2024 of the "Анет Баба 7/2" store from the planning workbook (row "тг").
@@ -58,11 +59,6 @@ test("allocated day plans add up to the month plan", () => {
   }
 });
 
-test("growth coefficient needs a prior year", () => {
-  assert.ok(Math.abs(growthCoefficient(110, 100).coefficient! - 0.1) < 1e-12);
-  assert.equal(growthCoefficient(110, 0).coefficient, null);
-});
-
 test("group tree multiplies the store plan by each node's share of sales", () => {
   const catalog = new Map<string, CatalogEntry>([
     ["alc", { key: "alc", name: "Алкоголь", parent: null, folder: true }],
@@ -116,4 +112,31 @@ test("fact is compared with the plan of the elapsed days only", () => {
   const result = compareDays(days, new Map([[1, 150], [3, 999]]), 2);
   assert.deepEqual(result, { actual: 150, planToDate: 200, deviation: -50, completion: 0.75 });
   assert.equal(compareDays(days, new Map(), 0).completion, null);
+});
+
+test("the month plan repeats the workbook: window sales x 1.2 x 10% x store share", () => {
+  assert.deepEqual([planWindow("2027-01", "2026-12")[0], planWindow("2027-01", "2026-12").at(-1)], ["2026-01", "2026-11"]);
+  const window = planWindow("2027-01", "2026-11");
+  // Sheet "Лист2": Z1361 (network), C1361 (January 2026), Z1349 and Z1351 (stores).
+  const row = (total: number, january: number) => new Map([["2026-01", january], ["2026-02", total - january]]);
+  const anet = 304083676.11, brewery = 80981157, network = 4014764655.96, january = 393742126.63;
+  const plan = networkPlan(new Map([["anet", row(anet, 30375717.09)], ["brewery", row(brewery, 3682974)],
+    ["rest", row(network - anet - brewery, january - 30375717.09 - 3682974)]]), window, 0.2);
+  assert.equal(plan.monthShare, 0.1);
+  assert.ok(Math.abs(plan.target - 481771758.7152) < 0.01); // AD1361
+  assert.equal(plan.stores.get("anet")!.share, 0.0757);
+  assert.ok(Math.abs(plan.stores.get("anet")!.plan - 36470122.1347) < 0.01); // AC1349
+  assert.equal(plan.stores.get("brewery")!.share, 0.0202); // the workbook has 0.002 typed by mistake
+});
+
+test("LFL counts a store in the months it also sold a year earlier", () => {
+  const sales = new Map([
+    ["old", new Map([["2024-01", 100], ["2024-02", 100], ["2025-01", 110], ["2025-02", 120], ["2026-01", 130], ["2026-02", 140]])],
+    ["new", new Map([["2025-02", 50], ["2026-01", 60], ["2026-02", 70]])]
+  ]);
+  const [, y25, y26] = lflYears(sales, "2026-02");
+  assert.deepEqual(y25!.lfl.slice(0, 2), [110, 120]);
+  assert.deepEqual(y26!.lfl, [130, 210]);
+  assert.equal(y26!.lflGrowth, 340 / 230 - 1); // workbook: against last year's LFL row (without "new")
+  assert.equal(y26!.comparableGrowth, 340 / 280 - 1); // the same store-months on both sides
 });
