@@ -767,3 +767,28 @@ test("pending-source errors name the requested business source in Russian", asyn
     assert.ok(error instanceof ReloadIncompleteError); assert.match(error.message, /чеки ККМ/); assert.doesNotMatch(error.message, /document_/); return true;
   });
 });
+
+test("a verified history extension moves a horizon earlier than the receipt extension; anything less is ignored", async () => {
+  const f = receiptExtensionFixture();
+  const historyCycle = "00000000-0000-4000-8000-000000000008";
+  const identity = { reloadId: id, cycleId: historyCycle, phase: "deep_reread", sourceEntity: supplierEntity,
+    rangeStart: "2026-05-31", rangeEndExclusive: "2026-06-01", balancePeriod: null };
+  const day = { ...f.extensionDay, jobKey: digest(identity), cycleId: historyCycle, rangeStart: "2026-05-31", rangeEndExclusive: "2026-06-01" };
+  f.manifest.routineCycles[historyCycle] = { createdAt: "2026-06-04T00:00:00Z", window: { from: "2026-05-31", toExclusive: "2026-06-01" }, jobs: [day as never] };
+  const marker = { version: 1, cycleId: historyCycle, rangeStart: "2026-05-31", ends: { [supplierParent]: "2026-06-01" },
+    workerSourceSha256: "e".repeat(64), appliedAt: "2026-06-04T00:00:00+00:00", state: "verified", verifiedAt: "2026-06-04T01:00:00+00:00" };
+  Object.assign(f.manifest, { historyCoverageUpgrade: marker });
+  const previous = f.jobs.find(job => job.job_key === f.extensionDay.jobKey)!;
+  const manifestOf = (previous as unknown as { verified_manifest: { scope: object } }).verified_manifest;
+  const row = { ...previous, job_key: day.jobKey, cycle_id: historyCycle, range_start: "2026-05-31", range_end_exclusive: "2026-06-01",
+    verified_manifest: { ...manifestOf, jobKey: day.jobKey, scope: { ...manifestOf.scope, rangeStart: "2026-05-31", rangeEndExclusive: "2026-06-01" } } };
+  f.jobs.push(row as never);
+  const extended = await readReloadReadiness(f.executor as never);
+  assert.equal(extended.status, "ready");
+  assert.equal(supplierCoverage(extended, "2026-05-31", "2026-06-03").status, "verified");
+  assert.equal(supplierCoverage(extended, "2026-05-30", "2026-06-01").reason, "before_horizon");
+  marker.state = "extending";
+  const pending = await readReloadReadiness(f.executor as never);
+  assert.equal(pending.status, "ready");
+  assert.equal(supplierCoverage(pending, "2026-05-31", "2026-06-03").reason, "before_horizon");
+});
