@@ -5,7 +5,7 @@ import { addressKey, groupStores } from "../src/services/sales-plan/stores.js";
 import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/network.js";
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 import { checksYears } from "../src/services/sales-plan/checks.js";
-import { hasGap, newStorePlans } from "../src/services/sales-plan/new-stores.js";
+import { lflCoefficient, newStorePlans } from "../src/services/sales-plan/new-stores.js";
 import { planUnits, purchasePlan } from "../src/services/sales-plan/purchase.js";
 
 // First ten days of January 2024 of the "Анет Баба 7/2" store from the planning workbook (row "тг").
@@ -173,30 +173,36 @@ test("receipts: actual counts every receipt, workbook counts distinct amounts", 
   assert.equal(now.workbook.total.average, 150); // mean of the stores' averages 200 and 100
 });
 
-const steady = (from: string, count: number, value: number, except: Record<string, number> = {}) =>
-  new Map(Array.from({ length: count }, (_, i) => { const m = addMonths(from, i); return [m, except[m] ?? value] as const; }));
+const daysOf = (month: string, from: number, to: number, revenue: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ day: `${month}-${String(from + i).padStart(2, "0")}`, revenue }));
 
-test("a new store is planned by its share of the last three months without data gaps", () => {
-  const sales = new Map([
-    ["old", steady("2025-01", 23, 90, { "2026-11": 10 })],
-    ["ramp", new Map([["2025-12", 1], ["2026-01", 2], ["2026-08", 10], ["2026-09", 10], ["2026-10", 10], ["2026-11", 50]])]
-  ]);
-  assert.equal(hasGap(sales, ["old"], "2026-11"), true);
-  assert.equal(hasGap(sales, ["old"], "2026-10"), false);
-  const plans = newStorePlans({ sales, windowMonths: planWindow("2027-01", "2026-11"), lastComplete: "2026-11", target: 1000, daysInMonth: 31, recent: new Map() });
-  assert.deepEqual([...plans.keys()], ["ramp"]);
-  const plan = plans.get("ramp")!;
-  assert.ok(plan.method === "share");
-  assert.deepEqual(plan.months, ["2026-08", "2026-09", "2026-10"]);
-  assert.ok(Math.abs(plan.plan - 100) < 1e-9);
+test("the LFL coefficient is the average of the workbook's кэф row for 2025", () => {
+  // Row "LFL итого" of Лист2 for 2025, tenge.
+  const row = [265613350.1, 214899145.9, 180555371.37, 241528691.78, 296797999.7, 320580865.52, 331554730.39, 328520411.16, 263608043.92, 276621723.46, 277462794.84, 301964470.45];
+  const months = row.map((_, i) => `2025-${String(i + 1).padStart(2, "0")}`);
+  const change = row.map((v, i) => i ? v / row[i - 1]! - 1 : null);
+  const unfinished = { year: 2026, months: ["2026-01"], change: [null] };
+  // January is preceded by December 2026, whose last year is 2025; so is a plan made before 2026 is over.
+  for (const month of ["2027-01", "2027-03"]) {
+    const k = lflCoefficient([{ year: 2025, months, change }, unfinished], month)!;
+    assert.equal(k.year, 2025);
+    assert.ok(Math.abs(k.value - 0.024011) < 1e-5);
+  }
+  assert.equal(lflCoefficient([unfinished], "2027-01"), null);
 });
 
-test("a store with under three full months is planned by its daily pace, with too few days not at all", () => {
-  const days = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ day: `2026-12-${String(from + i).padStart(2, "0")}`, revenue: 5 }));
-  const sales = new Map([["old", steady("2025-01", 23, 90)], ["fresh", new Map([["2026-11", 1]])]]);
-  const plans = newStorePlans({ sales, windowMonths: planWindow("2027-01", "2026-11"), lastComplete: "2026-11", target: 1000, daysInMonth: 31,
-    recent: new Map([["old", days(8, 21)], ["fresh", days(8, 21)], ["just", days(19, 21)]]) });
-  assert.deepEqual(plans.get("fresh"), { method: "pace", opened: "2026-11", days: 14, plan: 155 });
-  assert.equal(plans.get("just")?.method, "none");
-  assert.equal(plans.has("old"), false);
+test("a new store is planned from the previous month and the coefficient", () => {
+  const sales = new Map([["old", new Map([["2025-01", 90], ["2026-11", 90]])], ["ramp", new Map([["2025-12", 1], ["2026-11", 300]])], ["fresh", new Map([["2026-11", 1]])]]);
+  const base = { month: "2027-01", sales, windowMonths: planWindow("2027-01", "2026-11"), coefficient: 0.1, dailyFrom: "2026-11" };
+  const running = newStorePlans({ ...base, daily: new Map([["old", daysOf("2026-12", 1, 21, 5)], ["ramp", daysOf("2026-12", 1, 21, 10)], ["fresh", daysOf("2026-12", 1, 21, 2)], ["late", daysOf("2026-12", 12, 21, 3)], ["just", daysOf("2026-12", 19, 21, 3)]]) });
+  const plan = (map: typeof running, key: string) => { const p = map.get(key); return p?.plan === null || !p ? null : Math.round(p.plan * 100) / 100; };
+  assert.equal(running.has("old"), false);
+  assert.equal(plan(running, "ramp"), 341); // 10 a day × 31 × 1.1
+  assert.equal(plan(running, "fresh"), 68.2);
+  assert.equal(plan(running, "late"), 102.3); // counted from its first day
+  assert.equal(plan(running, "just"), null);
+  // December has just begun: November is the base, two steps before January.
+  const early = newStorePlans({ ...base, daily: new Map([["ramp", [...daysOf("2026-11", 1, 30, 10), ...daysOf("2026-12", 1, 3, 1)]]]) });
+  assert.equal(plan(early, "ramp"), 363);
+  const finished = newStorePlans({ ...base, month: "2026-12", daily: new Map([["ramp", daysOf("2026-11", 1, 30, 10)]]) }).get("ramp")!;
+  assert.ok(finished.plan !== null && !finished.projected && Math.abs(finished.plan - 330) < 1e-9);
 });

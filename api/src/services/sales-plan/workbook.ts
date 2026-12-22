@@ -7,7 +7,7 @@ const percent = "0.00%";
 const bold = { bold: true } as const;
 const head: Partial<ExcelJS.Style> = { font: bold, fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE8EBF0" } }, alignment: { vertical: "middle", horizontal: "center", wrapText: true } };
 
-const planLabel = { computed: "расчёт", recent: "новый: доля за последние месяцы", pace: "новый: предварительно по темпу", manual: "вручную", none: "нет базы" } as const;
+const planLabel = { computed: "расчёт", recent: "новый: прошлый месяц + прирост LFL", pace: "новый: предварительно", manual: "вручную", none: "нет базы" } as const;
 
 function styleHeader(row: ExcelJS.Row) { row.eachCell((cell) => { cell.style = head; }); row.height = 32; }
 

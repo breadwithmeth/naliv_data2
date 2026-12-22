@@ -421,6 +421,7 @@ export type SalesPlanReport = {
     windowMonths: string[]; windowSales: number; growth: number; grownSales: number; monthShareExact: number; monthShare: number;
     target: number; plan: number; fact: SalesPlanFact | null;
   };
+  newStoreCoefficient: { year: number; value: number } | null;
   lfl: SalesPlanLflYear[]; checks: SalesPlanChecksYear[] | null;
   purchasePeriod: { from: string; to: string };
   totalsByDay: { date: string; plan: number; actual: number | null }[];
