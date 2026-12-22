@@ -390,7 +390,7 @@ export type SalesPlanStore = {
   windowSales: number; share: number;
   filePlan: number; computedPlan: number; plan: number; planSource: "computed" | "recent" | "pace" | "manual" | "none";
   groupPeriod: { from: string; to: string };
-  shareMonths: string[]; fact: SalesPlanFact | null; periods: SalesPlanPeriod[]; days: SalesPlanDay[];
+  shareMonths: string[]; baseYears: { month: string; days: { day: number; revenue: number; qty: number }[] }[]; baseScope: "store" | "network"; fact: SalesPlanFact | null; periods: SalesPlanPeriod[]; days: SalesPlanDay[];
   groups: SalesPlanGroup[]; purchase: SalesPlanPurchase | null; notes: string[];
 };
 export type SalesPlanPurchaseItem = {
@@ -409,7 +409,9 @@ export type SalesPlanChecksView = {
 export type SalesPlanChecksYear = { year: number; months: string[]; actual: SalesPlanChecksView; workbook: SalesPlanChecksView };
 export type SalesPlanLflYear = {
   year: number; months: string[];
-  stores: { key: string; name: string; months: number[]; total: number; share: number; comparable: boolean[] }[];
+  /** Pieces sold; null until the details are loaded. */
+  units: { totals: number[]; lfl: number[] } | null;
+  stores: { key: string; name: string; months: number[]; units: number[] | null; total: number; share: number; comparable: boolean[] }[];
   totals: number[]; total: number; lfl: number[]; lflTotal: number; change: (number | null)[];
   totalGrowth: number | null; lflGrowth: number | null; comparableGrowth: number | null;
 };

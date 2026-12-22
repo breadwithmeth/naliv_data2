@@ -1,7 +1,4 @@
 .plan-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; min-width: 0; }
-.plan-detail { min-width: 0; }
-.plan-page h2 { margin: 0.5rem 0 0; font-size: 1.15rem; }
-.plan-page h3 { margin: 1.25rem 0 0.25rem; font-size: 1rem; }
 .plan-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 .plan-controls label { display: grid; gap: 0.25rem; font-size: 0.85rem; }
 .plan-controls input[type="month"] { padding: 0.4rem 0.5rem; }
@@ -10,18 +7,47 @@
   border: 1px solid #c9d1dc; border-radius: 6px; background: #fff; font: inherit;
 }
 .plan-controls button:disabled { opacity: 0.6; cursor: wait; }
-.plan-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.plan-depth { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.5rem 0; }
+.plan-actions, .plan-depth { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .plan-depth button.active { background: #1f2937; color: #fff; border-color: #1f2937; }
-.plan-input { width: 9rem; padding: 0.3rem 0.4rem; text-align: right; border: 1px solid #c9d1dc; border-radius: 4px; font: inherit; }
+.plan-input { width: 8rem; padding: 0.2rem 0.4rem; text-align: right; border: 1px solid #c9d1dc; border-radius: 4px; font: inherit; }
 .plan-page .link-button { border: 0; background: none; padding: 0; font: inherit; color: #1d4ed8; text-align: left; cursor: pointer; }
-.plan-page tr.selected td { background: #eef3fb; }
-.plan-group td { font-weight: 600; }
-.plan-notes { margin: 0.25rem 0 0.75rem; padding-left: 1.2rem; }
-.plan-days { max-width: 60rem; }
+.plan-page .context-note { margin: 0; }
+.plan-notes { margin: 0.25rem 0 0; padding-left: 1.2rem; }
+.plan-store { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
+.plan-store select { max-width: 100%; padding: 0.4rem 0.5rem; font: inherit; }
 .plan-met { color: #15803d; font-weight: 600; }
 .plan-missed { color: #b91c1c; font-weight: 600; }
 
-.plan-outside-lfl { color: #94a3b8; }
+/* Tables keep the layout of the plan workbook in the dashboard's own look. */
+.sheet-tabs { display: flex; gap: 0.25rem; overflow-x: auto; border-bottom: 1px solid #e4e8ef; }
+.sheet-tabs button { flex: none; padding: 0.6rem 0.9rem; cursor: pointer; border: 0; border-bottom: 2px solid transparent; background: none; color: #526076; font: inherit; font-size: 0.9rem; font-weight: 500; }
+.sheet-tabs button:hover { color: #1f2937; }
+.sheet-tabs button.active { border-bottom-color: #2f5bd0; color: #24449c; font-weight: 600; }
+.sheet-wrap { justify-self: start; max-width: 100%; min-width: 0; overflow: auto; overscroll-behavior-inline: contain; border: 1px solid #e0e5ed; border-radius: 8px; background: #fff; }
+.sheet-tall { max-height: 75vh; }
+.sheet { border-collapse: separate; border-spacing: 0; color: #344054; font-size: 13px; line-height: 1.4; }
+.sheet th, .sheet td { padding: 7px 10px; border-right: 1px solid #f0f2f6; border-bottom: 1px solid #e9edf3; background: #fff; white-space: nowrap; text-align: right; font-weight: 400; font-variant-numeric: tabular-nums; }
+.sheet tr > :last-child { border-right: 0; }
+.sheet > :last-child > tr:last-child > * { border-bottom: 0; }
+.sheet thead th, .sheet tbody th:not([scope]), .sheet .sheet-units td, .sheet .sheet-units th[scope="row"] { background: #f5f7fb; color: #526076; font-size: 12px; font-weight: 600; }
+.sheet thead th { vertical-align: middle; }
+.sheet th[colspan] { border-right-color: #dfe5ee; text-align: center; }
+.sheet tbody th[scope="row"] { position: sticky; left: -1px; z-index: 1; border-right-color: #dfe5ee; color: #1f2937; text-align: left; }
+.sheet thead th:first-child { position: sticky; left: -1px; z-index: 3; border-right-color: #dfe5ee; text-align: left; }
+.sheet-tall .sheet thead th { position: sticky; top: 0; z-index: 2; }
+.sheet-tall .sheet thead th:first-child { z-index: 3; }
+.sheet-names tbody th[scope="row"], .sheet-names thead th:first-child { max-width: 32rem; overflow: hidden; text-overflow: ellipsis; }
+.sheet .sheet-qty { color: #667085; }
+.sheet .sheet-text { text-align: left; }
+.sheet tbody tr:hover > td, .sheet tbody tr:hover > th[scope="row"] { background: #fafbfd; }
+.sheet .sheet-total > td, .sheet .sheet-total > th[scope="row"] { background: #f8fafc; color: #1f2937; font-weight: 600; }
+.sheet .sheet-selected > th[scope="row"], .sheet .sheet-selected > td { background: #eef3fd; }
+.sheet .sheet-period, .sheet .sheet-total > .sheet-period, .sheet tbody th.sheet-period:not([scope]) { background: #e9effc; color: #24449c; font-weight: 600; }
+.sheet .outside-lfl { color: #7c8798; font-style: italic; }
+.sheet .sheet-gap td { height: 1rem; padding: 0; background: #fff; }
+.sheet .sheet-corner { position: sticky; left: -1px; z-index: 1; border-right-color: #dfe5ee; background: #f5f7fb; }
 
-.plan-items { max-height: 36rem; overflow: auto; }
+/* On a phone the pinned name column wraps, so the figures stay visible beside it. */
+@media (max-width: 767px) {
+  .sheet tbody th[scope="row"], .sheet thead th:first-child { min-width: 8.5rem; max-width: 8.5rem; white-space: normal; overflow-wrap: anywhere; }
+}
