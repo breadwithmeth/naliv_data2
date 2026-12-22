@@ -88,3 +88,17 @@ export type Growth = { coefficient: number | null; recent: number; prior: number
 export function growthCoefficient(recent: number, prior: number): Growth {
   return { coefficient: prior > 0 ? recent / prior - 1 : null, recent, prior };
 }
+
+/** Fact of the elapsed part of a month against the plan of the same days. */
+export type FactSummary = { actual: number; planToDate: number; deviation: number; completion: number | null };
+
+export function factSummary(actual: number, planToDate: number): FactSummary {
+  return { actual, planToDate, deviation: actual - planToDate, completion: planToDate > 0 ? actual / planToDate : null };
+}
+
+/** Sums plan and fact over days 1..factDays (the elapsed days that have data). */
+export function compareDays(days: readonly { day: number; plan: number }[], actualByDay: ReadonlyMap<number, number>, factDays: number): FactSummary {
+  let actual = 0, planToDate = 0;
+  for (const d of days) if (d.day <= factDays) { actual += actualByDay.get(d.day) ?? 0; planToDate += d.plan; }
+  return factSummary(actual, planToDate);
+}
