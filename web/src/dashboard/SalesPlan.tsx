@@ -206,7 +206,7 @@ export function SalesPlan() {
           План сети = продажи за {report.network.windowMonths[0]} – {report.network.windowMonths.at(-1)} ({formatMoney(report.network.windowSales)}) × {formatDecimal(1 + report.network.growth, 2)} × доля месяца {percent(report.network.monthShare, 0)}
           {" "}(точно {percent(report.network.monthShareExact)}) = <strong>{formatMoney(report.network.target)}</strong>. План магазина = план сети × доля магазина за тот же период.
           Доли десятидневок и дней усредняются за {report.baseMonths.join(", ")}. Сумма по магазинам: <strong>{formatMoney(report.network.plan)}</strong>.
-          {report.stores.some((s) => s.planSource === "recent" || s.planSource === "pace") ? " Недавно открытые магазины считаются по последним продажам, поэтому сумма больше плана сети." : ""}
+          {report.stores.some((s) => s.planSource === "recent" || s.planSource === "pace") ? ` Недавно открытые магазины считаются отдельно: продажи прошлого месяца${report.newStoreCoefficient ? ` и средний прирост LFL ${report.newStoreCoefficient.year} года (${signed(report.newStoreCoefficient.value)})` : ""}, поэтому сумма отличается от плана сети. Любой план можно ввести вручную.` : ""}
           {state.status === "loading" ? " Пересчитываем…" : ""}
         </p>
         {report.factThrough && report.network.fact ? <p className="context-note">

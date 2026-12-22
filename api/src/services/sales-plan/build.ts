@@ -2,7 +2,7 @@ import { z } from "zod";
 import { businessToday } from "../../lib/business-day.js";
 import { addMonths, allocatePlan, compareDays, factSummary, monthLength, monthShares, roundShares, type FactSummary, type PlanDay, type PlanPeriod } from "./calc.js";
 import { lflYears, networkPlan, planWindow, type LflYear } from "./network.js";
-import { newStorePlans, PACE_DAYS } from "./new-stores.js";
+import { lflCoefficient, newStorePlans, type LflCoefficient } from "./new-stores.js";
 import { checksYears, type CheckCell, type ChecksView, type ChecksYear } from "./checks.js";
 import { normativeColumn, purchasePlan, type ItemPrices, type PurchasePlan } from "./purchase.js";
 import { catalogEntries, monthlyChecks, monthlyTotals, normatives, salesLines, soldItems, storePrices, storeNames, type DateRange, type SaleRow } from "./source.js";
@@ -42,7 +42,7 @@ export type SalesPlanStore = {
   windowSales: number; share: number;
   /** `filePlan` is the workbook formula; `computedPlan` differs from it only for recently opened stores. */
   filePlan: number; computedPlan: number; plan: number;
-  /** "recent": new store, share of its last months; "pace": new store, daily pace of the last two weeks. */
+  /** "recent": new store, previous month × average LFL change; "pace": the same, but the previous month is not over and is projected. */
   planSource: "computed" | "recent" | "pace" | "manual" | "none";
   /** Period whose sales give the group shares of this store, inclusive days. */
   groupPeriod: { from: string; to: string };
@@ -66,6 +66,8 @@ export type SalesPlanReport = {
     /** Network plan by the workbook formula; `plan` is the sum of the stores (rounded shares, manual plans). */
     target: number; plan: number; fact: FactSummary | null;
   };
+  /** Average month-over-month LFL change that plans new stores; null without a full year of sales. */
+  newStoreCoefficient: LflCoefficient | null;
   lfl: (Omit<LflYear, "stores"> & { stores: (LflYear["stores"][number] & { name: string })[] })[];
   /** Null without `details`. */
   checks: (Omit<ChecksYear, "actual" | "workbook"> & Record<"actual" | "workbook", Omit<ChecksView, "stores"> & { stores: (ChecksView["stores"][number] & { name: string })[] }>)[] | null;
@@ -102,6 +104,8 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   const planningDay = today < `${month}-01` ? today : `${month}-01`;
   const dayBefore = (days: number) => new Date(Date.parse(planningDay) - days * 86_400_000).toISOString().slice(0, 10);
   const purchasePeriod = { from: `${baseMonth}-01`, to: dayBefore(1) };
+  // The month in progress on the day of planning (or just finished) and the one before it.
+  const recentFrom = addMonths(dayBefore(1).slice(0, 7), -1);
   const totalsThrough = lastComplete > through ? lastComplete : through;
   const history = `${Number(through.slice(0, 4)) - 2}-01-01`;
 
@@ -115,7 +119,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     catalogEntries(),
     started ? salesLines([rangeOf(month)], "daily") : Promise.resolve<SaleRow[]>([]),
     started ? salesLines([rangeOf(month)], "item") : Promise.resolve<SaleRow[]>([]),
-    salesLines([[dayBefore(PACE_DAYS), planningDay]], "daily")
+    salesLines([[`${recentFrom}-01`, planningDay]], "daily")
   ]);
   const factThrough = factDailyRows.reduce<string | null>((last, row) => row.day < today && (!last || row.day > last) ? row.day : last, null);
   const factDays = factThrough ? Number(factThrough.slice(8, 10)) : 0;
@@ -141,7 +145,9 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   }
   const network = networkPlan(monthly, windowMonths, query.growth);
   const recent = groupBy(recentRows.map(merged).filter((row) => row.store !== "none"), (row) => row.store);
-  const newStores = newStorePlans({ sales: monthly, windowMonths, lastComplete, target: network.target, daysInMonth, recent });
+  const lfl = lflYears(monthly, through);
+  const newStoreCoefficient = lflCoefficient(lfl, month);
+  const newStores = newStorePlans({ month, sales: monthly, windowMonths, coefficient: newStoreCoefficient?.value ?? 0, daily: recent, dailyFrom: recentFrom });
   const nameOf = (key: string) => storeGroups.get(key)?.name ?? names.get(key) ?? key;
 
   const factDaily = groupBy(factDailyRows, (row) => row.store);
@@ -176,15 +182,18 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     const sold = windowMonths.filter((m) => (monthly.get(key)?.get(m) ?? 0) > 0).length;
     const opening = newStores.get(key);
     const byFile = `По формуле таблицы было бы ${Math.round(own.plan).toLocaleString("ru")}.`;
-    if (opening?.method === "share") notes.push(`Новый магазин (первые продажи ${opening.opened}): план = план сети × доля магазина ${(opening.share * 100).toFixed(2).replace(".", ",")}% за ${opening.months.join(", ")}. ${byFile}`);
-    else if (opening?.method === "pace") notes.push(`Новый магазин${opening.opened ? ` (первые продажи ${opening.opened})` : ""}, полных месяцев работы меньше трёх. План предварительный: средние продажи за последние дни (${opening.days}) × ${daysInMonth}. ${byFile}`);
-    else if (opening) notes.push("Новый магазин, продаж пока слишком мало для расчёта: план нужно ввести вручную.");
+    if (opening && opening.plan !== null) {
+      const money = (value: number) => Math.round(value).toLocaleString("ru");
+      const coefficient = newStoreCoefficient ? `средний прирост LFL ${newStoreCoefficient.year} года ${(newStoreCoefficient.value * 100).toFixed(2).replace(".", ",")}%` : "0% прироста (нет полного года для LFL)";
+      notes.push(`Новый магазин (первые продажи ${opening.opened}): план = продажи ${opening.baseMonth} (${money(opening.baseSales)}) + ${coefficient}${opening.steps > 1 ? ` за каждый из ${opening.steps} месяцев` : ""}. ${byFile}`);
+      if (opening.projected) notes.push(`План предварительный: продажи ${opening.baseMonth} пересчитаны на полный месяц по дням с данными (${opening.days}).`);
+    } else if (opening) notes.push("Новый магазин, продаж пока слишком мало для расчёта: план нужно ввести вручную.");
     else if (own.share === 0) notes.push("Доля магазина в продажах сети меньше 0,01%: план нужно ввести вручную.");
     else if (sold < windowMonths.length) notes.push(`Магазин продавал ${sold} из ${windowMonths.length} месяцев расчёта: его доля и план занижены.`);
-    const computedPlan = opening ? opening.plan : own.plan;
+    const computedPlan = opening ? opening.plan ?? 0 : own.plan;
     const manual = query.plans?.[key];
     const plan = manual ?? computedPlan;
-    const planSource = manual !== undefined ? "manual" as const : opening ? ({ share: "recent", pace: "pace", none: "none" } as const)[opening.method] : own.share > 0 ? "computed" as const : "none" as const;
+    const planSource = manual !== undefined ? "manual" as const : opening ? opening.plan === null ? "none" as const : opening.projected ? "pace" as const : "recent" as const : own.share > 0 ? "computed" as const : "none" as const;
 
     const shares = opening && networkShares ? networkShares : roundShares(monthShares(basesOf(daily.get(key) ?? []), daysInMonth), daysInMonth);
     if (opening) notes.push("Доли дней взяты средние по сети: своей истории мало.");
@@ -236,7 +245,8 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   return {
     month, daysInMonth, baseMonths, groupPeriod, factThrough,
     network: { ...networkFields, plan: sum(stores.map((s) => s.plan)), fact: networkFact },
-    lfl: lflYears(monthly, through).map((year) => ({ ...year, stores: year.stores.map((s) => ({ ...s, name: nameOf(s.key) })) })),
+    newStoreCoefficient,
+    lfl: lfl.map((year) => ({ ...year, stores: year.stores.map((s) => ({ ...s, name: nameOf(s.key) })) })),
     checks: !query.details ? null : checksYears(checks, through).map((y) => ({ ...y, actual: named(y.actual), workbook: named(y.workbook) })),
     purchasePeriod, totalsByDay, stores
   };
