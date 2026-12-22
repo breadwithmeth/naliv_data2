@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addMonths, allocatePlan, growthCoefficient, monthLength, monthShares, periodOf } from "../src/services/sales-plan/calc.js";
+import { addMonths, allocatePlan, compareDays, growthCoefficient, monthLength, monthShares, periodOf } from "../src/services/sales-plan/calc.js";
 import { addressKey, groupStores } from "../src/services/sales-plan/stores.js";
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 
@@ -109,4 +109,11 @@ test("stores of different legal entities at one address are one store", () => {
   assert.equal(groups.get("a")!.name, "ИП Ансатов А. Н. + ИП BaZZa Logistics г.Караганда ул.Гоголя 57");
   assert.equal(groups.get("c")!.name, "ИП Ансатов А. Н. г.Караганда ул.Маркса 7");
   assert.equal(groups.get("d")!.key, "d");
+});
+
+test("fact is compared with the plan of the elapsed days only", () => {
+  const days = [1, 2, 3].map((day) => ({ day, plan: 100 }));
+  const result = compareDays(days, new Map([[1, 150], [3, 999]]), 2);
+  assert.deepEqual(result, { actual: 150, planToDate: 200, deviation: -50, completion: 0.75 });
+  assert.equal(compareDays(days, new Map(), 0).completion, null);
 });
