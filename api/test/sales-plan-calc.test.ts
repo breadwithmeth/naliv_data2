@@ -5,6 +5,7 @@ import { addressKey, groupStores } from "../src/services/sales-plan/stores.js";
 import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/network.js";
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 import { checksYears } from "../src/services/sales-plan/checks.js";
+import { hasGap, newStorePlans } from "../src/services/sales-plan/new-stores.js";
 import { planUnits, purchasePlan } from "../src/services/sales-plan/purchase.js";
 
 // First ten days of January 2024 of the "Анет Баба 7/2" store from the planning workbook (row "тг").
@@ -170,4 +171,32 @@ test("receipts: actual counts every receipt, workbook counts distinct amounts", 
   assert.ok(Math.abs(now.actual.averageGrowth! - 0.5) < 1e-12);
   assert.equal(now.workbook.total.count, 11);
   assert.equal(now.workbook.total.average, 150); // mean of the stores' averages 200 and 100
+});
+
+const steady = (from: string, count: number, value: number, except: Record<string, number> = {}) =>
+  new Map(Array.from({ length: count }, (_, i) => { const m = addMonths(from, i); return [m, except[m] ?? value] as const; }));
+
+test("a new store is planned by its share of the last three months without data gaps", () => {
+  const sales = new Map([
+    ["old", steady("2025-01", 23, 90, { "2026-11": 10 })],
+    ["ramp", new Map([["2025-12", 1], ["2026-01", 2], ["2026-08", 10], ["2026-09", 10], ["2026-10", 10], ["2026-11", 50]])]
+  ]);
+  assert.equal(hasGap(sales, ["old"], "2026-11"), true);
+  assert.equal(hasGap(sales, ["old"], "2026-10"), false);
+  const plans = newStorePlans({ sales, windowMonths: planWindow("2027-01", "2026-11"), lastComplete: "2026-11", target: 1000, daysInMonth: 31, recent: new Map() });
+  assert.deepEqual([...plans.keys()], ["ramp"]);
+  const plan = plans.get("ramp")!;
+  assert.ok(plan.method === "share");
+  assert.deepEqual(plan.months, ["2026-08", "2026-09", "2026-10"]);
+  assert.ok(Math.abs(plan.plan - 100) < 1e-9);
+});
+
+test("a store with under three full months is planned by its daily pace, with too few days not at all", () => {
+  const days = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ day: `2026-12-${String(from + i).padStart(2, "0")}`, revenue: 5 }));
+  const sales = new Map([["old", steady("2025-01", 23, 90)], ["fresh", new Map([["2026-11", 1]])]]);
+  const plans = newStorePlans({ sales, windowMonths: planWindow("2027-01", "2026-11"), lastComplete: "2026-11", target: 1000, daysInMonth: 31,
+    recent: new Map([["old", days(8, 21)], ["fresh", days(8, 21)], ["just", days(19, 21)]]) });
+  assert.deepEqual(plans.get("fresh"), { method: "pace", opened: "2026-11", days: 14, plan: 155 });
+  assert.equal(plans.get("just")?.method, "none");
+  assert.equal(plans.has("old"), false);
 });

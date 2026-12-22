@@ -7,7 +7,7 @@ const percent = "0.00%";
 const bold = { bold: true } as const;
 const head: Partial<ExcelJS.Style> = { font: bold, fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFE8EBF0" } }, alignment: { vertical: "middle", horizontal: "center", wrapText: true } };
 
-const planLabel = { computed: "расчёт", manual: "вручную", none: "нет базы" } as const;
+const planLabel = { computed: "расчёт", recent: "новый: доля за последние месяцы", pace: "новый: предварительно по темпу", manual: "вручную", none: "нет базы" } as const;
 
 function styleHeader(row: ExcelJS.Row) { row.eachCell((cell) => { cell.style = head; }); row.height = 32; }
 
@@ -37,7 +37,7 @@ export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Wr
   for (const col of ["C", "D", "F", "H", "I", "J"]) summary.getColumn(col).numFmt = money;
   summary.getColumn("E").numFmt = percent;
   summary.getColumn("A").width = 46; summary.getColumn("B").width = 12; summary.getColumn("C").width = 18; summary.getColumn("D").width = 18;
-  summary.getColumn("E").width = 14; summary.getColumn("F").width = 18; summary.getColumn("G").width = 16;
+  summary.getColumn("E").width = 14; summary.getColumn("F").width = 18; summary.getColumn("G").width = 34;
   for (const col of ["H", "I", "J"]) summary.getColumn(col).width = 16;
   if (through) {
     for (const col of ["K", "L", "M"]) { summary.getColumn(col).numFmt = money; summary.getColumn(col).width = 18; }
@@ -76,7 +76,7 @@ export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Wr
   styleHeader(groups.addRow(["Магазин", "Группа / товар", "Продажи базы", "Количество", "Доля", "План", ...(through ? [`Факт по ${through}`] : [])]));
   for (const s of report.stores) {
     if (!s.groups.length) continue;
-    const title = groups.addRow([s.name, `Доли за ${report.groupPeriod.from}…${report.groupPeriod.to}`, s.groups.filter((g) => g.depth === 0).reduce((a, g) => a + g.revenue, 0), "", 1, s.plan, ...(s.fact ? [s.fact.actual] : [])]);
+    const title = groups.addRow([s.name, `Доли за ${s.groupPeriod.from}…${s.groupPeriod.to}`, s.groups.filter((g) => g.depth === 0).reduce((a, g) => a + g.revenue, 0), "", 1, s.plan, ...(s.fact ? [s.fact.actual] : [])]);
     title.font = bold;
     for (const g of s.groups) {
       const row = groups.addRow(["", g.name, g.revenue, g.qty, g.share, g.plan, ...(through ? [g.actual] : [])]);

@@ -388,7 +388,8 @@ export type SalesPlanPeriod = { period: 0 | 1 | 2; fromDay: number; toDay: numbe
 export type SalesPlanStore = {
   key: string; name: string; memberKeys: string[]; baseMonth: string; baseSales: number;
   windowSales: number; share: number;
-  computedPlan: number; plan: number; planSource: "computed" | "manual" | "none";
+  filePlan: number; computedPlan: number; plan: number; planSource: "computed" | "recent" | "pace" | "manual" | "none";
+  groupPeriod: { from: string; to: string };
   shareMonths: string[]; fact: SalesPlanFact | null; periods: SalesPlanPeriod[]; days: SalesPlanDay[];
   groups: SalesPlanGroup[]; purchase: SalesPlanPurchase | null; notes: string[];
 };
