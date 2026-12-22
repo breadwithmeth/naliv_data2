@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { config } from "../../config.js";
 import { prisma } from "../../prisma.js";
+import { createMemo } from "./memo.js";
 
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 const table = (schema: string, name: string) => Prisma.raw(`${quote(schema)}.${quote(name)}`);
@@ -27,24 +28,31 @@ async function layout(): Promise<Layout> {
 
 function part(schema: string, ranges: readonly DateRange[], extra: Prisma.Sql) {
   const dates = Prisma.join(ranges.map(([from, to]) => Prisma.sql`(r.date >= ${from}::timestamp and r.date < ${to}::timestamp)`), " or ");
+  // "offset 0" keeps the document subquery apart, so the date is formatted once per document and not once per line.
   return Prisma.sql`
-    select coalesce(nullif(r.magazin_key, ''), 'none') as store, to_char(r.date, 'YYYY-MM-DD') as day,
-      l.nomenklatura_key as item, l.summa::float8 as revenue, l.kolichestvo::float8 as qty
-    from ${table(schema, "document_otchet_o_roznichnyh_prodazhah")} r
-    join ${table(schema, "document_otchet_o_roznichnyh_prodazhah_tovary")} l on l."_parent_ref_key" = r.ref_key
-    where r.posted is true and r.deletion_mark is not true and (${dates}) ${extra}`;
+    select r.store, r.day, l.nomenklatura_key as item, l.summa::float8 as revenue, l.kolichestvo::float8 as qty
+    from (
+      select r.ref_key, coalesce(nullif(r.magazin_key, ''), 'none') as store, to_char(r.date, 'YYYY-MM-DD') as day
+      from ${table(schema, "document_otchet_o_roznichnyh_prodazhah")} r
+      where r.posted is true and r.deletion_mark is not true and (${dates}) ${extra} offset 0
+    ) r
+    join ${table(schema, "document_otchet_o_roznichnyh_prodazhah_tovary")} l on l."_parent_ref_key" = r.ref_key`;
 }
 
 /**
  * Sales lines of retail reports (sold goods, before returns) for the given date ranges, one row per line.
  * History before the live schema's first document comes from the legacy schema, so no document is counted twice.
  */
-export async function salesLines(ranges: readonly DateRange[], shape: "daily" | "item", stores?: readonly string[]): Promise<SaleRow[]> {
+async function linesSql(ranges: readonly DateRange[], stores?: readonly string[]): Promise<Prisma.Sql> {
   const only = stores ? Prisma.sql`and r.magazin_key = any(${stores as string[]}::text[])` : Prisma.empty;
   const { legacy, liveFrom } = await layout();
   const parts = [part(config.PGSCHEMA, ranges, liveFrom ? Prisma.sql`and r.date >= ${liveFrom}::timestamp ${only}` : only)];
   if (legacy && liveFrom) parts.push(part(config.LEGACY_SCHEMA, ranges, Prisma.sql`and r.date < ${liveFrom}::timestamp ${only}`));
-  const lines = Prisma.join(parts.map((sql) => Prisma.sql`(${sql})`), " union all ");
+  return Prisma.join(parts.map((sql) => Prisma.sql`(${sql})`), " union all ");
+}
+
+export async function salesLines(ranges: readonly DateRange[], shape: "daily" | "item", stores?: readonly string[]): Promise<SaleRow[]> {
+  const lines = await linesSql(ranges, stores);
   const grouping = {
     daily: Prisma.sql`select store, day, ''::text as item, sum(revenue) as revenue, sum(qty) as qty from lines group by store, day`,
     item: Prisma.sql`select store, ''::text as day, item, sum(revenue) as revenue, sum(qty) as qty from lines group by store, item`
@@ -79,21 +87,19 @@ export async function catalogEntries(): Promise<Map<string, { key: string; name:
   return new Map(rows.map((r) => [r.key, { key: r.key, name: r.name ?? "", parent: r.parent, folder: r.folder === true }]));
 }
 
-const MEMO_MS = 10 * 60_000;
-/** Keeps the last few results of a slow query for ten minutes, so changing growth or own plans does not repeat it. Off when the report cache is off. */
-function memo<A extends string[], T>(load: (...args: A) => Promise<T>): (...args: A) => Promise<T> {
-  const kept = new Map<string, { at: number; value: Promise<T> }>();
-  return (...args) => {
-    if (!config.REPORT_CACHE_TTL_SECONDS) return load(...args);
-    const key = args.join("|"), hit = kept.get(key);
-    if (hit && Date.now() - hit.at < MEMO_MS) return hit.value;
-    const value = load(...args);
-    kept.delete(key); kept.set(key, { at: Date.now(), value });
-    if (kept.size > 4) kept.delete(kept.keys().next().value!);
-    value.catch(() => { if (kept.get(key)?.value === value) kept.delete(key); });
-    return value;
-  };
+/**
+ * Runs one heavy query with more sort and hash memory than the server's 4 MB, for this query only:
+ * with the default the price history was sorted through 300 MB of temporary files.
+ */
+function withMemory<T>(query: Prisma.Sql): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`set local work_mem = '64MB'`;
+    return tx.$queryRaw<T>(query);
+  }, { maxWait: 60_000, timeout: 300_000 });
 }
+
+/** Sales plan details are built from past days and rarely change: kept in memory by `createMemo`. */
+const memo = createMemo({ enabled: config.REPORT_CACHE_TTL_SECONDS > 0 });
 
 /** Sale receipts per store key and month. Two receipts of 9 999 999 999 999,99 in the history are data errors and are left out. */
 export const monthlyChecks = memo(async (from: string, to: string): Promise<{ store: string; month: string; count: number; sum: number; distinctCount: number; distinctSum: number }[]> => {
@@ -106,44 +112,66 @@ export const monthlyChecks = memo(async (from: string, to: string): Promise<{ st
   const parts = [receipts(config.PGSCHEMA, liveFrom ? Prisma.sql`and date >= ${liveFrom}::timestamp` : Prisma.empty)];
   if (legacy && liveFrom) parts.push(receipts(config.LEGACY_SCHEMA, Prisma.sql`and date < ${liveFrom}::timestamp`));
   // Grouping by amount first makes the distinct figures a plain sum.
-  return prisma.$queryRaw`
+  return withMemory(Prisma.sql`
     with amounts as (select store, month, amount, count(*) as n from (${Prisma.join(parts, " union all ")}) r where coalesce(store, '') <> '' group by store, month, amount)
     select store, to_char(month, 'YYYY-MM') as month, sum(n)::int as count, sum(amount * n)::float8 as sum,
       count(*)::int as "distinctCount", sum(amount)::float8 as "distinctSum"
-    from amounts group by store, month`;
+    from amounts group by store, month`);
 });
 
-/** Items sold per store over a long period, for the purchase plan. */
-export const soldItems = memo((from: string, to: string) => salesLines([[from, to]], "item"));
+/** Pieces of every item sold per store over a long period, for the purchase plan. One row per store: item keys are long and rows are many. */
+export const soldItems = memo(async (from: string, to: string): Promise<{ store: string; item: string; qty: number }[]> => {
+  const rows = await withMemory<{ store: string; items: string }[]>(Prisma.sql`
+    with lines as (${await linesSql([[from, to]])}), sold as (select store, item, sum(qty) as qty from lines where item is not null group by store, item)
+    select store, string_agg(item || '=' || qty, ';') as items from sold where qty is not null group by store`);
+  return rows.flatMap(({ store, items }) => pairs(items).map(([item, qty]) => ({ store, item, qty })));
+});
 
-/** Daily sales with pieces over the years of the sales table; the document header has no pieces, so all lines are read. */
-export const dailyHistory = memo((from: string, to: string) => salesLines([[from, to]], "daily"));
+/** Pieces sold per store and month over the years of the sales table; the document header has no pieces, so all lines are read. */
+export const monthlyPieces = memo(async (from: string, to: string): Promise<{ store: string; month: string; qty: number }[]> => withMemory(Prisma.sql`
+  with lines as (${await linesSql([[from, to]])}), days as (select store, day, sum(qty) as qty from lines group by store, day)
+  select store, left(day, 7) as month, sum(qty) as qty from days group by store, left(day, 7)`));
 
 export type PriceRow = { store: string; item: string; buy: number | null; retail: number | null };
+
+/** "key=number;key=number" as built by string_agg. */
+const pairs = (text: string): [string, number][] => text.split(";").map((pair) => { const at = pair.lastIndexOf("="); return [pair.slice(0, at), Number(pair.slice(at + 1))]; });
 
 /**
  * Latest purchase and retail price per store key and item, set before the given day.
  * The retail kind is the purchase kind's namesake ("… закуп" / "… розница"). The live schema holds the whole price history,
- * so the legacy copy is not read.
+ * so the legacy copy is not read. The latest price is the maximum of (date, line, price): no sort of the whole history.
+ * Prices come back per kind with items numbered by one shared list, a fifth of the size of plain rows.
  */
-export const storePrices = memo(async (before: string): Promise<PriceRow[]> => prisma.$queryRaw`
-  with kinds as materialized (
+export const storePrices = memo(async (before: string): Promise<PriceRow[]> => {
+  const kinds = await prisma.$queryRaw<{ store: string; buy: string; retail: string | null }[]>`
     select m.ref_key as store, b.ref_key as buy, r.ref_key as retail
     from ${table(config.PGSCHEMA, "catalog_magaziny")} m
     join ${table(config.PGSCHEMA, "catalog_vidy_tsen")} b on b.ref_key = m.vid_tsen_zakupa_key
     left join ${table(config.PGSCHEMA, "catalog_vidy_tsen")} r
-      on r.description in (regexp_replace(b.description, 'закуп$', 'розница'), regexp_replace(b.description, 'закуп$', 'Розница')) and r.ref_key <> b.ref_key
-  ), latest as materialized (
-    select distinct on (t.vid_tseny_key, t.nomenklatura_key) t.vid_tseny_key as kind, t.nomenklatura_key as item, t.tsena::float8 as price
-    from ${table(config.PGSCHEMA, "document_ustanovka_tsen_nomenklatury_tovary")} t
-    join ${table(config.PGSCHEMA, "document_ustanovka_tsen_nomenklatury")} h on h.ref_key = t."_parent_ref_key"
-    where h.posted is true and h.deletion_mark is not true and h.date < ${before}::timestamp
-      and t.vid_tseny_key in (select buy from kinds union select retail from kinds where retail is not null)
-    order by t.vid_tseny_key, t.nomenklatura_key, h.date desc, t.line_number desc
-  )
-  select k.store, l.item, max(l.price) filter (where l.kind = k.buy) as buy, max(l.price) filter (where l.kind = k.retail) as retail
-  from kinds k join latest l on l.kind in (k.buy, k.retail)
-  where l.price > 0 group by k.store, l.item`);
+      on r.description in (regexp_replace(b.description, 'закуп$', 'розница'), regexp_replace(b.description, 'закуп$', 'Розница')) and r.ref_key <> b.ref_key`;
+  const wanted = [...new Set(kinds.flatMap((k) => k.retail ? [k.buy, k.retail] : [k.buy]))];
+  if (!wanted.length) return [];
+  const rows = await withMemory<{ kind: string | null; items: string }[]>(Prisma.sql`
+    with latest as materialized (
+      select t.vid_tseny_key as kind, t.nomenklatura_key as item,
+        (max(array[extract(epoch from h.date)::float8, coalesce(t.line_number, 0)::float8, coalesce(t.tsena, 0)::float8]))[3] as price
+      from ${table(config.PGSCHEMA, "document_ustanovka_tsen_nomenklatury_tovary")} t
+      join ${table(config.PGSCHEMA, "document_ustanovka_tsen_nomenklatury")} h on h.ref_key = t."_parent_ref_key"
+      where h.posted is true and h.deletion_mark is not true and h.date < ${before}::timestamp and t.vid_tseny_key = any(${wanted}::text[])
+        and t.nomenklatura_key is not null
+      group by t.vid_tseny_key, t.nomenklatura_key
+    ), numbered as materialized (select item, row_number() over (order by item) - 1 as n from (select distinct item from latest) i)
+    select null as kind, string_agg(item, ';' order by n) as items from numbered
+    union all
+    select l.kind, string_agg(i.n || '=' || l.price, ';') as items from latest l join numbered i using (item) where l.price > 0 group by l.kind`);
+  const names = rows.find((row) => row.kind === null)?.items?.split(";") ?? [];
+  const byKind = new Map(rows.filter((row) => row.kind !== null).map((row) => [row.kind!, new Map(pairs(row.items).map(([n, price]) => [names[Number(n)]!, price]))]));
+  return kinds.flatMap(({ store, buy, retail }) => {
+    const buying = byKind.get(buy) ?? new Map<string, number>(), selling = (retail && byKind.get(retail)) || new Map<string, number>();
+    return [...new Set([...buying.keys(), ...selling.keys()])].map((item) => ({ store, item, buy: buying.get(item) ?? null, retail: selling.get(item) ?? null }));
+  });
+});
 
 /** Normative stock of every item for the given catalog columns. */
 export async function normatives(columns: readonly string[]): Promise<Map<string, Map<string, number>>> {

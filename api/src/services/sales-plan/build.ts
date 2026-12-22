@@ -5,7 +5,7 @@ import { lflYears, networkPlan, planWindow, type LflYear } from "./network.js";
 import { lflCoefficient, newStorePlans, type LflCoefficient } from "./new-stores.js";
 import { checksYears, type CheckCell, type ChecksView, type ChecksYear } from "./checks.js";
 import { normativeColumn, purchasePlan, type ItemPrices, type PurchasePlan } from "./purchase.js";
-import { catalogEntries, dailyHistory, monthlyChecks, monthlyTotals, normatives, salesLines, soldItems, storePrices, storeNames, type DateRange, type SaleRow } from "./source.js";
+import { catalogEntries, monthlyChecks, monthlyPieces, monthlyTotals, normatives, salesLines, soldItems, storePrices, storeNames, type DateRange, type SaleRow } from "./source.js";
 import { groupStores } from "./stores.js";
 import { buildGroupTree, type GroupNode } from "./tree.js";
 
@@ -122,7 +122,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   const totalsThrough = lastComplete > through ? lastComplete : through;
   const history = `${Number(through.slice(0, 4)) - 2}-01-01`;
 
-  const [totalRows, checkRows, soldRows, priceRows, dailyRows, itemRows, catalog, factDailyRows, factItemRows, recentRows, historyRows] = await Promise.all([
+  const [totalRows, checkRows, soldRows, priceRows, dailyRows, itemRows, catalog, factDailyRows, factItemRows, recentRows, pieceRows] = await Promise.all([
     monthlyTotals([history, `${addMonths(totalsThrough, 1)}-01`]),
     query.details ? monthlyChecks(history, `${addMonths(through, 1)}-01`) : [],
     query.details ? soldItems(purchasePeriod.from, planningDay) : [],
@@ -133,7 +133,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     started ? salesLines([rangeOf(month)], "daily") : Promise.resolve<SaleRow[]>([]),
     started ? salesLines([rangeOf(month)], "item") : Promise.resolve<SaleRow[]>([]),
     salesLines([[`${recentFrom}-01`, planningDay]], "daily"),
-    query.details ? dailyHistory(history, `${addMonths(through, 1)}-01`) : []
+    query.details ? monthlyPieces(history, `${addMonths(through, 1)}-01`) : []
   ]);
   const factThrough = factDailyRows.reduce<string | null>((last, row) => row.day < today && (!last || row.day > last) ? row.day : last, null);
   const factDays = factThrough ? Number(factThrough.slice(8, 10)) : 0;
@@ -183,7 +183,7 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
   };
   const networkBases = planned.length ? basesOf(dailyRows.filter((row) => row.store !== "none" && !newStores.has(row.store))) : null;
   const networkShares = networkBases && roundShares(monthShares(networkBases, daysInMonth), daysInMonth);
-  const soldByStore = groupBy(soldRows.map(merged), (row) => row.store) /* the rows are shared between requests: never changed in place */;
+  const soldByStore = groupBy(soldRows, (row) => storeGroups.get(row.store)?.key ?? row.store);
   const columns = new Map(storeKeys.map((key) => [key, normativeColumn(nameOf(key))]));
   const normative = query.details ? await normatives([...new Set([...columns.values()].filter((c): c is string => c !== null))]) : new Map<string, Map<string, number>>();
   const prices = groupBy(priceRows, (row) => row.store);
@@ -258,9 +258,10 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     byMonth.set(m, at ? { count: at.count + cell.count, sum: at.sum + cell.sum, distinctCount: at.distinctCount + cell.distinctCount, distinctSum: at.distinctSum + cell.distinctSum } : cell);
   }
   const pieces = new Map<string, Map<string, number>>(); // store -> month -> pieces
-  for (const row of historyRows.map(merged)) {
-    const byMonth = pieces.get(row.store) ?? new Map<string, number>(); pieces.set(row.store, byMonth);
-    byMonth.set(row.day.slice(0, 7), (byMonth.get(row.day.slice(0, 7)) ?? 0) + row.qty);
+  for (const row of pieceRows) {
+    const key = storeGroups.get(row.store)?.key ?? row.store;
+    const byMonth = pieces.get(key) ?? new Map<string, number>(); pieces.set(key, byMonth);
+    byMonth.set(row.month, (byMonth.get(row.month) ?? 0) + row.qty);
   }
   const named = (view: ChecksView) => ({ ...view, stores: view.stores.map((s) => ({ ...s, name: nameOf(s.key) })) });
   const { stores: _shares, ...networkFields } = network;
