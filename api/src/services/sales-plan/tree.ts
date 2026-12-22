@@ -9,6 +9,14 @@ export type GroupNode = { key: string; name: string; depth: number; folder: bool
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 export const NO_GROUP = "__no_group__";
 
+/** Outermost catalog group of an item; null when it has none. */
+export function topGroup(catalog: ReadonlyMap<string, CatalogEntry>, item: string): string | null {
+  const seen = new Set<string>([item]);
+  let top: string | null = null;
+  for (let parent = catalog.get(item)?.parent; parent && parent !== EMPTY && !seen.has(parent) && catalog.has(parent); parent = catalog.get(parent)!.parent) { seen.add(parent); top = parent; }
+  return top;
+}
+
 export function buildGroupTree(catalog: ReadonlyMap<string, CatalogEntry>, sales: readonly ItemSales[], plan: number): GroupNode[] {
   const total = sales.reduce((sum, s) => sum + s.revenue, 0);
   type Node = { key: string; name: string; folder: boolean; revenue: number; qty: number; actual: number; children: Map<string, Node> };

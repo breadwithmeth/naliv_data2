@@ -92,7 +92,7 @@ reportsRouter.get("/sales-plan", asyncHandler(async (req, res) => {
 }));
 
 reportsRouter.get("/sales-plan.xlsx", asyncHandler(async (req, res) => {
-  const query = salesPlanQuerySchema.parse(req.query);
+  const query = salesPlanQuerySchema.parse({ ...req.query, details: "1" });
   const snapshot = await loadCachedJson(req, ["getSalesPlan", query], () => getSalesPlan(query));
   const report = JSON.parse(snapshot.value) as SalesPlanReport;
   const filename = `sales-plan_${query.month}.xlsx`;

@@ -21,3 +21,7 @@
 .plan-days { max-width: 60rem; }
 .plan-met { color: #15803d; font-weight: 600; }
 .plan-missed { color: #b91c1c; font-weight: 600; }
+
+.plan-outside-lfl { color: #94a3b8; }
+
+.plan-items { max-height: 36rem; overflow: auto; }
