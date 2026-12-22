@@ -73,13 +73,13 @@ export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Wr
   for (let c = 3; c <= n + 5; c++) { shares.getColumn(c).width = 11; shares.getColumn(c).numFmt = percent; }
 
   const groups = workbook.addWorksheet("Группы", { views: [{ state: "frozen", ySplit: 1 }], properties: { outlineLevelRow: 6 } });
-  styleHeader(groups.addRow(["Магазин", "Группа / товар", "Продажи базы", "Количество", "Доля", "План", ...(through ? [`Факт по ${through}`] : [])]));
+  styleHeader(groups.addRow(["Магазин", "Группа / товар", "Продажи базы", "Количество", "Доля в вышестоящей группе", "План", ...(through ? [`Факт по ${through}`] : [])]));
   for (const s of report.stores) {
     if (!s.groups.length) continue;
     const title = groups.addRow([s.name, `Доли за ${s.groupPeriod.from}…${s.groupPeriod.to}`, s.groups.filter((g) => g.depth === 0).reduce((a, g) => a + g.revenue, 0), "", 1, s.plan, ...(s.fact ? [s.fact.actual] : [])]);
     title.font = bold;
     for (const g of s.groups) {
-      const row = groups.addRow(["", g.name, g.revenue, g.qty, g.share, g.plan, ...(through ? [g.actual] : [])]);
+      const row = groups.addRow(["", g.name, g.revenue, g.qty, g.parentShare, g.plan, ...(through ? [g.actual] : [])]);
       row.getCell(2).alignment = { indent: Math.min(g.depth, 8) };
       row.outlineLevel = Math.min(g.depth + 1, 7);
       if (g.folder) row.font = bold;
@@ -88,7 +88,7 @@ export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Wr
   groups.getColumn(1).width = 46; groups.getColumn(2).width = 70;
   groups.getColumn(3).numFmt = money; groups.getColumn(3).width = 16;
   groups.getColumn(4).numFmt = "#,##0.###"; groups.getColumn(4).width = 14;
-  groups.getColumn(5).numFmt = percent; groups.getColumn(5).width = 10;
+  groups.getColumn(5).numFmt = percent; groups.getColumn(5).width = 16;
   groups.getColumn(6).numFmt = money; groups.getColumn(6).width = 16;
   if (through) { groups.getColumn(7).numFmt = money; groups.getColumn(7).width = 18; }
 

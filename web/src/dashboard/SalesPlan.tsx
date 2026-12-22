@@ -73,11 +73,11 @@ function StoreDetail({ store, daysInMonth, factThrough, purchasePeriod }: { purc
         </div>
         <div className="data-table-wrap">
           <table className="data-table">
-            <thead><tr><th>Группа / товар</th><th className="num">Продажи базы, ₸</th><th className="num">Кол-во</th><th className="num">Доля</th><th className="num">План, ₸</th>{factThrough ? <><th className="num">План на дату, ₸</th>{factHeads}</> : null}</tr></thead>
+            <thead><tr><th>Группа / товар</th><th className="num">Продажи базы, ₸</th><th className="num">Кол-во</th><th className="num">Доля в вышестоящей группе</th><th className="num">План, ₸</th>{factThrough ? <><th className="num">План на дату, ₸</th>{factHeads}</> : null}</tr></thead>
             <tbody>{groups.map((g, i) => <tr key={`${g.key}-${i}`} className={g.folder ? "plan-group" : undefined}>
               <td style={{ paddingLeft: `${0.75 + g.depth * 1.1}rem` }}>{g.name}</td>
               <td className="num">{formatMoney(g.revenue)}</td><td className="num">{formatNumber(Math.round(g.qty))}</td>
-              <td className="num">{percent(g.share, 2)}</td><td className="num">{formatMoney(g.plan)}</td>
+              <td className="num">{percent(g.parentShare, 2)}</td><td className="num">{formatMoney(g.plan)}</td>
               {factThrough ? <><td className="num">{formatMoney(g.plan * elapsedShare)}</td><FactCells actual={g.actual} plan={g.plan * elapsedShare} /></> : null}
             </tr>)}</tbody>
           </table>

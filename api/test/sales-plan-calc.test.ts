@@ -77,6 +77,8 @@ test("group tree multiplies the store plan by each node's share of sales", () =>
   assert.equal(byKey.get("alc")!.share, 1);
   assert.equal(byKey.get("wine")!.plan, 400);
   assert.equal(byKey.get("w1")!.plan, 300);
+  // Shown shares are of the group one level up: wine is 40% of alcohol, wine A is 75% of wine.
+  assert.deepEqual(["alc", "wine", "w1", "w2", "v1"].map((k) => byKey.get(k)!.parentShare), [1, 0.4, 0.75, 0.25, 0.6]);
   assert.equal(byKey.get("v1")!.depth, 1);
   // Siblings are ordered by sales: Водка (600) before Вина (400).
   assert.ok(tree.findIndex((n) => n.key === "v1") < tree.findIndex((n) => n.key === "wine"));
