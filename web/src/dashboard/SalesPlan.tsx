@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { api } from "../api";
 import { DaysSheet, GroupsSheet, PurchaseSheet } from "./SalesPlanStoreSheets";
+import { PlanFactSheet } from "./SalesPlanFact";
+import { mergeManualPlans, readManualPlans, saveManualPlans, type ManualPlans } from "./manual-plans";
 import { ChecksSheet, hundredths, SalesSheet } from "./SalesPlanYears";
 import type { SalesPlanReport } from "../api";
 import { formatDecimal, formatNumber } from "../format";
@@ -9,32 +11,18 @@ import { FullScreenState } from "./FullScreenState";
 import type { LoadState } from "./types";
 
 const percent = (value: number, digits = 1) => `${formatDecimal(value * 100, digits)}%`;
-const planSource = { computed: "расчёт", recent: "новый магазин", pace: "новый, предварительно", manual: "вручную", none: "нет базы" } as const;
+const planSource = { computed: "расчёт", recent: "новый магазин", pace: "новый, предварительно", manual: "вручную", none: "введите план" } as const;
 const money = (value: number) => formatNumber(Math.round(value));
-const signed = (value: number) => `${value > 0 ? "+" : ""}${percent(value)}`;
-const dayMonth = (date: string) => date.split("-").reverse().join(".");
+const signed = (value: number) => `${value > 0 ? "+" : ""}${percent(value, 2)}`;
 
 /** Tabs are named after the sheets of the "Расчет плана продаж" workbook. */
-const tabs = [["plan", "План"], ["sales", "Продажи"], ["checks", "Чеки"], ["days", "По дням"], ["groups", "Доли по группам"], ["purchase", "Закуп"]] as const;
+const tabs = [["plan", "План"], ["fact", "План-факт"], ["sales", "Продажи"], ["checks", "Чеки"], ["days", "По дням"], ["groups", "Доли по группам"], ["purchase", "Закуп"]] as const;
 type Tab = (typeof tabs)[number][0];
 
-/** Completion of a plan: 100% and above is on target. */
-function Completion({ actual, plan }: { actual: number; plan: number }) {
-  if (!(plan > 0)) return <>—</>;
-  const ratio = actual / plan;
-  return <span className={ratio >= 1 ? "plan-met" : "plan-missed"}>{percent(ratio)}</span>;
+function currentMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 }
-
-/** Fact, deviation from plan and completion cells; dashes for periods that have not started. */
-function FactCells({ actual, plan }: { actual: number | null; plan: number }) {
-  if (actual === null) return <><td /><td /><td /></>;
-  return <>
-    <td>{money(actual)}</td><td>{money(actual - plan)}</td>
-    <td><Completion actual={actual} plan={plan} /></td>
-  </>;
-}
-
-const factHeads = <><th>факт</th><th>отклонение</th><th>выполнение</th></>;
 
 function nextMonth(): string {
   const now = new Date();
@@ -46,7 +34,7 @@ export function SalesPlan() {
   const [growth, setGrowth] = useState(0.2);
   const [growthText, setGrowthText] = useState("20");
   const [month, setMonth] = useState(nextMonth);
-  const [overrides, setOverrides] = useState<Record<string, number>>({});
+  const [overrides, setOverrides] = useState<ManualPlans>(() => readManualPlans(month));
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [state, setState] = useState<LoadState<SalesPlanReport>>({ status: "idle" });
   const [details, setDetails] = useState<"idle" | "loading" | "error">("idle");
@@ -92,13 +80,12 @@ export function SalesPlan() {
     }
   }
 
-  function applyOverrides() {
-    const next: Record<string, number> = {};
-    for (const [key, text] of Object.entries(draft)) {
-      const value = Number(text.replace(/\s/g, "").replace(",", "."));
-      if (text.trim() !== "" && Number.isFinite(value) && value >= 0) next[key] = value;
-    }
-    setOverrides(next);
+  function changeMonth(next: string) {
+    setMonth(next); setOverrides(readManualPlans(next)); setDraft({});
+  }
+
+  function applyPlans(next: ManualPlans) {
+    saveManualPlans(month, next); setOverrides(next); setDraft({});
   }
 
   function applyGrowth() {
@@ -116,7 +103,7 @@ export function SalesPlan() {
   return (
     <section className="plan-page" aria-label="План продаж">
       <div className="plan-controls">
-        <label>Месяц плана <input type="month" value={month} onChange={(event) => { if (event.target.value) { setMonth(event.target.value); setOverrides({}); setDraft({}); } }} /></label>
+        <label>Месяц плана <input type="month" value={month} onChange={(event) => { if (event.target.value) changeMonth(event.target.value); }} /></label>
         <label>Рост сети, % <input className="plan-input" inputMode="decimal" value={growthText} onChange={(event) => setGrowthText(event.target.value)}
           onBlur={applyGrowth} onKeyDown={(event) => { if (event.key === "Enter") applyGrowth(); }} /></label>
         <button type="button" onClick={downloadExcel} disabled={download.status === "loading" || !report}><Download size={16} />{download.status === "loading" ? "Готовим файл…" : "Скачать Excel"}</button>
@@ -132,7 +119,8 @@ export function SalesPlan() {
         {perStore ? <label className="plan-store">Магазин <select value={selected ?? ""} onChange={(event) => setSelected(event.target.value)}>{report.stores.map((s) => <option key={s.key} value={s.key}>{s.name}</option>)}</select></label> : null}
         {tab === "plan" ? <PlanSheet report={report} selected={selected} draft={draft} overrides={overrides}
           onOpen={(key) => { setSelected(key); setTab("days"); }} onDraft={(key, text) => setDraft((d) => ({ ...d, [key]: text }))}
-          onApply={applyOverrides} onReset={() => { setOverrides({}); setDraft({}); }} /> : null}
+          onApply={() => applyPlans(mergeManualPlans(overrides, draft))} onReset={() => applyPlans({})} /> : null}
+        {tab === "fact" ? <PlanFactSheet report={report} currentMonth={currentMonth()} onMonth={changeMonth} /> : null}
         {tab === "sales" ? <>{report.lfl.some((y) => !y.units) ? waiting : null}<SalesSheet years={report.lfl} /></> : null}
         {tab === "checks" ? report.checks ? <ChecksSheet years={report.checks} /> : waiting : null}
         {store && tab === "days" ? <DaysSheet store={store} report={report} /> : null}
@@ -147,39 +135,41 @@ function PlanSheet({ report, selected, draft, overrides, onOpen, onDraft, onAppl
   report: SalesPlanReport; selected: string | null; draft: Record<string, string>; overrides: Record<string, number>;
   onOpen: (key: string) => void; onDraft: (key: string, text: string) => void; onApply: () => void; onReset: () => void;
 }) {
-  const { network: net, factThrough } = report;
+  const { network: net } = report;
   const total = (pick: (s: SalesPlanReport["stores"][number]) => number) => money(report.stores.reduce((a, s) => a + pick(s), 0));
+  const fresh = report.stores.filter((s) => s.isNew);
+  const freshSum = (pick: (s: SalesPlanReport["stores"][number]) => number) => fresh.reduce((a, s) => a + pick(s), 0);
   const noted = report.stores.filter((s) => s.notes.length);
   return <>
     <div className="sheet-wrap">
       <table className="sheet" aria-label="План сети">
-        <thead><tr><th>План на {report.month}</th><th>итого {net.windowMonths[0]} – {net.windowMonths.at(-1)}</th><th>рост</th><th>итого с ростом</th><th>доля месяца</th><th>план сети</th></tr></thead>
-        <tbody><tr><th scope="row">Вся сеть</th><td>{money(net.windowSales)}</td><td>{formatDecimal(1 + net.growth, 2)}</td><td>{money(net.grownSales)}</td><td title={`Точно ${percent(net.monthShareExact, 2)}`}>{percent(net.monthShare, 0)}</td><td><strong>{money(net.target)}</strong></td></tr></tbody>
+        <thead><tr><th>План на {report.month}</th><th>итого {net.windowMonths[0]} – {net.windowMonths.at(-1)}</th><th>рост</th><th>итого с ростом</th><th>доля месяца</th><th>план</th></tr></thead>
+        <tbody><tr><th scope="row">Магазины LFL ({net.lflStores})</th><td>{money(net.windowSales)}</td><td>{formatDecimal(1 + net.growth, 2)}</td><td>{money(net.grownSales)}</td><td title={`Точно ${percent(net.monthShareExact, 2)}`}>{percent(net.monthShare, 0)}</td><td><strong>{money(net.target)}</strong></td></tr>
+          {fresh.length ? <tr><th scope="row">Новые магазины ({fresh.length})</th><td>{money(freshSum((s) => s.windowSales))}</td><td /><td /><td /><td>{money(freshSum((s) => s.plan))}</td></tr> : null}
+          <tr className="sheet-total"><th scope="row">Вся сеть ({report.stores.length})</th><td>{total((s) => s.windowSales)}</td><td /><td /><td /><td title="Сумма планов магазинов из таблицы ниже">{money(net.plan)}</td></tr></tbody>
       </table>
     </div>
-    {report.stores.some((s) => s.planSource === "recent" || s.planSource === "pace") ? <p className="context-note">
-      Недавно открытые магазины считаются отдельно: продажи прошлого месяца{report.newStoreCoefficient ? ` и средний прирост LFL ${report.newStoreCoefficient.year} года (${signed(report.newStoreCoefficient.value)})` : ""}, поэтому сумма отличается от плана сети. Любой план можно ввести вручную.
+    {fresh.length ? <p className="context-note">
+      Общий план считается только от продаж магазинов LFL. Новым магазинам первые 3 месяца план вводится вручную, дальше он равен продажам прошлого месяца{report.newStoreCoefficient ? ` с приростом ${signed(report.newStoreCoefficient.value)} (средний по сети от месяца к месяцу за ${report.newStoreCoefficient.year} год)` : ""}. Свой план одного магазина не меняет планы остальных.
     </p> : null}
     <div className="sheet-wrap">
       <table className="sheet" aria-label="План по магазинам">
         <thead><tr>
           <th>магазин</th><th>продажи {report.baseMonths[0]}</th><th>итого за период</th><th>доля магазина</th><th>план</th><th>свой план</th><th>как получен</th>
-          <th>с 1 по 10</th><th>с 11 по 20</th><th>с 21 по {report.daysInMonth}</th>{factThrough ? <><th>план по {dayMonth(factThrough)}</th>{factHeads}</> : null}
+          <th>с 1 по 10</th><th>с 11 по 20</th><th>с 21 по {report.daysInMonth}</th>
         </tr></thead>
         <tbody>
           {report.stores.map((s) => <tr key={s.key} className={s.key === selected ? "sheet-selected" : undefined}>
             <th scope="row"><button type="button" className="link-button" onClick={() => onOpen(s.key)}>{s.name}</button></th>
-            <td>{money(s.baseSales)}</td><td>{money(s.windowSales)}</td><td>{hundredths(s.share)}</td><td><strong>{money(s.plan)}</strong></td>
-            <td><input className="plan-input" inputMode="decimal" aria-label={`Свой план: ${s.name}`} placeholder={money(s.computedPlan)}
+            <td>{money(s.baseSales)}</td><td>{money(s.windowSales)}</td><td>{s.isNew ? "" : hundredths(s.share)}</td><td><strong>{money(s.plan)}</strong></td>
+            <td><input className="plan-input" inputMode="decimal" aria-label={`Свой план: ${s.name}`} placeholder={s.computedPlan > 0 ? money(s.computedPlan) : "введите"}
               value={draft[s.key] ?? (overrides[s.key] !== undefined ? String(overrides[s.key]) : "")}
               onChange={(event) => onDraft(s.key, event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") onApply(); }} /></td>
-            <td className="sheet-text">{planSource[s.planSource]}</td>
+            <td className={s.planSource === "none" ? "sheet-text plan-missed" : "sheet-text"}>{planSource[s.planSource]}</td>
             {s.periods.map((p) => <td key={p.period}>{money(p.plan)}</td>)}
-            {factThrough ? <><td>{s.fact ? money(s.fact.planToDate) : ""}</td><FactCells actual={s.fact?.actual ?? null} plan={s.fact?.planToDate ?? 0} /></> : null}
           </tr>)}
           <tr className="sheet-total"><th scope="row">Итого</th><td>{total((s) => s.baseSales)}</td><td>{total((s) => s.windowSales)}</td><td /><td>{money(net.plan)}</td><td /><td />
-            {[0, 1, 2].map((p) => <td key={p}>{total((s) => s.periods[p]!.plan)}</td>)}
-            {factThrough ? <><td>{net.fact ? money(net.fact.planToDate) : ""}</td><FactCells actual={net.fact?.actual ?? null} plan={net.fact?.planToDate ?? 0} /></> : null}</tr>
+            {[0, 1, 2].map((p) => <td key={p}>{total((s) => s.periods[p]!.plan)}</td>)}</tr>
         </tbody>
       </table>
     </div>

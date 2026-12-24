@@ -5,7 +5,7 @@ import { addressKey, groupStores } from "../src/services/sales-plan/stores.js";
 import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/network.js";
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 import { checksYears } from "../src/services/sales-plan/checks.js";
-import { lflCoefficient, newStorePlans } from "../src/services/sales-plan/new-stores.js";
+import { networkCoefficient, newStorePlans } from "../src/services/sales-plan/new-stores.js";
 import { planUnits, purchasePlan } from "../src/services/sales-plan/purchase.js";
 
 // First ten days of January 2024 of the "Анет Баба 7/2" store from the planning workbook (row "тг").
@@ -149,7 +149,7 @@ test("LFL counts a store in the months it also sold a year earlier", () => {
 test("purchase plan repeats the workbook rows of Лист3", () => {
   // Row 436: 250 of 8901 pieces of a 10 140 280.58 plan at 1520 / 1008 -> 187 pieces.
   const catalog = new Map([["g", { name: "Алкоголь", parent: null, folder: true }], ["a", { name: "Jagermeister", parent: "g", folder: false }], ["b", { name: "Прочее", parent: "g", folder: false }]]);
-  const plan = purchasePlan(catalog as never, [{ key: "g", name: "Алкоголь", plan: 10140280.57855924 }], new Map([["a", 250], ["b", 8651]]), new Map([["a", { buy: 1008, retail: 1520 }]]), new Map([["a", 10]]));
+  const plan = purchasePlan(catalog as never, [{ key: "g", name: "Алкоголь", plan: 10140280.57855924 }], new Map([["a", 250], ["b", 8651]]), new Map([["a", { buy: 1008, retail: 1520 }]]), new Map([["a", 10], ["b", 5]]));
   const item = plan.items.find((i) => i.key === "a")!;
   assert.ok(Math.abs(item.target - 284807.3412694989) < 1e-6);
   assert.deepEqual([item.units, item.sales, item.cost, item.profit, item.normative], [187, 284240, 188496, 95744, 10]);
@@ -157,6 +157,23 @@ test("purchase plan repeats the workbook rows of Лист3", () => {
   assert.equal(plan.sales, 284240);
   assert.equal(planUnits(140, 1000), 0.14); // below half a piece stays a fraction
   assert.equal(planUnits(500, 1000), 1);
+});
+
+test("only items with normative stock are planned, groups keep their plan", () => {
+  const catalog = new Map<string, CatalogEntry>([
+    ["g", { key: "g", name: "Снеки", parent: null, folder: true }], ["sub", { key: "sub", name: "Рыбка", parent: "g", folder: true }],
+    ...["a", "b", "c"].map((k): [string, CatalogEntry] => [k, { key: k, name: k, parent: "g", folder: false }]), ["d", { key: "d", name: "d", parent: "sub", folder: false }]
+  ]);
+  const sales = [["a", 300], ["b", 100], ["c", 100], ["d", 500]].map(([item, revenue]) => ({ item: String(item), revenue: Number(revenue), qty: 1 }));
+  const planOf = (active: Set<string> | null) => Object.fromEntries(buildGroupTree(catalog, sales, 1000, active).map((n) => [n.key, Math.round(n.plan * 1e6) / 1e6]));
+  assert.deepEqual(planOf(new Set(["a", "b"])), { g: 1000, sub: 500, d: 0, a: 375, b: 125, c: 0 });
+  assert.deepEqual(planOf(null), { g: 1000, sub: 500, d: 500, a: 300, b: 100, c: 100 });
+
+  const buy = (active: Map<string, number> | null, sold: [string, number][]) => purchasePlan(catalog, [{ key: "g", name: "Снеки", plan: 1000 }], new Map(sold), new Map(sold.map(([k]) => [k, { buy: 1, retail: 2 }])), active);
+  const some = buy(new Map([["a", 5], ["b", 5]]), [["a", 30], ["b", 10], ["c", 60]]);
+  assert.deepEqual([some.items.map((i) => [i.key, i.target]), some.groups[0]!.inactive, some.sales], [[["a", 750], ["b", 250]], 1, 1000]);
+  // 1% of the group has normative stock: it is not filled in, so the group is not split.
+  assert.deepEqual([buy(new Map([["a", 5]]), [["a", 1], ["b", 99]]).items, buy(null, [["a", 1], ["b", 99]]).items.length], [[], 2]);
 });
 
 test("receipts: actual counts every receipt, workbook counts distinct amounts", () => {
@@ -177,31 +194,32 @@ test("receipts: actual counts every receipt, workbook counts distinct amounts", 
 
 const daysOf = (month: string, from: number, to: number, revenue: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ day: `${month}-${String(from + i).padStart(2, "0")}`, revenue }));
 
-test("the LFL coefficient is the average of the workbook's кэф row for 2025", () => {
+test("the coefficient of new stores is the average month-over-month change of the network row", () => {
   // Row "LFL итого" of Лист2 for 2025, tenge.
   const row = [265613350.1, 214899145.9, 180555371.37, 241528691.78, 296797999.7, 320580865.52, 331554730.39, 328520411.16, 263608043.92, 276621723.46, 277462794.84, 301964470.45];
   const months = row.map((_, i) => `2025-${String(i + 1).padStart(2, "0")}`);
-  const change = row.map((v, i) => i ? v / row[i - 1]! - 1 : null);
-  const unfinished = { year: 2026, months: ["2026-01"], change: [null] };
+  const unfinished = { year: 2026, months: ["2026-01"], totals: [1] };
   // January is preceded by December 2026, whose last year is 2025; so is a plan made before 2026 is over.
   for (const month of ["2027-01", "2027-03"]) {
-    const k = lflCoefficient([{ year: 2025, months, change }, unfinished], month)!;
+    const k = networkCoefficient([{ year: 2025, months, totals: row }, unfinished], month)!;
     assert.equal(k.year, 2025);
     assert.ok(Math.abs(k.value - 0.024011) < 1e-5);
   }
-  assert.equal(lflCoefficient([unfinished], "2027-01"), null);
+  assert.equal(networkCoefficient([unfinished], "2027-01"), null);
 });
 
 test("a new store is planned from the previous month and the coefficient", () => {
-  const sales = new Map([["old", new Map([["2025-01", 90], ["2026-11", 90]])], ["ramp", new Map([["2025-12", 1], ["2026-11", 300]])], ["fresh", new Map([["2026-11", 1]])]]);
+  const sales = new Map([["old", new Map([["2025-01", 90], ["2026-11", 90]])], ["ramp", new Map([["2025-12", 1], ["2026-11", 300]])], ["fresh", new Map([["2026-10", 1], ["2026-11", 1]])], ["young", new Map([["2026-11", 500]])]]);
   const base = { month: "2027-01", sales, windowMonths: planWindow("2027-01", "2026-11"), coefficient: 0.1, dailyFrom: "2026-11" };
-  const running = newStorePlans({ ...base, daily: new Map([["old", daysOf("2026-12", 1, 21, 5)], ["ramp", daysOf("2026-12", 1, 21, 10)], ["fresh", daysOf("2026-12", 1, 21, 2)], ["late", daysOf("2026-12", 12, 21, 3)], ["just", daysOf("2026-12", 19, 21, 3)]]) });
+  const running = newStorePlans({ ...base, daily: new Map([["old", daysOf("2026-12", 1, 21, 5)], ["ramp", daysOf("2026-12", 1, 21, 10)], ["fresh", daysOf("2026-12", 1, 21, 2)], ["late", daysOf("2026-12", 12, 21, 3)], ["just", daysOf("2026-12", 19, 21, 3)], ["young", daysOf("2026-12", 1, 21, 9)]]) });
   const plan = (map: typeof running, key: string) => { const p = map.get(key); return p?.plan === null || !p ? null : Math.round(p.plan * 100) / 100; };
   assert.equal(running.has("old"), false);
   assert.equal(plan(running, "ramp"), 341); // 10 a day × 31 × 1.1
   assert.equal(plan(running, "fresh"), 68.2);
-  assert.equal(plan(running, "late"), 102.3); // counted from its first day
-  assert.equal(plan(running, "just"), null);
+  // Less than three months of work: November and December openings are planned by hand in January, not in February.
+  for (const key of ["young", "late", "just"]) assert.deepEqual([running.get(key)!.plan, (running.get(key) as { young: boolean }).young], [null, true]);
+  const february = newStorePlans({ ...base, month: "2027-02", daily: new Map([["young", daysOf("2026-12", 1, 21, 10)]]) });
+  assert.equal(plan(february, "young"), 375.1); // 310 × 1.1²
   // December has just begun: November is the base, two steps before January.
   const early = newStorePlans({ ...base, daily: new Map([["ramp", [...daysOf("2026-11", 1, 30, 10), ...daysOf("2026-12", 1, 3, 1)]]]) });
   assert.equal(plan(early, "ramp"), 363);

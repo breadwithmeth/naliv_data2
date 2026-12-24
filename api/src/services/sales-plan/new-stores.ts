@@ -1,21 +1,25 @@
-// Plan of recently opened stores: sales of the previous month grown by the average month-over-month change
-// of last year's like-for-like row (rows "LFL итого" and "кэф" of the workbook).
+// Plan of recently opened stores. The first three months are planned by hand; after that the plan is the previous
+// month's sales grown by last year's average month-over-month change of the whole network (row "Итого" of the workbook).
 import { addMonths, monthLength } from "./calc.js";
 import type { LflYear, MonthlySales } from "./network.js";
 
 const MIN_DAYS = 7;
+/** Calendar months from the opening month to the planned one before the plan is computed. */
+export const MANUAL_MONTHS = 3;
 
-export type LflCoefficient = { year: number; value: number };
+const monthsBetween = (from: string, to: string) => (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5)) - Number(from.slice(5));
+
+export type GrowthCoefficient = { year: number; value: number };
 export type NewStorePlan =
   | { opened: string; baseMonth: string; baseSales: number; /** Days with data behind `baseSales`; fewer than the month has means it is projected. */ days: number; projected: boolean; /** Months from the base to the planned one. */ steps: number; plan: number }
-  /** Too few days of work to estimate anything. */
-  | { opened: string | null; plan: null };
+  /** Planned by hand: younger than `MANUAL_MONTHS`, or no month with enough days to start from. */
+  | { opened: string; plan: null; young: boolean };
 
-/** Average of the "кэф" row for the year before the month preceding the plan, or the latest full year when that one is not over. */
-export function lflCoefficient(years: readonly Pick<LflYear, "year" | "change" | "months">[], month: string): LflCoefficient | null {
+/** Average month-over-month change of all stores' sales for the year before the month preceding the plan, or the latest full year when that one is not over. */
+export function networkCoefficient(years: readonly Pick<LflYear, "year" | "totals" | "months">[], month: string): GrowthCoefficient | null {
   const wanted = Number(addMonths(month, -1).slice(0, 4)) - 1;
   const year = years.filter((y) => y.year <= wanted && y.months.length === 12).at(-1);
-  const changes = year?.change.filter((v): v is number => v !== null) ?? [];
+  const changes = year?.totals.flatMap((v, i) => i && year.totals[i - 1]! > 0 ? [v / year.totals[i - 1]! - 1] : []) ?? [];
   return year && changes.length ? { year: year.year, value: changes.reduce((a, b) => a + b, 0) / changes.length } : null;
 }
 
@@ -38,8 +42,9 @@ export function newStorePlans(input: {
     if (firstDay) months.push(firstDay.slice(0, 7));
     const opened = months.sort()[0] ?? null;
     if (!opened || opened < newFrom) continue;
-    result.set(key, { opened, plan: null });
-    if (!lastDay) continue;
+    const young = monthsBetween(opened, month) < MANUAL_MONTHS;
+    result.set(key, { opened, plan: null, young });
+    if (young || !lastDay) continue;
     // The month before the plan; while it has just begun, the one before it.
     for (let base = lastDay.slice(0, 7); base >= dailyFrom && base >= opened; base = addMonths(base, -1)) {
       const length = monthLength(base);
@@ -51,7 +56,7 @@ export function newStorePlans(input: {
       const projected = days < length;
       const baseSales = projected ? sold / days * length : sales.get(key)?.get(base) ?? sold;
       if (!(baseSales > 0)) break;
-      const steps = (Number(month.slice(0, 4)) - Number(base.slice(0, 4))) * 12 + Number(month.slice(5)) - Number(base.slice(5));
+      const steps = monthsBetween(base, month);
       result.set(key, { opened, baseMonth: base, baseSales, days, projected, steps, plan: baseSales * (1 + coefficient) ** steps });
       break;
     }
