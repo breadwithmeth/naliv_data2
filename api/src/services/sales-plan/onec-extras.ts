@@ -1,5 +1,6 @@
 // What the plan needs from the current 1C and the regular sync does not load: the "Нормативный запас" checkbox of items
-// and the customer orders of the call center. Orders are kept as daily totals per store, without any customer data.
+// and the customer orders of the call center. Orders are kept as daily totals per store and their receipts as totals per
+// retail report, without any customer data.
 import { config } from "../../config.js";
 import { prisma } from "../../prisma.js";
 import { odataConfig, odataGet, type ODataConfig } from "../../scripts/import-old-retail/odata.js";
@@ -8,6 +9,8 @@ import { orderDaysOf, type OrderDoc } from "./order-days.js";
 
 export const FLAGS_TABLE = "nomenklatura_normativnyy_zapas";
 export const ORDERS_TABLE = "zakazy_pokupateley_po_dnyam";
+export const ORDER_CHECKS_TABLE = "cheki_zakazov_po_otchetam";
+const EMPTY = "00000000-0000-0000-0000-000000000000";
 /** The current 1C starts in January 2025. */
 const FIRST_MONTH = "2025-01";
 const EVERY_MS = 3_600_000;
@@ -41,16 +44,38 @@ async function syncOrders(source: ODataConfig, month: string) {
   ]);
 }
 
+/** Receipts of customer orders, summed by the retail report they are part of: exactly what the report's sales owe to orders. */
+async function syncOrderChecks(source: ODataConfig, month: string) {
+  const docs = await list<{ Posted: boolean; DeletionMark: boolean; ВидОперации: string; СуммаДокумента: number; ОтчетОРозничныхПродажах_Key: string }>(source, "Document_ЧекККМ",
+    "Posted,DeletionMark,ВидОперации,СуммаДокумента,ОтчетОРозничныхПродажах_Key",
+    `Date ge datetime'${month}-01T00:00:00' and Date lt datetime'${addMonths(month, 1)}-01T00:00:00' and ЗаказПокупателя_Key ne guid'${EMPTY}'`);
+  const reports = new Map<string, { report: string; checks: number; amount: number }>();
+  for (const doc of docs) {
+    const report = doc.ОтчетОРозничныхПродажах_Key;
+    if (!doc.Posted || doc.DeletionMark || doc.ВидОперации !== "Продажа" || !report || report === EMPTY) continue;
+    const at = reports.get(report) ?? { report, checks: 0, amount: 0 };
+    at.checks++; at.amount += doc.СуммаДокумента; reports.set(report, at);
+  }
+  await prisma.$transaction([
+    prisma.$executeRawUnsafe(`delete from ${name(ORDER_CHECKS_TABLE)} where month = $1`, month),
+    prisma.$executeRawUnsafe(`insert into ${name(ORDER_CHECKS_TABLE)} (month, otchet_key, checks, amount)
+      select $1, report, checks, amount from jsonb_to_recordset($2::jsonb) as r(report text, checks int, amount numeric)`, month, JSON.stringify([...reports.values()]))
+  ]);
+}
+
 /** Loads the checkbox and the orders: all months the first time, then the current and the previous one. */
 export async function syncOneCExtras(today: string): Promise<void> {
   const source = odataConfig({ ...process.env, IMPORT_SOURCE: "current" });
   await prisma.$executeRawUnsafe(`create schema if not exists "${config.LEGACY_SCHEMA}"`);
   await prisma.$executeRawUnsafe(`create table if not exists ${name(FLAGS_TABLE)} (ref_key text primary key, normativnyy_zapas boolean not null, normativnyy_zapas_karaganda_marksa numeric, loaded_at timestamptz not null default now())`);
   await prisma.$executeRawUnsafe(`create table if not exists ${name(ORDERS_TABLE)} (day date, magazin_key text, agregator boolean, orders int not null, amount numeric not null, loaded_at timestamptz not null default now(), primary key (day, magazin_key, agregator))`);
+  await prisma.$executeRawUnsafe(`create table if not exists ${name(ORDER_CHECKS_TABLE)} (month text, otchet_key text, checks int not null, amount numeric not null, loaded_at timestamptz not null default now(), primary key (month, otchet_key))`);
   await syncFlags(source);
-  const last = await prisma.$queryRawUnsafe<{ month: string | null }[]>(`select to_char(max(day), 'YYYY-MM') as month from ${name(ORDERS_TABLE)}`);
-  const current = today.slice(0, 7), loaded = last[0]?.month;
-  for (let month = loaded ? addMonths(loaded < current ? loaded : current, -1) : FIRST_MONTH; month <= current; month = addMonths(month, 1)) await syncOrders(source, month);
+  const current = today.slice(0, 7);
+  for (const [table, last, sync] of [[ORDERS_TABLE, "to_char(max(day), 'YYYY-MM')", syncOrders], [ORDER_CHECKS_TABLE, "max(month)", syncOrderChecks]] as const) {
+    const loaded = (await prisma.$queryRawUnsafe<{ month: string | null }[]>(`select ${last} as month from ${name(table)}`))[0]?.month;
+    for (let month = loaded ? addMonths(loaded < current ? loaded : current, -1) : FIRST_MONTH; month <= current; month = addMonths(month, 1)) await sync(source, month);
+  }
 }
 
 /** Hourly refresh inside the API; off without the 1C connection in the environment. */

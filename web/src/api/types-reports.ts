@@ -434,6 +434,10 @@ export type SalesPlanReport = {
   newStoreCoefficient: { year: number; value: number } | null;
   lfl: SalesPlanLflYear[]; checks: SalesPlanChecksYear[] | null; checksPlan: SalesPlanDerived | null;
   callCenter: { through: string | null; years: SalesPlanLflYear[]; plan: SalesPlanDerived; aggregatorShare: number } | null;
+  hall: {
+    stores: { key: string; name: string; plan: number; callPlan: number; hallPlan: number; planToDate: number | null; actual: number | null; callActual: number | null }[];
+    days: { date: string; plan: number; actual: number | null }[];
+  } | null;
   purchasePeriod: { from: string; to: string };
   totalsByDay: { date: string; plan: number; actual: number | null }[];
   stores: SalesPlanStore[];

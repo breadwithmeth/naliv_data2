@@ -1348,6 +1348,7 @@ Verification of this handbook/explanation pass:
 The sales plan needs two things the regular sync does not load: the "Нормативный запас" checkbox of items (only
 these items get group shares, a plan and a purchase plan) and customer orders ("Заказ покупателя", the call center).
 With `CURRENT_RETAIL_ODATA_URL`, `CURRENT_RETAIL_ODATA_USER` and `CURRENT_RETAIL_ODATA_PASSWORD` set, the API reads
-them from the current 1C on start and then every hour into two tables of `LEGACY_SCHEMA`:
-`nomenklatura_normativnyy_zapas` and `zakazy_pokupateley_po_dnyam` (daily totals per store, no customer data).
+them from the current 1C on start and then every hour into three tables of `LEGACY_SCHEMA`:
+`nomenklatura_normativnyy_zapas`, `zakazy_pokupateley_po_dnyam` (daily totals of orders per store) and
+`cheki_zakazov_po_otchetam` (receipts of orders per retail report). No customer data is kept.
 Without these variables the last loaded copy is used; it is not refreshed.

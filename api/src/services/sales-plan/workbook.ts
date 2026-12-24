@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import type { Writable } from "node:stream";
 import type { SalesPlanReport } from "./build.js";
 import { addDays } from "./workbook-days.js";
-import { addCallCenter, addChecksPlan } from "./workbook-derived.js";
+import { addCallCenter, addChecksPlan, addHall } from "./workbook-derived.js";
 import { addChecks, addSales } from "./workbook-years.js";
 import { bold, border, col, formula, grid, header, money, percent, share100 } from "./workbook-style.js";
 
@@ -16,6 +16,7 @@ export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Wr
   workbook.creator = "Naliv";
   addPlan(workbook, report);
   addPlanFact(workbook, report);
+  addHall(workbook, report);
   addSales(workbook, report);
   addChecksPlan(workbook, report);
   if (report.checks) { addChecks(workbook, report.checks, "workbook"); addChecks(workbook, report.checks, "actual"); }
