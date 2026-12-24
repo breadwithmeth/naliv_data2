@@ -71,7 +71,7 @@ export function GroupsSheet({ store, report }: { store: SalesPlanStore; report: 
   const top = store.groups.filter((g) => g.depth === 0);
   const ratio = (value: number) => value.toLocaleString("ru-RU", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   return <>
-    <p className="context-note">Продажи за {dayMonth(store.groupPeriod.from)}–{dayMonth(store.groupPeriod.to)}. Доля каждой строки считается от вышестоящей группы.</p>
+    <p className="context-note">Продажи за {dayMonth(store.groupPeriod.from)}–{dayMonth(store.groupPeriod.to)}. Доля каждой строки считается от вышестоящей группы. План товаров — только у тех, у кого есть норматив: план остальных разделён между ними.</p>
     <Depth label="Глубина групп" value={depth} onChange={setDepth} options={[[0, "Группы"], [1, "2 уровня"], [2, "3 уровня"], [99, "До товаров"]]} />
     <div className="sheet-wrap sheet-tall">
       <table className="sheet sheet-names" aria-label={`Доли по группам: ${store.name}`}>
@@ -95,7 +95,7 @@ export function PurchaseSheet({ store, purchase, period }: { store: SalesPlanSto
     <tr key={key} className={total ? "sheet-total" : undefined}><th scope="row" style={{ paddingLeft: `${indent + 0.4}rem` }}>{name}</th>{cells.map((c, i) => <td key={i}>{c}</td>)}</tr>;
   const ratio = (value: number) => value.toLocaleString("ru-RU", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   return <>
-    <p className="context-note">План группы делится между товарами по проданным штукам за {dayMonth(period.from)}–{dayMonth(period.to)} и переводится в штуки по розничной цене. Меньше половины штуки остаётся дробью. Остатки на складе не вычитаются.</p>
+    <p className="context-note">План группы делится по проданным штукам за {dayMonth(period.from)}–{dayMonth(period.to)} между товарами с нормативом и переводится в штуки по розничной цене. Группа, где нормативы почти не заполнены, на товары не делится. Меньше половины штуки остаётся дробью. Остатки на складе не вычитаются.</p>
     <Depth label="Строки закупа" value={view} onChange={setView} options={[["groups", "Группы"], ["items", "До товаров"]]} />
     <div className="sheet-wrap sheet-tall">
       <table className="sheet sheet-names" aria-label={`Закуп: ${store.name}`}>
@@ -105,7 +105,7 @@ export function PurchaseSheet({ store, purchase, period }: { store: SalesPlanSto
           {purchase.groups.map((g) => {
             const items = purchase.items.filter((i) => i.group === g.key);
             return <Fragment key={g.key}>
-              {row(g.key, g.unpriced ? `${g.name} (без цены: ${g.unpriced})` : g.name, 1, [whole(items.reduce((a, i) => a + i.sold, 0)), "", "", "", "", whole(g.plan), "", whole(g.sales), whole(g.cost), whole(g.profit)], true)}
+              {row(g.key, `${g.name}${[g.inactive ? ` (без норматива: ${g.inactive})` : "", g.unpriced ? ` (без цены: ${g.unpriced})` : ""].join("")}`, 1, [whole(items.reduce((a, i) => a + i.sold, 0)), "", "", "", "", whole(g.plan), "", whole(g.sales), whole(g.cost), whole(g.profit)], true)}
               {view === "items" ? items.map((i) => row(i.key, i.name, 2, [formatDecimal(i.sold, 2), ratio(i.share), i.normative ?? "", whole(i.buy), whole(i.retail), whole(i.target), pieces(i.units), whole(i.sales), whole(i.cost), whole(i.profit)])) : null}
             </Fragment>;
           })}

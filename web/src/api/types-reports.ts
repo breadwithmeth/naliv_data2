@@ -381,14 +381,14 @@ export type InventoryReport = {
   dead: InventoryItem[];
 };
 
-export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number; plan: number; actual: number };
+export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number; planShare: number; plan: number; actual: number };
 export type SalesPlanFact = { actual: number; planToDate: number; deviation: number; completion: number | null };
 export type SalesPlanDay = { date: string; day: number; period: 0 | 1 | 2; periodShare: number; dayShare: number; share: number; plan: number; actual: number | null };
 export type SalesPlanPeriod = { period: 0 | 1 | 2; fromDay: number; toDay: number; share: number; plan: number; actual: number | null };
 export type SalesPlanStore = {
   key: string; name: string; memberKeys: string[]; baseMonth: string; baseSales: number;
   windowSales: number; share: number;
-  filePlan: number; computedPlan: number; plan: number; planSource: "computed" | "recent" | "pace" | "manual" | "none";
+  isNew: boolean; computedPlan: number; plan: number; planSource: "computed" | "recent" | "pace" | "manual" | "none";
   groupPeriod: { from: string; to: string };
   shareMonths: string[]; baseYears: { month: string; days: { day: number; revenue: number; qty: number }[] }[]; baseScope: "store" | "network"; fact: SalesPlanFact | null; periods: SalesPlanPeriod[]; days: SalesPlanDay[];
   groups: SalesPlanGroup[]; purchase: SalesPlanPurchase | null; notes: string[];
@@ -398,7 +398,7 @@ export type SalesPlanPurchaseItem = {
   buy: number | null; retail: number | null; units: number | null; sales: number; cost: number; profit: number; normative: number | null;
 };
 export type SalesPlanPurchase = {
-  groups: { key: string; name: string; plan: number; sales: number; cost: number; profit: number; unpriced: number; unpricedTarget: number }[];
+  groups: { key: string; name: string; plan: number; sales: number; cost: number; profit: number; unpriced: number; unpricedTarget: number; inactive: number }[];
   items: SalesPlanPurchaseItem[]; sales: number; cost: number; profit: number;
 };
 export type SalesPlanChecksRow = { counts: number[]; averages: (number | null)[]; count: number; average: number | null };
@@ -420,6 +420,7 @@ export type SalesPlanReport = {
   groupPeriod: { from: string; to: string };
   factThrough: string | null;
   network: {
+    lflStores: number;
     windowMonths: string[]; windowSales: number; growth: number; grownSales: number; monthShareExact: number; monthShare: number;
     target: number; plan: number; fact: SalesPlanFact | null;
   };

@@ -5,10 +5,18 @@ export type CatalogEntry = { key: string; name: string; parent: string | null; f
 /** `revenue` and `qty` are the base month (gives the shares); `actual` is the planned month's fact. */
 export type ItemSales = { item: string; revenue: number; qty: number; actual?: number };
 /** `share` is of the whole store, `parentShare` of the group one level up (of the store for top groups). */
-export type GroupNode = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number; plan: number; actual: number };
+export type GroupNode = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number;
+  /** Part of the plan of the group one level up. Differs from `parentShare` for items: only active ones are planned. */
+  planShare: number; plan: number; actual: number };
 
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 export const NO_GROUP = "__no_group__";
+
+/**
+ * A group is split between its active items only while they make at least this part of its sales. Below it the
+ * normative stock is simply not filled in (draught beer of the brewery) and a few items would get the whole plan.
+ */
+export const MIN_ACTIVE_SHARE = 0.1;
 
 /** Outermost catalog group of an item; null when it has none. */
 export function topGroup(catalog: ReadonlyMap<string, CatalogEntry>, item: string): string | null {
@@ -18,7 +26,11 @@ export function topGroup(catalog: ReadonlyMap<string, CatalogEntry>, item: strin
   return top;
 }
 
-export function buildGroupTree(catalog: ReadonlyMap<string, CatalogEntry>, sales: readonly ItemSales[], plan: number): GroupNode[] {
+/**
+ * Groups keep their share of sales. The plan of a group's own items goes to the `active` ones (with normative stock) in
+ * proportion to their sales; null plans every item.
+ */
+export function buildGroupTree(catalog: ReadonlyMap<string, CatalogEntry>, sales: readonly ItemSales[], plan: number, active: { has(item: string): boolean } | null = null): GroupNode[] {
   const total = sales.reduce((sum, s) => sum + s.revenue, 0);
   type Node = { key: string; name: string; folder: boolean; revenue: number; qty: number; actual: number; children: Map<string, Node> };
   const root: Node = { key: "", name: "", folder: true, revenue: 0, qty: 0, actual: 0, children: new Map() };
@@ -46,14 +58,20 @@ export function buildGroupTree(catalog: ReadonlyMap<string, CatalogEntry>, sales
     add(leaf, sale);
   }
   const out: GroupNode[] = [];
-  const walk = (parent: Node, depth: number, parentRevenue: number) => {
+  const walk = (parent: Node, depth: number, parentRevenue: number, parentPlan: number) => {
     const children = [...parent.children.values()].sort((a, b) => b.revenue - a.revenue || b.actual - a.actual || a.name.localeCompare(b.name, "ru"));
+    const own = children.filter((c) => !c.folder);
+    const sold = own.reduce((sum, c) => sum + c.revenue, 0);
+    const planned = active ? own.reduce((sum, c) => active.has(c.key) ? sum + c.revenue : sum, 0) : sold;
+    const scale = planned > 0 && planned >= sold * MIN_ACTIVE_SHARE ? sold / planned : 0;
     for (const child of children) {
+      const parentShare = parentRevenue > 0 ? child.revenue / parentRevenue : 0;
+      const planShare = child.folder ? parentShare : !active || active.has(child.key) ? parentShare * scale : 0;
       const share = total > 0 ? child.revenue / total : 0;
-      out.push({ key: child.key, name: child.name, depth, folder: child.folder, revenue: child.revenue, qty: child.qty, share, parentShare: parentRevenue > 0 ? child.revenue / parentRevenue : 0, plan: plan * share, actual: child.actual });
-      walk(child, depth + 1, child.revenue);
+      out.push({ key: child.key, name: child.name, depth, folder: child.folder, revenue: child.revenue, qty: child.qty, share, parentShare, planShare, plan: parentPlan * planShare, actual: child.actual });
+      walk(child, depth + 1, child.revenue, parentPlan * planShare);
     }
   };
-  walk(root, 0, total);
+  walk(root, 0, total, plan);
   return out;
 }

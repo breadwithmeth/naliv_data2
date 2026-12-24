@@ -27,6 +27,7 @@ export type NetworkPlan = {
   stores: Map<string, { sales: number; shareExact: number; share: number; plan: number }>;
 };
 
+/** `sales` holds the like-for-like stores only: new ones are planned apart and do not raise the base. */
 export function networkPlan(sales: MonthlySales, windowMonths: string[], growth: number): NetworkPlan {
   const totals = new Map([...sales].map(([store, byMonth]) => [store, sum(windowMonths.map((m) => byMonth.get(m) ?? 0))]));
   const windowSales = sum(totals.values());
