@@ -6,6 +6,7 @@ import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/ne
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 import { checksYears } from "../src/services/sales-plan/checks.js";
 import { networkCoefficient, newStorePlans } from "../src/services/sales-plan/new-stores.js";
+import { hallReport } from "../src/services/sales-plan/hall.js";
 import { derivedPlan } from "../src/services/sales-plan/derived.js";
 import { yearPlans } from "../src/services/sales-plan/year.js";
 import { orderDaysOf } from "../src/services/sales-plan/order-days.js";
@@ -250,4 +251,13 @@ test("a new store is planned from the previous month and the coefficient", () =>
   assert.equal(plan(early, "ramp"), 363);
   const finished = newStorePlans({ ...base, month: "2026-12", daily: new Map([["ramp", daysOf("2026-11", 1, 30, 10)]]) }).get("ramp")!;
   assert.ok(finished.plan !== null && !finished.projected && Math.abs(finished.plan - 330) < 1e-9);
+});
+
+test("plan and fact without the call center: orders leave both sides", () => {
+  const day = (n: number, plan: number, actual: number | null) => ({ date: `2026-12-0${n}`, day: n, plan, actual });
+  const hall = hallReport([{ key: "a", name: "A", plan: 100, days: [day(1, 40, 50), day(2, 60, null)] }, { key: "none", name: "B", plan: 0, days: [day(1, 0, 10), day(2, 0, null)] }],
+    new Map([["a", 25]]), new Map([["a", new Map([[1, 20]])]]));
+  assert.deepEqual(hall.stores[0], { key: "a", name: "A", plan: 100, callPlan: 25, hallPlan: 75, planToDate: 30, actual: 30, callActual: 20 });
+  assert.deepEqual([hall.stores[1]!.hallPlan, hall.stores[1]!.actual], [0, 10]);
+  assert.deepEqual(hall.days, [{ date: "2026-12-01", plan: 30, actual: 40 }, { date: "2026-12-02", plan: 45, actual: null }]);
 });

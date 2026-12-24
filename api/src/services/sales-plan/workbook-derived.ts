@@ -1,7 +1,7 @@
 // Plan of receipts and the call center sheet.
 import type ExcelJS from "exceljs";
 import type { NamedPlan, SalesPlanReport } from "./build.js";
-import { bold, formula, grid, header, money, percent, share100 } from "./workbook-style.js";
+import { bold, col, formula, grid, header, money, percent, share100 } from "./workbook-style.js";
 import { addYears } from "./workbook-years.js";
 
 const percent1 = "0.0%";
@@ -44,7 +44,37 @@ export function addChecksPlan(workbook: ExcelJS.Workbook, report: SalesPlanRepor
 export function addCallCenter(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
   if (!report.callCenter) return;
   const sheet = workbook.addWorksheet("Колл-центр", { views: [{ state: "frozen", xSplit: 1 }] });
-  sheet.addRow([`Заказы покупателей по ${report.callCenter.through ?? ""}. Они оплачены чеками магазинов и уже входят в план магазинов.`]);
+  sheet.addRow([`Оплаченные заказы покупателей по ${report.callCenter.through ?? ""}. Это чеки магазинов: они уже входят в план магазинов.`]);
   addDerivedPlan(sheet, report, report.callCenter.plan, `План заказов на ${report.month}, тг`, false);
   addYears(sheet, "Заказы", report.callCenter.years);
+}
+
+/** Stores without the call center: plan, and fact once the month has one. */
+export function addHall(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
+  const { hall, factThrough: through } = report;
+  if (!hall?.stores.length) return;
+  const sheet = workbook.addWorksheet("План-факт без колл-центра", { views: [{ state: "frozen", ySplit: 1, xSplit: 1 }] });
+  const heads = ["магазин", "план магазина", "из него колл-центр", "план без колл-центра", ...(through ? [`план без колл-центра по ${through}`, `факт магазина по ${through}`, "из него колл-центр", "факт без колл-центра", "отклонение", "выполнение"] : [])];
+  header(sheet.addRow(heads), heads.length, 48);
+  const add = (values: ExcelJS.CellValue[]) => { const row = sheet.addRow(values); grid(row, heads.length, money); if (through) row.getCell(10).numFmt = percent1; return row; };
+  /** Hall fact, deviation and completion from columns E–G of row `r`. */
+  const compared = (r: number, plan: number, actual: number) => [formula(`F${r}-G${r}`, actual), formula(`H${r}-E${r}`, actual - plan), plan > 0 ? formula(`H${r}/E${r}`, actual / plan) : ""];
+  for (const s of hall.stores) {
+    const r = sheet.rowCount + 1, plan = s.planToDate ?? 0, actual = s.actual ?? 0, call = s.callActual ?? 0;
+    add([s.name, s.plan, s.callPlan, formula(`B${r}-C${r}`, s.hallPlan), ...(through ? [plan, actual + call, call, ...compared(r, plan, actual)] : [])]);
+  }
+  const last = sheet.rowCount, r = last + 1, sum = (pick: (s: NonNullable<SalesPlanReport["hall"]>["stores"][number]) => number | null) => hall.stores.reduce((a, s) => a + (pick(s) ?? 0), 0);
+  const total = (c: number, value: number) => formula(`SUM(${col(c)}2:${col(c)}${last})`, value);
+  add(["Итого", total(2, sum((s) => s.plan)), total(3, sum((s) => s.callPlan)), total(4, sum((s) => s.hallPlan)),
+    ...(through ? [total(5, sum((s) => s.planToDate)), total(6, sum((s) => (s.actual ?? 0) + (s.callActual ?? 0))), total(7, sum((s) => s.callActual)), ...compared(r, sum((s) => s.planToDate), sum((s) => s.actual))] : [])]).font = bold;
+  if (through) {
+    sheet.addRow([]);
+    header(sheet.addRow(["вся сеть без колл-центра по дням", "план", "факт", "отклонение", "выполнение"]), 5, 20);
+    for (const d of hall.days) {
+      if (d.actual === null) continue;
+      const n = sheet.rowCount + 1, row = sheet.addRow([d.date, d.plan, d.actual, formula(`C${n}-B${n}`, d.actual - d.plan), d.plan > 0 ? formula(`C${n}/B${n}`, d.actual / d.plan) : ""]);
+      grid(row, 5, money); row.getCell(5).numFmt = percent1;
+    }
+  }
+  [58, 18, 18, 18, 18, 18, 18, 18, 18, 13].forEach((width, i) => { sheet.getColumn(i + 1).width = width; });
 }

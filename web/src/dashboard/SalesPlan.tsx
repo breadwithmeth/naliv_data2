@@ -130,7 +130,7 @@ export function SalesPlan() {
         {store && tab === "groups" ? <GroupsSheet key={store.key} store={store} report={report} /> : null}
         {store && tab === "purchase" ? store.purchase && store.purchaseYear ? <PurchaseSheet key={store.key} store={store} month={report.month} period={report.purchasePeriod} mode={purchaseMode} onMode={setPurchaseMode} /> : waiting : null}
         {tab === "calls" ? report.callCenter ? <>
-          <p className="context-note">Заказы покупателей из 1С по {report.callCenter.through}: проведённые и не отменённые. Они оплачены чеками магазинов, поэтому этот план — часть плана магазинов, а не добавка к нему. Доля агрегаторов: {percent(report.callCenter.aggregatorShare)}.</p>
+          <p className="context-note">Оплаченные заказы покупателей из 1С по {report.callCenter.through}: чеки, пробитые по заказам. Они входят в продажи магазинов, поэтому этот план — часть плана магазинов, а не добавка к нему. Доля агрегаторов: {percent(report.callCenter.aggregatorShare)}.</p>
           <DerivedPlanSheet report={report} plan={report.callCenter.plan} kind="orders" /><SalesSheet years={report.callCenter.years} title="Заказы" />
         </> : <p className="context-note">Заказы покупателей ещё не загружены из 1С.</p> : null}
       </> : null}

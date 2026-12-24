@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { config } from "../../config.js";
 import { prisma } from "../../prisma.js";
 import { createMemo } from "./memo.js";
-import { FLAGS_TABLE, ORDERS_TABLE } from "./onec-extras.js";
+import { FLAGS_TABLE, ORDER_CHECKS_TABLE, ORDERS_TABLE } from "./onec-extras.js";
 import type { OrderDay } from "./order-days.js";
 
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
@@ -203,4 +203,18 @@ export async function orderDays([from, to]: DateRange): Promise<OrderDay[] | nul
   return prisma.$queryRaw<OrderDay[]>`
     select to_char(day, 'YYYY-MM-DD') as day, coalesce(nullif(magazin_key, '00000000-0000-0000-0000-000000000000'), 'none') as store, agregator as aggregator, orders, amount::float8 as amount
     from ${table(config.LEGACY_SCHEMA, ORDERS_TABLE)} where day >= ${from}::date and day < ${to}::date`;
+}
+
+/** Receipts of customer orders by day and store of the retail report that holds them, so they are part of the same day's sales. Null until loaded from 1C. */
+export async function orderChecks([from, to]: DateRange): Promise<{ store: string; day: string; checks: number; amount: number }[] | null> {
+  if (!await extraTable(ORDER_CHECKS_TABLE)) return null;
+  const { legacy, liveFrom } = await layout();
+  const reports = (schema: string, extra: Prisma.Sql) => Prisma.sql`
+    select ref_key, coalesce(nullif(magazin_key, ''), 'none') as store, to_char(date, 'YYYY-MM-DD') as day
+    from ${table(schema, "document_otchet_o_roznichnyh_prodazhah")}
+    where posted is true and deletion_mark is not true and date >= ${from}::timestamp and date < ${to}::timestamp ${extra}`;
+  const parts = [reports(config.PGSCHEMA, liveFrom ? Prisma.sql`and date >= ${liveFrom}::timestamp` : Prisma.empty)];
+  if (legacy && liveFrom) parts.push(reports(config.LEGACY_SCHEMA, Prisma.sql`and date < ${liveFrom}::timestamp`));
+  return prisma.$queryRaw`select r.store, r.day, sum(c.checks)::int as checks, sum(c.amount)::float8 as amount
+    from (${Prisma.join(parts, " union all ")}) r join ${table(config.LEGACY_SCHEMA, ORDER_CHECKS_TABLE)} c on c.otchet_key = r.ref_key group by r.store, r.day`;
 }
