@@ -14,6 +14,8 @@ export type ChecksView = {
   total: Row; lfl: Row;
   /** LFL against the previous year, same months. */
   countGrowth: number | null; averageGrowth: number | null;
+  /** The same per month; null for the first year. */
+  monthlyGrowth: { counts: (number | null)[]; averages: (number | null)[] } | null;
 };
 export type ChecksYear = { year: number; months: string[]; actual: ChecksView; workbook: ChecksView };
 
@@ -50,7 +52,8 @@ export function checksYears(checks: MonthlyChecks, through: string): ChecksYear[
     const before = first ? null : row((m) => present(keys.filter((k) => workbook || cell(k, m) !== null).map((k) => cell(k, addMonths(m, -12)))));
     return {
       stores: keys.map((key) => ({ key, ...row((m) => present([cell(key, m)])) })).filter((s) => s.count > 0).sort((a, b) => b.count - a.count),
-      total, lfl, countGrowth: before && growth(lfl.count, before.count), averageGrowth: before && growth(lfl.average, before.average)
+      total, lfl, countGrowth: before && growth(lfl.count, before.count), averageGrowth: before && growth(lfl.average, before.average),
+      monthlyGrowth: before && { counts: months.map((_, i) => growth(lfl.counts[i]! || null, before.counts[i]!)), averages: months.map((_, i) => growth(lfl.averages[i]!, before.averages[i]!)) }
     };
   };
   return [last - 2, last - 1, last].map((year) => { const months = monthsOf(year); return { year, months, actual: view(year, months, false), workbook: view(year, months, true) }; });

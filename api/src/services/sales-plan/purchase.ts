@@ -1,7 +1,7 @@
 // Purchase plan and gross profit by item (sheet "Лист3" of the workbook):
 //   group plan x item's share of the group's sold pieces -> money -> whole pieces at the retail price -> sales, purchase, profit.
 import type { CatalogEntry } from "./tree.js";
-import { MIN_ACTIVE_SHARE, NO_GROUP, topGroup } from "./tree.js";
+import { NO_GROUP, topGroup } from "./tree.js";
 
 export type ItemPrices = { buy: number | null; retail: number | null };
 export type PurchaseItem = {
@@ -10,16 +10,16 @@ export type PurchaseItem = {
   sales: number; cost: number; profit: number; normative: number | null;
 };
 export type PurchaseGroup = { key: string; name: string; plan: number; sales: number; cost: number; profit: number; /** Items sold but left out: no retail or purchase price. */ unpriced: number; unpricedTarget: number;
-  /** Items sold but not planned: no normative stock. */ inactive: number };
+  /** Items sold but not planned: no "Нормативный запас" checkbox. */ inactive: number };
 export type PurchasePlan = { groups: PurchaseGroup[]; items: PurchaseItem[]; sales: number; cost: number; profit: number };
 
 /** Whole pieces; a plan below half a piece stays a fraction, as in the workbook, so rare expensive items do not inflate the total. */
 export const planUnits = (target: number, retail: number) => Math.round(target / retail) || target / retail;
 
-/** Only items with normative stock are planned; `normative` is null when the store has no such column in 1C, then all are. */
+/** Only `active` items (with the "Нормативный запас" checkbox) are planned, null plans all; `normative` is shown next to them. */
 export function purchasePlan(
   catalog: ReadonlyMap<string, CatalogEntry>, groupPlans: readonly { key: string; name: string; plan: number }[],
-  sold: ReadonlyMap<string, number>, prices: ReadonlyMap<string, ItemPrices>, normative: ReadonlyMap<string, number> | null
+  sold: ReadonlyMap<string, number>, prices: ReadonlyMap<string, ItemPrices>, active: { has(item: string): boolean } | null, normative: ReadonlyMap<string, number> | null
 ): PurchasePlan {
   const byGroup = new Map<string, [string, number][]>();
   for (const [item, qty] of sold) {
@@ -31,10 +31,9 @@ export function purchasePlan(
   const groups = groupPlans.filter((g) => g.plan > 0).map((group): PurchaseGroup => {
     const sums = (list: readonly [string, number][]) => list.reduce((sum, [, qty]) => sum + qty, 0);
     const all = byGroup.get(group.key) ?? [];
-    const active = normative ? all.filter(([key]) => normative.has(key)) : all;
-    const list = sums(active) >= sums(all) * MIN_ACTIVE_SHARE ? active : [];
+    const list = all.filter(([key]) => !active || active.has(key));
     const total = sums(list);
-    const out: PurchaseGroup = { ...group, sales: 0, cost: 0, profit: 0, unpriced: 0, unpricedTarget: 0, inactive: all.length - active.length };
+    const out: PurchaseGroup = { ...group, sales: 0, cost: 0, profit: 0, unpriced: 0, unpricedTarget: 0, inactive: all.length - list.length };
     for (const [key, qty] of list.sort((a, b) => b[1] - a[1])) {
       const share = qty / total, target = group.plan * share;
       const { buy, retail } = prices.get(key) ?? { buy: null, retail: null };
@@ -52,6 +51,9 @@ export function purchasePlan(
   return { groups, items, sales: sum((g) => g.sales), cost: sum((g) => g.cost), profit: sum((g) => g.profit) };
 }
 
+/** Normative stock of Маркса 7: loaded apart from the synced catalog. */
+export const MARKSA_COLUMN = "normativnyy_zapas_karaganda_marksa";
+
 /** Catalog column with the store's normative stock, by address; null when 1C has none. */
 export function normativeColumn(storeName: string): string | null {
   const name = storeName.toLowerCase();
@@ -59,7 +61,8 @@ export function normativeColumn(storeName: string): string | null {
     [/анет-баба/, "normativnyy_zapas_astana"], [/бекхожина/, "normativnyy_zapas_usolka"], [/сатпаева/, "normativnyy_zapas_satpaeva"],
     [/горького/, "normativnyy_zapas_gorkogo"], [/толстого/, "normativnyy_zapas_tolstogo"], [/шахтеров/, "normativnyy_zapas_karaganda_shahter"],
     [/пивоварня/, "normativnyy_zapas_karagandinskiy_pivzavod"], [/бухар жырау/, "normativnyy_zapas_karaganda_buhar_zhyrau"],
-    [/мира 104/, "normativnyy_zapas_temirtau_mira104"], [/мира 86/, "normativnyy_zapas_temirtau_mira86"], [/гоголя 57/, "normativnyy_zapas_karaganda"]
+    [/мира 104/, "normativnyy_zapas_temirtau_mira104"], [/мира 86/, "normativnyy_zapas_temirtau_mira86"], [/гоголя 57/, "normativnyy_zapas_karaganda"],
+    [/маркса/, MARKSA_COLUMN]
   ];
   return columns.find(([pattern]) => pattern.test(name))?.[1] ?? null;
 }

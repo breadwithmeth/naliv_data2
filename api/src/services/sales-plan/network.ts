@@ -52,6 +52,8 @@ export type LflYear = {
   lfl: number[]; lflTotal: number;
   /** Month-over-month change of the LFL row ("кэф"). */
   change: (number | null)[];
+  /** Per month: the LFL row against the same stores a year earlier; nulls for the first year. */
+  yearChange: (number | null)[];
   /** Total against the same months of the previous year. */
   totalGrowth: number | null;
   /** Workbook figure: this year's LFL row against the previous year's LFL row. The two rows may hold different stores. */
@@ -60,10 +62,11 @@ export type LflYear = {
   comparableGrowth: number | null;
 };
 
-export function lflYears(sales: MonthlySales, through: string): LflYear[] {
+/** Three years up to `through`, or from `firstYear` on. */
+export function lflYears(sales: MonthlySales, through: string, firstYear = 0): LflYear[] {
   const last = Number(through.slice(0, 4));
   const years: LflYear[] = [];
-  for (const year of [last - 2, last - 1, last]) {
+  for (const year of [last - 2, last - 1, last].filter((y) => y >= firstYear)) {
     const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`).filter((m) => m <= through);
     const previous = years.at(-1);
     const at = (store: string, month: string) => sales.get(store)?.get(month) ?? 0;
@@ -82,6 +85,7 @@ export function lflYears(sales: MonthlySales, through: string): LflYear[] {
       }).filter((s) => s.total > 0).sort((a, b) => b.total - a.total),
       totals, total, lfl, lflTotal,
       change: lfl.map((v, i) => i && lfl[i - 1]! > 0 ? v / lfl[i - 1]! - 1 : null),
+      yearChange: months.map((m, i) => previous ? ratio(lfl[i]!, sum([...sales.keys()].filter((s) => at(s, m) > 0).map((s) => at(s, addMonths(m, -12))))) : null),
       totalGrowth: previous ? ratio(total, sum(sameMonths(previous.totals))) : null,
       lflGrowth: previous ? ratio(lflTotal, sum(sameMonths(previous.lfl))) : null,
       comparableGrowth: previous ? ratio(lflTotal, sum(months.flatMap((m) => [...sales.keys()].filter((s) => at(s, m) > 0).map((s) => at(s, addMonths(m, -12)))))) : null
