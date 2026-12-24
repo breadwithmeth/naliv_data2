@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { config } from "../../config.js";
 import { prisma } from "../../prisma.js";
 import { createMemo } from "./memo.js";
+import { FLAGS_TABLE, ORDERS_TABLE } from "./onec-extras.js";
+import type { OrderDay } from "./order-days.js";
 
 const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
 const table = (schema: string, name: string) => Prisma.raw(`${quote(schema)}.${quote(name)}`);
@@ -119,12 +121,12 @@ export const monthlyChecks = memo(async (from: string, to: string): Promise<{ st
     from amounts group by store, month`);
 });
 
-/** Pieces of every item sold per store over a long period, for the purchase plan. One row per store: item keys are long and rows are many. */
-export const soldItems = memo(async (from: string, to: string): Promise<{ store: string; item: string; qty: number }[]> => {
+/** Pieces and sales of every item sold per store over a long period, for the purchase plan. One row per store: item keys are long and rows are many. */
+export const soldItems = memo(async (from: string, to: string): Promise<{ store: string; item: string; qty: number; revenue: number }[]> => {
   const rows = await withMemory<{ store: string; items: string }[]>(Prisma.sql`
-    with lines as (${await linesSql([[from, to]])}), sold as (select store, item, sum(qty) as qty from lines where item is not null group by store, item)
-    select store, string_agg(item || '=' || qty, ';') as items from sold where qty is not null group by store`);
-  return rows.flatMap(({ store, items }) => pairs(items).map(([item, qty]) => ({ store, item, qty })));
+    with lines as (${await linesSql([[from, to]])}), sold as (select store, item, sum(qty) as qty, sum(revenue) as revenue from lines where item is not null group by store, item)
+    select store, string_agg(item || '=' || qty || '=' || round(coalesce(revenue, 0)::numeric), ';') as items from sold where qty is not null group by store`);
+  return rows.flatMap(({ store, items }) => items.split(";").map((text) => { const [item, qty, revenue] = text.split("="); return { store, item: item!, qty: Number(qty), revenue: Number(revenue) }; }));
 });
 
 /** Pieces sold per store and month over the years of the sales table; the document header has no pieces, so all lines are read. */
@@ -181,4 +183,24 @@ export async function normatives(columns: readonly string[]): Promise<Map<string
     select ref_key as item, ${Prisma.join(columns.map((c) => Prisma.raw(`${quote(c)}::float8 as ${quote(c)}`)))} from ${table(config.PGSCHEMA, "catalog_nomenklatura")} where is_folder is not true`;
   for (const row of rows) for (const c of columns) if (row[c]) result.get(c)!.set(String(row.item), Number(row[c]));
   return result;
+}
+
+const extraTable = async (name: string) => config.LEGACY_SCHEMA !== "" && (await prisma.$queryRaw<unknown[]>`
+  select 1 from information_schema.tables where table_schema = ${config.LEGACY_SCHEMA} and table_name = ${name}`).length > 0;
+
+/** Items with the "Нормативный запас" checkbox, and the normative stock of Маркса 7, which the synced catalog lacks. Null until loaded from 1C. */
+export async function normativeFlags(): Promise<{ flagged: Set<string>; marksa: Map<string, number> } | null> {
+  if (!await extraTable(FLAGS_TABLE)) return null;
+  const rows = await prisma.$queryRaw<{ item: string; flag: boolean; marksa: number | null }[]>`
+    select ref_key as item, normativnyy_zapas as flag, normativnyy_zapas_karaganda_marksa::float8 as marksa from ${table(config.LEGACY_SCHEMA, FLAGS_TABLE)}`;
+  const flagged = new Set(rows.filter((row) => row.flag).map((row) => row.item));
+  return flagged.size ? { flagged, marksa: new Map(rows.flatMap((row) => row.marksa ? [[row.item, row.marksa] as const] : [])) } : null;
+}
+
+/** Customer orders per day and store; null until loaded from 1C. */
+export async function orderDays([from, to]: DateRange): Promise<OrderDay[] | null> {
+  if (!await extraTable(ORDERS_TABLE)) return null;
+  return prisma.$queryRaw<OrderDay[]>`
+    select to_char(day, 'YYYY-MM-DD') as day, coalesce(nullif(magazin_key, '00000000-0000-0000-0000-000000000000'), 'none') as store, agregator as aggregator, orders, amount::float8 as amount
+    from ${table(config.LEGACY_SCHEMA, ORDERS_TABLE)} where day >= ${from}::date and day < ${to}::date`;
 }

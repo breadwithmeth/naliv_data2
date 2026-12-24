@@ -1342,3 +1342,12 @@ Verification of this handbook/explanation pass:
 - Verification used read-only exported data and connection-local temporary
   application tables. No production deployment, backfill, source correction,
   remote `.env` mutation, or accounting-policy cutover was performed.
+
+## Sales plan: data loaded apart from the regular 1C sync
+
+The sales plan needs two things the regular sync does not load: the "Нормативный запас" checkbox of items (only
+these items get group shares, a plan and a purchase plan) and customer orders ("Заказ покупателя", the call center).
+With `CURRENT_RETAIL_ODATA_URL`, `CURRENT_RETAIL_ODATA_USER` and `CURRENT_RETAIL_ODATA_PASSWORD` set, the API reads
+them from the current 1C on start and then every hour into two tables of `LEGACY_SCHEMA`:
+`nomenklatura_normativnyy_zapas` and `zakazy_pokupateley_po_dnyam` (daily totals per store, no customer data).
+Without these variables the last loaded copy is used; it is not refreshed.

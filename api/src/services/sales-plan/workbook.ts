@@ -2,6 +2,7 @@ import ExcelJS from "exceljs";
 import type { Writable } from "node:stream";
 import type { SalesPlanReport } from "./build.js";
 import { addDays } from "./workbook-days.js";
+import { addCallCenter, addChecksPlan } from "./workbook-derived.js";
 import { addChecks, addSales } from "./workbook-years.js";
 import { bold, border, col, formula, grid, header, money, percent, share100 } from "./workbook-style.js";
 
@@ -16,10 +17,13 @@ export async function writeSalesPlanWorkbook(report: SalesPlanReport, output: Wr
   addPlan(workbook, report);
   addPlanFact(workbook, report);
   addSales(workbook, report);
+  addChecksPlan(workbook, report);
   if (report.checks) { addChecks(workbook, report.checks, "workbook"); addChecks(workbook, report.checks, "actual"); }
   addDays(workbook, report);
   addGroups(workbook, report);
-  addPurchase(workbook, report);
+  addPurchase(workbook, report, "month");
+  addPurchase(workbook, report, "year");
+  addCallCenter(workbook, report);
   await workbook.xlsx.write(output);
 }
 
@@ -72,45 +76,45 @@ function addPlanFact(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
 
 function addGroups(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
   const sheet = workbook.addWorksheet("Доли по группам", { views: [{ state: "frozen", ySplit: 1 }], properties: { outlineLevelRow: 6 } });
-  const heads = ["Номенклатура", "Количество товаров", "Сумма продаж", "Доля в вышестоящей группе", "Доля в плане группы (товары с нормативом)", "План", ...(report.factThrough ? [`Факт по ${report.factThrough}`] : [])];
+  const heads = ["Номенклатура", "Количество товаров", "Сумма продаж", "Доля в вышестоящей группе", "План", ...(report.factThrough ? [`Факт по ${report.factThrough}`] : [])];
   header(sheet.addRow(heads), heads.length, 32);
-  const formats = [undefined, "#,##0.000", money, "0.0000", "0.0000", money, money];
+  const formats = [undefined, "#,##0.000", money, "0.0000", money, money];
   for (const s of report.stores) {
     if (!s.groups.length) continue;
     const top = s.groups.filter((g) => g.depth === 0);
     const line = (values: (string | number)[]) => { const row = sheet.addRow(values); for (let c = 1; c <= heads.length; c++) { const cell = row.getCell(c); cell.border = border; const f = formats[c - 1]; if (f) cell.numFmt = f; } return row; };
-    line([`${s.name} (продажи ${s.groupPeriod.from} – ${s.groupPeriod.to})`, sum(top.map((g) => g.qty)), sum(top.map((g) => g.revenue)), 1, 1, s.plan, ...(report.factThrough ? [s.fact?.actual ?? ""] : [])]).font = bold;
+    line([`${s.name} (продажи ${s.groupPeriod.from} – ${s.groupPeriod.to})`, sum(top.map((g) => g.qty)), sum(top.map((g) => g.revenue)), 1, s.plan, ...(report.factThrough ? [s.fact?.actual ?? ""] : [])]).font = bold;
     // Shares and plans are formulas over the row of the group one level up, as in the workbook.
     const parents = [sheet.rowCount];
     for (const g of s.groups) {
       const parent = parents[g.depth]!, r = sheet.rowCount + 1;
-      const row = line([g.name, g.qty, g.revenue, "", "", "", ...(report.factThrough ? [g.actual] : [])]);
+      const row = line([g.name, g.qty, g.revenue, "", "", ...(report.factThrough ? [g.actual] : [])]);
       row.getCell(4).value = g.parentShare ? formula(`C${r}/C${parent}`, g.parentShare) : 0;
-      row.getCell(5).value = g.folder ? formula(`D${r}`, g.planShare) : g.planShare;
-      row.getCell(6).value = g.plan ? formula(`F${parent}*E${r}`, g.plan) : 0;
+      row.getCell(5).value = g.plan ? formula(`E${parent}*D${r}`, g.plan) : 0;
       row.getCell(1).alignment = { indent: Math.min(g.depth + 1, 8) };
       row.outlineLevel = Math.min(g.depth + 1, 7);
       if (g.folder) row.font = bold;
       parents[g.depth + 1] = r;
     }
+    if (s.unplanned) line([`Без галочки «Нормативный запас» (${s.unplanned.items}), не в плане`, s.unplanned.qty, s.unplanned.revenue, "", "", ...(report.factThrough ? [s.unplanned.actual] : [])]).outlineLevel = 1;
   }
-  [70, 16, 18, 16, 20, 16, 18].forEach((width, i) => { sheet.getColumn(i + 1).width = width; });
+  [70, 16, 18, 16, 16, 18].forEach((width, i) => { sheet.getColumn(i + 1).width = width; });
 }
 
-function addPurchase(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
+function addPurchase(workbook: ExcelJS.Workbook, report: SalesPlanReport, mode: "month" | "year") {
   if (!report.stores.some((s) => s.purchase)) return;
-  const sheet = workbook.addWorksheet("Закуп", { views: [{ state: "frozen", ySplit: 1 }], properties: { outlineLevelRow: 2 } });
+  const sheet = workbook.addWorksheet(mode === "year" ? `Закуп на ${report.month.slice(0, 4)} год` : "Закуп", { views: [{ state: "frozen", ySplit: 1 }], properties: { outlineLevelRow: 2 } });
   const heads = ["Номенклатура", `продажи шт ${report.purchasePeriod.from} – ${report.purchasePeriod.to}`, "доля продаж", "Нормативный запас", "Цена закуп", "Розничная цена", "план, тг", "план, шт", "план продаж", "план закуп", "валовая прибыль"];
   header(sheet.addRow(heads), heads.length, 48);
   const formats = [undefined, "#,##0.##", "0.0000", "0", money, money, money, "#,##0.##", money, money, money];
   const line = (values: ExcelJS.CellValue[]) => { const row = sheet.addRow(values); for (let c = 1; c <= heads.length; c++) { const cell = row.getCell(c); cell.border = border; const f = formats[c - 1]; if (f) cell.numFmt = f; } return row; };
   for (const s of report.stores) {
-    const p = s.purchase;
+    const p = mode === "year" ? s.purchaseYear : s.purchase;
     if (!p?.groups.length) continue;
-    line([s.name, sum(p.items.map((i) => i.sold)), "", "", "", "", s.plan, "", p.sales, p.cost, p.profit]).font = bold;
+    line([s.name, sum(p.items.map((i) => i.sold)), "", "", "", "", mode === "year" ? s.yearPlan.total : s.plan, "", p.sales, p.cost, p.profit]).font = bold;
     for (const g of p.groups) {
       const items = p.items.filter((i) => i.group === g.key);
-      const head = line([`${g.name}${g.inactive ? ` (без норматива: ${g.inactive})` : ""}${g.unpriced ? ` (без цены: ${g.unpriced})` : ""}`, sum(items.map((i) => i.sold)), items.length ? 1 : "", "", "", "", g.plan, "", g.sales, g.cost, g.profit]);
+      const head = line([`${g.name}${g.inactive ? ` (без галочки норматива: ${g.inactive})` : ""}${g.unpriced ? ` (без цены: ${g.unpriced})` : ""}`, sum(items.map((i) => i.sold)), items.length ? 1 : "", "", "", "", g.plan, "", g.sales, g.cost, g.profit]);
       head.font = bold; head.outlineLevel = 1; head.getCell(1).alignment = { indent: 1 };
       const top = head.number;
       for (const i of items) {

@@ -27,17 +27,18 @@ function Pairs({ months, cells, outside }: { months: string[]; cells: (i: number
   return <>{months.map((m, i) => { const [a, b] = cells(i); const name = outside?.(i) ? "outside-lfl" : undefined; return <Fragment key={m}><td className={name ?? "sheet-qty"}>{a}</td><td className={name}>{b}</td></Fragment>; })}</>;
 }
 
-export function SalesSheet({ years }: { years: SalesPlanLflYear[] }) {
+export function SalesSheet({ years, title = "Продажи" }: { years: SalesPlanLflYear[]; title?: string }) {
   return <>{years.map((year) => {
     const { months, units } = year;
     return <Fragment key={year.year}>
-      <YearTable title="Продажи" year={year.year} months={months} pair={["шт", "тг"]} totals={["итого", "доля магазина"]}>
+      <YearTable title={title} year={year.year} months={months} pair={["шт", "тг"]} totals={["итого", "доля магазина"]}>
         {year.stores.map((s) => <tr key={s.key}><th scope="row">{s.name}</th>
           <Pairs months={months} cells={(i) => [whole(s.units?.[i]), whole(s.months[i])]} outside={(i) => s.months[i]! > 0 && !s.comparable[i]} />
           <td>{whole(s.total)}</td><td>{hundredths(s.share)}</td></tr>)}
         <tr className="sheet-total"><th scope="row">Итого</th><Pairs months={months} cells={(i) => [whole(units?.totals[i]), whole(year.totals[i])]} /><td>{whole(year.total)}</td><td title="Вся сеть к тем же месяцам прошлого года, %">{hundredths(year.totalGrowth)}</td></tr>
         <tr className="sheet-total"><th scope="row">LFL итого</th><Pairs months={months} cells={(i) => [whole(units?.lfl[i]), whole(year.lfl[i])]} /><td>{whole(year.lflTotal)}</td><td title="LFL к прошлому году, %">{hundredths(year.lflGrowth)}</td></tr>
         <tr><th scope="row">кэф</th><Pairs months={months} cells={(i) => [hundredths(units ? change(units.lfl, i) : null), hundredths(year.change[i])]} /><td /><td /></tr>
+        {year.yearChange.some((v) => v !== null) ? <tr><th scope="row">LFL к {year.year - 1}, %</th><Pairs months={months} cells={(i) => ["", hundredths(year.yearChange[i])]} /><td /><td /></tr> : null}
         <tr><th scope="row">доля месяца</th><Pairs months={months} cells={(i) => ["", hundredths(year.total > 0 ? year.totals[i]! / year.total : null)]} /><td /><td /></tr>
       </YearTable>
       {year.comparableGrowth !== null ? <p className="context-note">При одинаковом составе магазинов LFL к {year.year - 1}: <strong>{hundredths(year.comparableGrowth)}%</strong>. Серым курсивом отмечены месяцы, в которых магазин не входит в LFL.</p> : null}
@@ -62,6 +63,7 @@ export function ChecksSheet({ years }: { years: SalesPlanChecksYear[] }) {
           {view.stores.map((s) => line(s.key, s.name, s))}
           {line("total", "Итого", view.total, true)}{line("lfl", "LFL итого", view.lfl, true)}
           <tr><th scope="row">кэф</th><Pairs months={months} cells={(i) => [hundredths(change(view.total.counts, i)), hundredths(change(view.total.averages, i))]} /><td /><td /></tr>
+          {view.monthlyGrowth ? <tr><th scope="row">LFL к {year.year - 1}, %</th><Pairs months={months} cells={(i) => [hundredths(view.monthlyGrowth!.counts[i]), hundredths(view.monthlyGrowth!.averages[i])]} /><td>{hundredths(view.countGrowth)}</td><td>{hundredths(view.averageGrowth)}</td></tr> : null}
         </YearTable>
         {view.countGrowth !== null ? <p className="context-note">LFL к {year.year - 1}: чеки <strong>{hundredths(view.countGrowth)}%</strong>, средний чек <strong>{hundredths(view.averageGrowth)}%</strong>.</p> : null}
       </Fragment>;

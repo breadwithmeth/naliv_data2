@@ -16,6 +16,8 @@ import { nomenclatureRouter } from "./routes/nomenclature.js";
 import { reportsRouter } from "./routes/reports.js";
 import { syncRouter } from "./routes/sync.js";
 import { turnoverRouter } from "./routes/turnover.js";
+import { businessToday } from "./lib/business-day.js";
+import { startOneCExtras } from "./services/sales-plan/onec-extras.js";
 import { ReportUnavailableError, sendReloadIncompleteError } from "./lib/http.js";
 
 const app = express();
@@ -102,4 +104,5 @@ app.use(
 
 app.listen(config.PORT, () => {
   console.log(`API listening on http://localhost:${config.PORT}`);
+  startOneCExtras(() => businessToday());
 });

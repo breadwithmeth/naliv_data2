@@ -56,7 +56,7 @@ export function odataConfig(env: NodeJS.ProcessEnv = process.env): ODataConfig {
   return { base: base.replace(/\/+$/, ""), user, password };
 }
 
-async function get(config: ODataConfig, path: string): Promise<unknown> {
+export async function odataGet(config: ODataConfig, path: string): Promise<unknown> {
   const auth = Buffer.from(`${config.user}:${config.password}`).toString("base64");
   for (let attempt = 1; ; attempt++) {
     try {
@@ -77,7 +77,7 @@ const stamp = (d: Date) => d.toISOString().slice(0, 19);
 export async function* readDocuments(config: ODataConfig, entity: string, from: Date, to: Date, page = 100): AsyncGenerator<Record<string, unknown>> {
   const filter = encodeURIComponent(`Date ge datetime'${stamp(from)}' and Date lt datetime'${stamp(to)}'`);
   for (let skip = 0; ; skip += page) {
-    const body = await get(config, `${encodeURIComponent(entity)}?$format=json&$top=${page}&$skip=${skip}&$orderby=Date%20asc,Ref_Key%20asc&$filter=${filter}`) as { value: Record<string, unknown>[] };
+    const body = await odataGet(config, `${encodeURIComponent(entity)}?$format=json&$top=${page}&$skip=${skip}&$orderby=Date%20asc,Ref_Key%20asc&$filter=${filter}`) as { value: Record<string, unknown>[] };
     yield* body.value;
     if (body.value.length < page) return;
   }

@@ -381,7 +381,7 @@ export type InventoryReport = {
   dead: InventoryItem[];
 };
 
-export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number; planShare: number; plan: number; actual: number };
+export type SalesPlanGroup = { key: string; name: string; depth: number; folder: boolean; revenue: number; qty: number; share: number; parentShare: number; plan: number; actual: number };
 export type SalesPlanFact = { actual: number; planToDate: number; deviation: number; completion: number | null };
 export type SalesPlanDay = { date: string; day: number; period: 0 | 1 | 2; periodShare: number; dayShare: number; share: number; plan: number; actual: number | null };
 export type SalesPlanPeriod = { period: 0 | 1 | 2; fromDay: number; toDay: number; share: number; plan: number; actual: number | null };
@@ -391,7 +391,9 @@ export type SalesPlanStore = {
   isNew: boolean; computedPlan: number; plan: number; planSource: "computed" | "recent" | "pace" | "manual" | "none";
   groupPeriod: { from: string; to: string };
   shareMonths: string[]; baseYears: { month: string; days: { day: number; revenue: number; qty: number }[] }[]; baseScope: "store" | "network"; fact: SalesPlanFact | null; periods: SalesPlanPeriod[]; days: SalesPlanDay[];
-  groups: SalesPlanGroup[]; purchase: SalesPlanPurchase | null; notes: string[];
+  groups: SalesPlanGroup[]; unplanned: { items: number; revenue: number; qty: number; actual: number } | null;
+  purchase: SalesPlanPurchase | null; purchaseYear: SalesPlanPurchase | null;
+  yearPlan: { year: number; months: { month: string; plan: number }[]; total: number; missing: string[]; projected: string | null }; notes: string[];
 };
 export type SalesPlanPurchaseItem = {
   key: string; name: string; group: string; sold: number; share: number; target: number;
@@ -405,6 +407,7 @@ export type SalesPlanChecksRow = { counts: number[]; averages: (number | null)[]
 export type SalesPlanChecksView = {
   stores: ({ key: string; name: string } & SalesPlanChecksRow)[]; total: SalesPlanChecksRow; lfl: SalesPlanChecksRow;
   countGrowth: number | null; averageGrowth: number | null;
+  monthlyGrowth: { counts: (number | null)[]; averages: (number | null)[] } | null;
 };
 export type SalesPlanChecksYear = { year: number; months: string[]; actual: SalesPlanChecksView; workbook: SalesPlanChecksView };
 export type SalesPlanLflYear = {
@@ -412,8 +415,12 @@ export type SalesPlanLflYear = {
   /** Pieces sold; null until the details are loaded. */
   units: { totals: number[]; lfl: number[] } | null;
   stores: { key: string; name: string; months: number[]; units: number[] | null; total: number; share: number; comparable: boolean[] }[];
-  totals: number[]; total: number; lfl: number[]; lflTotal: number; change: (number | null)[];
+  totals: number[]; total: number; lfl: number[]; lflTotal: number; change: (number | null)[]; yearChange: (number | null)[];
   totalGrowth: number | null; lflGrowth: number | null; comparableGrowth: number | null;
+};
+export type SalesPlanDerived = {
+  growth: number; windowSum: number; yearGrowth: number | null; monthShare: number; target: number; plan: number;
+  stores: { key: string; name: string; isNew: boolean; base: number; window: number; share: number; yearGrowth: number | null; plan: number | null; planToDate: number | null; actual: number | null }[];
 };
 export type SalesPlanReport = {
   month: string; daysInMonth: number; baseMonths: string[];
@@ -425,9 +432,10 @@ export type SalesPlanReport = {
     target: number; plan: number; fact: SalesPlanFact | null;
   };
   newStoreCoefficient: { year: number; value: number } | null;
-  lfl: SalesPlanLflYear[]; checks: SalesPlanChecksYear[] | null;
+  lfl: SalesPlanLflYear[]; checks: SalesPlanChecksYear[] | null; checksPlan: SalesPlanDerived | null;
+  callCenter: { through: string | null; years: SalesPlanLflYear[]; plan: SalesPlanDerived; aggregatorShare: number } | null;
   purchasePeriod: { from: string; to: string };
   totalsByDay: { date: string; plan: number; actual: number | null }[];
   stores: SalesPlanStore[];
 };
-export type SalesPlanRequest = { month: string; /** Receipts and the purchase plan too (slower). */ details?: boolean; growth?: number; plans?: Record<string, number> };
+export type SalesPlanRequest = { month: string; /** Receipts and the purchase plan too (slower). */ details?: boolean; growth?: number; /** Growth of the number of receipts; the like-for-like change by default. */ checksGrowth?: number; plans?: Record<string, number> };

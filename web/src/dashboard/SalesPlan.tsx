@@ -4,6 +4,7 @@ import { api } from "../api";
 import { DaysSheet, GroupsSheet, PurchaseSheet } from "./SalesPlanStoreSheets";
 import { PlanFactSheet } from "./SalesPlanFact";
 import { mergeManualPlans, readManualPlans, saveManualPlans, type ManualPlans } from "./manual-plans";
+import { DerivedPlanSheet } from "./SalesPlanDerived";
 import { ChecksSheet, hundredths, SalesSheet } from "./SalesPlanYears";
 import type { SalesPlanReport } from "../api";
 import { formatDecimal, formatNumber } from "../format";
@@ -16,7 +17,7 @@ const money = (value: number) => formatNumber(Math.round(value));
 const signed = (value: number) => `${value > 0 ? "+" : ""}${percent(value, 2)}`;
 
 /** Tabs are named after the sheets of the "Расчет плана продаж" workbook. */
-const tabs = [["plan", "План"], ["fact", "План-факт"], ["sales", "Продажи"], ["checks", "Чеки"], ["days", "По дням"], ["groups", "Доли по группам"], ["purchase", "Закуп"]] as const;
+const tabs = [["plan", "План"], ["fact", "План-факт"], ["sales", "Продажи"], ["checks", "Чеки"], ["days", "По дням"], ["groups", "Доли по группам"], ["purchase", "Закуп"], ["calls", "Колл-центр"]] as const;
 type Tab = (typeof tabs)[number][0];
 
 function currentMonth(): string {
@@ -33,6 +34,8 @@ function nextMonth(): string {
 export function SalesPlan() {
   const [growth, setGrowth] = useState(0.2);
   const [growthText, setGrowthText] = useState("20");
+  const [checksGrowth, setChecksGrowth] = useState<number | undefined>();
+  const [purchaseMode, setPurchaseMode] = useState<"month" | "year">("month");
   const [month, setMonth] = useState(nextMonth);
   const [overrides, setOverrides] = useState<ManualPlans>(() => readManualPlans(month));
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -45,7 +48,7 @@ export function SalesPlan() {
   useEffect(() => {
     const controller = new AbortController();
     setState((previous) => ({ status: "loading", data: previous.data }));
-    const request = { month, growth, plans: overrides };
+    const request = { month, growth, checksGrowth, plans: overrides };
     setDetails("idle");
     // The plan is shown at once; receipts and the purchase plan take longer and follow.
     void (async () => {
@@ -64,12 +67,12 @@ export function SalesPlan() {
       } catch { if (!controller.signal.aborted) setDetails("error"); }
     })();
     return () => controller.abort();
-  }, [month, growth, overrides]);
+  }, [month, growth, checksGrowth, overrides]);
 
   async function downloadExcel() {
     setDownload({ status: "loading" });
     try {
-      const result = await api.salesPlanWorkbook({ month, growth, plans: overrides });
+      const result = await api.salesPlanWorkbook({ month, growth, checksGrowth, plans: overrides });
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
       link.href = url; link.download = result.filename; document.body.appendChild(link); link.click(); link.remove();
@@ -122,10 +125,14 @@ export function SalesPlan() {
           onApply={() => applyPlans(mergeManualPlans(overrides, draft))} onReset={() => applyPlans({})} /> : null}
         {tab === "fact" ? <PlanFactSheet report={report} currentMonth={currentMonth()} onMonth={changeMonth} /> : null}
         {tab === "sales" ? <>{report.lfl.some((y) => !y.units) ? waiting : null}<SalesSheet years={report.lfl} /></> : null}
-        {tab === "checks" ? report.checks ? <ChecksSheet years={report.checks} /> : waiting : null}
+        {tab === "checks" ? report.checks && report.checksPlan ? <><DerivedPlanSheet key={report.checksPlan.growth} report={report} plan={report.checksPlan} kind="checks" onGrowth={setChecksGrowth} /><ChecksSheet years={report.checks} /></> : waiting : null}
         {store && tab === "days" ? <DaysSheet store={store} report={report} /> : null}
         {store && tab === "groups" ? <GroupsSheet key={store.key} store={store} report={report} /> : null}
-        {store && tab === "purchase" ? store.purchase ? <PurchaseSheet key={store.key} store={store} purchase={store.purchase} period={report.purchasePeriod} /> : waiting : null}
+        {store && tab === "purchase" ? store.purchase && store.purchaseYear ? <PurchaseSheet key={store.key} store={store} month={report.month} period={report.purchasePeriod} mode={purchaseMode} onMode={setPurchaseMode} /> : waiting : null}
+        {tab === "calls" ? report.callCenter ? <>
+          <p className="context-note">Заказы покупателей из 1С по {report.callCenter.through}: проведённые и не отменённые. Они оплачены чеками магазинов, поэтому этот план — часть плана магазинов, а не добавка к нему. Доля агрегаторов: {percent(report.callCenter.aggregatorShare)}.</p>
+          <DerivedPlanSheet report={report} plan={report.callCenter.plan} kind="orders" /><SalesSheet years={report.callCenter.years} title="Заказы" />
+        </> : <p className="context-note">Заказы покупателей ещё не загружены из 1С.</p> : null}
       </> : null}
     </section>
   );

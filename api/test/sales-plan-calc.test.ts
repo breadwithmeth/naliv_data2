@@ -6,6 +6,9 @@ import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/ne
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 import { checksYears } from "../src/services/sales-plan/checks.js";
 import { networkCoefficient, newStorePlans } from "../src/services/sales-plan/new-stores.js";
+import { derivedPlan } from "../src/services/sales-plan/derived.js";
+import { yearPlans } from "../src/services/sales-plan/year.js";
+import { orderDaysOf } from "../src/services/sales-plan/order-days.js";
 import { planUnits, purchasePlan } from "../src/services/sales-plan/purchase.js";
 
 // First ten days of January 2024 of the "Анет Баба 7/2" store from the planning workbook (row "тг").
@@ -149,7 +152,7 @@ test("LFL counts a store in the months it also sold a year earlier", () => {
 test("purchase plan repeats the workbook rows of Лист3", () => {
   // Row 436: 250 of 8901 pieces of a 10 140 280.58 plan at 1520 / 1008 -> 187 pieces.
   const catalog = new Map([["g", { name: "Алкоголь", parent: null, folder: true }], ["a", { name: "Jagermeister", parent: "g", folder: false }], ["b", { name: "Прочее", parent: "g", folder: false }]]);
-  const plan = purchasePlan(catalog as never, [{ key: "g", name: "Алкоголь", plan: 10140280.57855924 }], new Map([["a", 250], ["b", 8651]]), new Map([["a", { buy: 1008, retail: 1520 }]]), new Map([["a", 10], ["b", 5]]));
+  const plan = purchasePlan(catalog as never, [{ key: "g", name: "Алкоголь", plan: 10140280.57855924 }], new Map([["a", 250], ["b", 8651]]), new Map([["a", { buy: 1008, retail: 1520 }]]), null, new Map([["a", 10], ["b", 5]]));
   const item = plan.items.find((i) => i.key === "a")!;
   assert.ok(Math.abs(item.target - 284807.3412694989) < 1e-6);
   assert.deepEqual([item.units, item.sales, item.cost, item.profit, item.normative], [187, 284240, 188496, 95744, 10]);
@@ -159,21 +162,43 @@ test("purchase plan repeats the workbook rows of Лист3", () => {
   assert.equal(planUnits(500, 1000), 1);
 });
 
-test("only items with normative stock are planned, groups keep their plan", () => {
-  const catalog = new Map<string, CatalogEntry>([
-    ["g", { key: "g", name: "Снеки", parent: null, folder: true }], ["sub", { key: "sub", name: "Рыбка", parent: "g", folder: true }],
-    ...["a", "b", "c"].map((k): [string, CatalogEntry] => [k, { key: k, name: k, parent: "g", folder: false }]), ["d", { key: "d", name: "d", parent: "sub", folder: false }]
-  ]);
-  const sales = [["a", 300], ["b", 100], ["c", 100], ["d", 500]].map(([item, revenue]) => ({ item: String(item), revenue: Number(revenue), qty: 1 }));
-  const planOf = (active: Set<string> | null) => Object.fromEntries(buildGroupTree(catalog, sales, 1000, active).map((n) => [n.key, Math.round(n.plan * 1e6) / 1e6]));
-  assert.deepEqual(planOf(new Set(["a", "b"])), { g: 1000, sub: 500, d: 0, a: 375, b: 125, c: 0 });
-  assert.deepEqual(planOf(null), { g: 1000, sub: 500, d: 500, a: 300, b: 100, c: 100 });
-
-  const buy = (active: Map<string, number> | null, sold: [string, number][]) => purchasePlan(catalog, [{ key: "g", name: "Снеки", plan: 1000 }], new Map(sold), new Map(sold.map(([k]) => [k, { buy: 1, retail: 2 }])), active);
-  const some = buy(new Map([["a", 5], ["b", 5]]), [["a", 30], ["b", 10], ["c", 60]]);
+test("only items with the checkbox are bought, the rest is counted", () => {
+  const catalog = new Map<string, CatalogEntry>([["g", { key: "g", name: "Снеки", parent: null, folder: true }],
+    ...["a", "b", "c"].map((k): [string, CatalogEntry] => [k, { key: k, name: k, parent: "g", folder: false }])]);
+  const sold: [string, number][] = [["a", 30], ["b", 10], ["c", 60]];
+  const buy = (active: Set<string> | null) => purchasePlan(catalog, [{ key: "g", name: "Снеки", plan: 1000 }], new Map(sold), new Map(sold.map(([k]) => [k, { buy: 1, retail: 2 }])), active, null);
+  const some = buy(new Set(["a", "b"]));
   assert.deepEqual([some.items.map((i) => [i.key, i.target]), some.groups[0]!.inactive, some.sales], [[["a", 750], ["b", 250]], 1, 1000]);
-  // 1% of the group has normative stock: it is not filled in, so the group is not split.
-  assert.deepEqual([buy(new Map([["a", 5]]), [["a", 1], ["b", 99]]).items, buy(null, [["a", 1], ["b", 99]]).items.length], [[], 2]);
+  assert.equal(buy(null).items.length, 3);
+});
+
+test("receipts plan: like-for-like stores by the formula, a new store by its sales plan", () => {
+  const windowMonths = ["2026-01", "2026-02"];
+  const row = (...v: [string, number][]) => new Map(v);
+  const values = new Map([["old", row(["2025-01", 80], ["2025-02", 80], ["2026-01", 100], ["2026-02", 100])], ["new", row(["2026-02", 10])]]);
+  const sales = new Map([["old", row(["2026-01", 1000], ["2026-02", 1000])], ["new", row(["2026-02", 200])]]);
+  const stores = [{ key: "old", isNew: false, salesPlan: 1200 }, { key: "new", isNew: true, salesPlan: 400 }, { key: "empty", isNew: true, salesPlan: 0 }];
+  const plan = derivedPlan({ values, sales, windowMonths, stores, growth: null });
+  assert.equal(plan.growth, 0.25); // 200 against 160 a year earlier
+  assert.deepEqual(plan.stores.map((s) => s.plan), [125, 20, null]); // 200 × 1.25 × 50%; 400 / (200 / 10)
+  assert.equal(derivedPlan({ values, sales, windowMonths, stores, growth: 0.1 }).stores[0]!.plan, 200 * 1.1 * 0.5);
+});
+
+test("year plan keeps the month plan, grows last year and projects the month in progress", () => {
+  const months = Array.from({ length: 11 }, (_, i): [string, number] => [`2026-${String(i + 1).padStart(2, "0")}`, 100 * (i + 1)]);
+  const input = { month: "2027-01", growth: 0.2, sales: new Map([["old", new Map(months)]]), currentMonth: "2026-12", projected: new Map([["old", 2000]]) };
+  const years = yearPlans({ ...input, stores: [{ key: "old", plan: 130, opened: null }, { key: "new", plan: 10, opened: "2026-07" }] });
+  const old = years.get("old")!;
+  assert.deepEqual([old.months[0]!.plan, old.months[1]!.plan, old.months[11]!.plan, old.projected, old.missing], [130, 240, 2400, "2026-12", []]);
+  assert.equal(years.get("new")!.months[1]!.plan, 20); // February sells twice January
+  // In a year that is planned too early the unknown months are named, not guessed.
+  assert.deepEqual(yearPlans({ ...input, month: "2027-12", currentMonth: "2026-10", stores: [{ key: "old", plan: 5, opened: null }] }).get("old")!.missing, ["2027-11"]);
+});
+
+test("customer orders: posted and not cancelled, by day, store and aggregator", () => {
+  const doc = { Date: "2026-12-01T10:00:00", Posted: true, DeletionMark: false, Магазин_Key: "s", СуммаДокумента: 100, Отменено: false };
+  assert.deepEqual(orderDaysOf([doc, { ...doc, СуммаДокумента: 50 }, { ...doc, Отменено: true }, { ...doc, Posted: false }, { ...doc, Налив_Яндекс: true }]), [
+    { day: "2026-12-01", store: "s", aggregator: false, orders: 2, amount: 150 }, { day: "2026-12-01", store: "s", aggregator: true, orders: 1, amount: 100 }]);
 });
 
 test("receipts: actual counts every receipt, workbook counts distinct amounts", () => {

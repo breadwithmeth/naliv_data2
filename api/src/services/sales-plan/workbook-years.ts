@@ -23,9 +23,12 @@ function widths(sheet: ExcelJS.Worksheet) {
 }
 
 export function addSales(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
-  const sheet = workbook.addWorksheet("Продажи", { views: [{ state: "frozen", xSplit: 1 }] });
-  for (const year of report.lfl) {
-    yearHeader(sheet, "Продажи", year.year, ["шт", "тг"], ["итого", "доля магазина"]);
+  addYears(workbook.addWorksheet("Продажи", { views: [{ state: "frozen", xSplit: 1 }] }), "Продажи", report.lfl);
+}
+
+export function addYears(sheet: ExcelJS.Worksheet, title: string, years: SalesPlanReport["lfl"]) {
+  for (const year of years) {
+    yearHeader(sheet, title, year.year, ["шт", "тг"], ["итого", "доля магазина"]);
     const first = sheet.rowCount + 1, last = first + year.stores.length - 1, totalRow = last + 1;
     const moneyCells = (r: number) => year.months.map((_, i) => `${col(3 + 2 * i)}${r}`).join("+");
     for (const s of year.stores) {
@@ -45,6 +48,7 @@ export function addSales(workbook: ExcelJS.Workbook, report: SalesPlanReport) {
       return [year.units ? step(2 + 2 * i, year.units.lfl) : "", step(3 + 2 * i, year.lfl)];
     })]);
     grid(change, WIDTH, share100);
+    if (year.yearChange.some((v) => v !== null)) grid(sheet.addRow([`LFL к ${year.year - 1}, %`, ...byMonth((i) => ["", year.yearChange[i] === null ? "" : year.yearChange[i]! * 100])]), WIDTH, share100);
     const months = sheet.addRow(["доля месяца", ...byMonth((i) => ["", year.total > 0 ? formula(`${col(3 + 2 * i)}${totalRow}/${Z}${totalRow}*100`, year.totals[i]! / year.total * 100) : ""])]);
     grid(months, WIDTH, share100);
     if (year.comparableGrowth !== null) grid(sheet.addRow([`LFL к ${year.year - 1} при одинаковом составе магазинов, %`, year.comparableGrowth * 100]), 2, share100);
@@ -69,6 +73,8 @@ export function addChecks(workbook: ExcelJS.Workbook, years: NonNullable<SalesPl
     line("LFL итого", view.lfl).font = bold;
     const step = (c: number, values: (number | null)[], i: number) => i && values[i] && values[i - 1] ? formula(`(${col(c)}${total.number}-${col(c - 2)}${total.number})/${col(c - 2)}${total.number}*100`, (values[i]! / values[i - 1]! - 1) * 100) : "";
     grid(sheet.addRow(["кэф", ...year.months.flatMap((_, i) => [step(2 + 2 * i, view.total.counts, i), step(3 + 2 * i, view.total.averages, i)])]), WIDTH, share100);
+    const monthly = view.monthlyGrowth, share = (v: number | null | undefined) => v === null || v === undefined ? "" : v * 100;
+    if (monthly) grid(sheet.addRow([`LFL к ${year.year - 1}, %`, ...year.months.flatMap((_, i) => [share(monthly.counts[i]), share(monthly.averages[i])])]), WIDTH, share100);
     if (view.countGrowth !== null) grid(sheet.addRow([`LFL: чеки к ${year.year - 1}, %`, view.countGrowth * 100]), 2, share100);
     if (view.averageGrowth !== null) grid(sheet.addRow([`LFL: средний чек к ${year.year - 1}, %`, view.averageGrowth * 100]), 2, share100);
     sheet.addRow([]);

@@ -71,7 +71,7 @@ export function GroupsSheet({ store, report }: { store: SalesPlanStore; report: 
   const top = store.groups.filter((g) => g.depth === 0);
   const ratio = (value: number) => value.toLocaleString("ru-RU", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   return <>
-    <p className="context-note">Продажи за {dayMonth(store.groupPeriod.from)}–{dayMonth(store.groupPeriod.to)}. Доля каждой строки считается от вышестоящей группы. План товаров — только у тех, у кого есть норматив: план остальных разделён между ними.</p>
+    <p className="context-note">Продажи за {dayMonth(store.groupPeriod.from)}–{dayMonth(store.groupPeriod.to)}. Доля каждой строки считается от вышестоящей группы. В долях и плане только товары с галочкой «Нормативный запас» в 1С.</p>
     <Depth label="Глубина групп" value={depth} onChange={setDepth} options={[[0, "Группы"], [1, "2 уровня"], [2, "3 уровня"], [99, "До товаров"]]} />
     <div className="sheet-wrap sheet-tall">
       <table className="sheet sheet-names" aria-label={`Доли по группам: ${store.name}`}>
@@ -81,31 +81,44 @@ export function GroupsSheet({ store, report }: { store: SalesPlanStore; report: 
           {groups.map((g, i) => <tr key={`${g.key}-${i}`} className={g.folder ? "sheet-total" : undefined}>
             <th scope="row" style={{ paddingLeft: `${1 + g.depth}rem` }}>{g.name}</th><td>{formatDecimal(g.qty, 3)}</td><td>{whole(g.revenue)}</td><td>{ratio(g.parentShare)}</td><td>{whole(g.plan)}</td>{fact ? <td>{whole(g.actual)}</td> : null}
           </tr>)}
+          {store.unplanned ? <tr><th scope="row">Без галочки ({store.unplanned.items}), не в плане</th><td>{formatDecimal(store.unplanned.qty, 3)}</td><td>{whole(store.unplanned.revenue)}</td><td /><td />{fact ? <td>{whole(store.unplanned.actual)}</td> : null}</tr> : null}
         </tbody>
       </table>
     </div>
   </>;
 }
 
-export function PurchaseSheet({ store, purchase, period }: { store: SalesPlanStore; purchase: SalesPlanPurchase; period: SalesPlanReport["purchasePeriod"] }) {
+const monthNames = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+
+export function PurchaseSheet({ store, month, period, mode, onMode }: { store: SalesPlanStore; month: string; period: SalesPlanReport["purchasePeriod"]; mode: "month" | "year"; onMode: (mode: "month" | "year") => void }) {
+  const year = store.yearPlan, purchase: SalesPlanPurchase = (mode === "year" ? store.purchaseYear : store.purchase)!;
   const [view, setView] = useState<"groups" | "items">("items");
-  if (!purchase.groups.length) return <p className="context-note">Нет продаж для плана закупа.</p>;
+  const modes = <Depth label="Период закупа" value={mode} onChange={onMode} options={[["month", `На месяц (${month})`], ["year", `На ${year.year} год`]]} />;
+  if (!purchase.groups.length) return <>{modes}<p className="context-note">{store.plan > 0 ? "Нет продаж для плана закупа." : "Введите план магазина на вкладке «План», чтобы рассчитать закуп."}</p></>;
   const pieces = (value: number | null) => !value ? "" : value < 1 ? formatDecimal(value, 2) : formatNumber(value);
   const row = (key: string, name: string, indent: number, cells: ReactNode[], total = false) =>
     <tr key={key} className={total ? "sheet-total" : undefined}><th scope="row" style={{ paddingLeft: `${indent + 0.4}rem` }}>{name}</th>{cells.map((c, i) => <td key={i}>{c}</td>)}</tr>;
   const ratio = (value: number) => value.toLocaleString("ru-RU", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   return <>
-    <p className="context-note">План группы делится по проданным штукам за {dayMonth(period.from)}–{dayMonth(period.to)} между товарами с нормативом и переводится в штуки по розничной цене. Группа, где нормативы почти не заполнены, на товары не делится. Меньше половины штуки остаётся дробью. Остатки на складе не вычитаются.</p>
+    {modes}
+    {mode === "year" ? <>
+      <p className="context-note">{store.isNew ? "План года нового магазина — его план месяца по сезонности магазинов LFL." : "План года — продажи прошлого года с ростом сети; для выбранного месяца взят его план."}{year.projected ? ` Месяц ${year.projected} ещё не закончен и пересчитан на полный по прошедшим дням.` : ""}{year.missing.length ? ` Не рассчитаны, нет продаж за прошлый год: ${year.missing.join(", ")}.` : ""}</p>
+      <div className="sheet-wrap"><table className="sheet" aria-label={`План по месяцам: ${store.name}`}>
+        <thead><tr><th>План продаж</th>{year.months.map((m, i) => <th key={m.month}>{monthNames[i]}</th>)}<th>{year.year} год</th></tr></thead>
+        <tbody><tr><th scope="row">{store.name}</th>{year.months.map((m) => <td key={m.month}>{whole(m.plan)}</td>)}<td><strong>{whole(year.total)}</strong></td></tr></tbody>
+      </table></div>
+    </> : null}
+    <p className="context-note">План группы делится по проданным штукам за {dayMonth(period.from)}–{dayMonth(period.to)} между товарами с галочкой «Нормативный запас» и переводится в штуки по розничной цене. Меньше половины штуки остаётся дробью. Остатки на складе не вычитаются.</p>
     <Depth label="Строки закупа" value={view} onChange={setView} options={[["groups", "Группы"], ["items", "До товаров"]]} />
     <div className="sheet-wrap sheet-tall">
       <table className="sheet sheet-names" aria-label={`Закуп: ${store.name}`}>
         <thead><tr><th>Номенклатура</th><th>продажи шт</th><th>доля продаж</th><th>Нормативный запас</th><th>Цена закуп</th><th>Розничная цена</th><th>план, тг</th><th>план, шт</th><th>план продаж</th><th>план закуп</th><th>валовая прибыль</th></tr></thead>
         <tbody>
-          {row("store", store.name, 0, ["", "", "", "", "", whole(store.plan), "", whole(purchase.sales), whole(purchase.cost), whole(purchase.profit)], true)}
+          {row("store", store.name, 0, ["", "", "", "", "", whole(mode === "year" ? year.total : store.plan), "", whole(purchase.sales), whole(purchase.cost), whole(purchase.profit)], true)}
           {purchase.groups.map((g) => {
             const items = purchase.items.filter((i) => i.group === g.key);
             return <Fragment key={g.key}>
-              {row(g.key, `${g.name}${[g.inactive ? ` (без норматива: ${g.inactive})` : "", g.unpriced ? ` (без цены: ${g.unpriced})` : ""].join("")}`, 1, [whole(items.reduce((a, i) => a + i.sold, 0)), "", "", "", "", whole(g.plan), "", whole(g.sales), whole(g.cost), whole(g.profit)], true)}
+              {row(g.key, `${g.name}${[g.inactive ? ` (без галочки: ${g.inactive})` : "", g.unpriced ? ` (без цены: ${g.unpriced})` : ""].join("")}`, 1, [whole(items.reduce((a, i) => a + i.sold, 0)), "", "", "", "", whole(g.plan), "", whole(g.sales), whole(g.cost), whole(g.profit)], true)}
               {view === "items" ? items.map((i) => row(i.key, i.name, 2, [formatDecimal(i.sold, 2), ratio(i.share), i.normative ?? "", whole(i.buy), whole(i.retail), whole(i.target), pieces(i.units), whole(i.sales), whole(i.cost), whole(i.profit)])) : null}
             </Fragment>;
           })}
