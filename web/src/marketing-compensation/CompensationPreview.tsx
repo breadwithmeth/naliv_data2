@@ -1,30 +1,27 @@
-import { useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import type { MarketingCompensationReport } from "../api";
 import { CompensationResults } from "./CompensationResults";
-import { CoverageSummary } from "./parts";
 
-export function CompensationPreview({ report, includeIncomplete, open, onClose, opener }: {
+export function CompensationPreview({ report, includeIncomplete, open, onClose, opener, excel }: {
   report: MarketingCompensationReport; includeIncomplete: boolean; open: boolean;
-  onClose: () => void; opener: RefObject<HTMLButtonElement | null>;
+  onClose: () => void; opener: RefObject<HTMLButtonElement | null>; excel: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const scrollArea = useRef<HTMLDivElement>(null);
   const scrollTop = useRef(0);
   const headingId = useId();
-  const [showInactive, setShowInactive] = useState(false);
 
   useLayoutEffect(() => {
     const surface = dialog.current;
-    const viewport = scrollArea.current;
-    if (!open || !surface || !viewport) return;
+    if (!open || !surface) return;
     const { scrollX, scrollY } = window;
     const trigger = opener.current;
+    const viewport = () => surface.querySelector(".compensation-report-scroll");
     surface.showModal();
     closeButton.current?.focus({ preventScroll: true });
-    viewport.scrollTop = scrollTop.current;
+    viewport()?.scrollTo({ top: scrollTop.current });
     return () => {
-      scrollTop.current = viewport.scrollTop;
+      scrollTop.current = viewport()?.scrollTop ?? 0;
       surface.close();
       trigger?.focus({ preventScroll: true });
       window.scrollTo(scrollX, scrollY);
@@ -34,13 +31,7 @@ export function CompensationPreview({ report, includeIncomplete, open, onClose, 
   return <dialog ref={dialog} className="compensation-dialog" aria-labelledby={headingId}
     onCancel={(event) => { event.preventDefault(); onClose(); }}
     onClose={(event) => { if (open && !event.currentTarget.open) onClose(); }}>
-    <header className="compensation-dialog-header">
-      <div><h2 id={headingId}>Компенсации</h2><CoverageSummary coverage={report.coverage} /></div>
-      <button ref={closeButton} type="button" className="compensation-button" onClick={onClose}>Закрыть</button>
-    </header>
-    <div ref={scrollArea} className="compensation-results" role="region" aria-label="Результаты отчёта"
-      tabIndex={report.coverage.status !== "unavailable" || report.issues.length ? 0 : undefined}>
-      <CompensationResults report={report} showInactive={showInactive} onShowInactiveChange={setShowInactive} includeIncomplete={includeIncomplete} />
-    </div>
+    <CompensationResults report={report} includeIncomplete={includeIncomplete} headingId={headingId}
+      actions={<>{excel}<button ref={closeButton} type="button" className="compensation-button" onClick={onClose}>Закрыть</button></>} />
   </dialog>;
 }

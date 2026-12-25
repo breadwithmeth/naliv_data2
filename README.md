@@ -780,11 +780,16 @@ keys bind the plan, revision and status.
 ## Marketing compensations
 
 `Маркетинг → Компенсации` is a separate calculation; existing promotion
-attribution is unchanged. Opening the page or changing filters starts neither
-the activity-list request nor the calculation. Select the inclusive period and
-click **«Загрузить отчёт»** to calculate all activities. To filter by an activity,
-first click **«Загрузить список акций»**, select it, then load the report.
-Once ready, **«Открыть отчёт»** opens the loaded result without a new request.
+attribution is unchanged. The period is chosen inside the form and stays shared
+with the other reports. The promotion list loads by itself for a valid period;
+the calculation starts only with **«Загрузить отчёт»** and does not wait for the
+list. Once ready, **«Открыть отчёт»** opens the loaded result without a new
+request: one table of stores, activities and products with search by product or
+barcode, a choice of several stores and activities, grouping by store or
+activity, sorting and «Только требующие проверки». The bottom total follows the
+filters; the header keeps the report total. A click on a product shows its price
+basis, dates and remarks. Every limitation of the data is listed under
+«Проверка данных», and the method under «Как считается».
 **«Скачать Excel»** preserves both the selected period and the dates calculated
 in the preview. If those dates are no longer certified, download is refused.
 If the requested period is only partly certified, the report uses the first

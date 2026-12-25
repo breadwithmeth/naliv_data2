@@ -143,23 +143,10 @@
   background: #dcfce7;
 }
 
-
 @media (max-width: 600px) {
 
-  .turnover-period-inputs,
-  .turnover-filter-grid,
   .turnover-checkbox-list {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-
-  .turnover-selector-tools {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .turnover-selector-tools > .turnover-field {
-    flex-basis: auto;
   }
 }
 
@@ -171,33 +158,6 @@
 .compensation-workspace ::selection {
   color: #172033;
   background: #dbe8ff;
-}
-
-.compensation-form {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid #dce4ef;
-  border-radius: 8px;
-  background: #ffffff;
-}
-
-.compensation-configuration {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-
-.compensation-heading,
-.compensation-toolbar {
-  min-width: 0;
-}
-
-.compensation-heading h2 {
-  margin: 0 0 6px;
-  font-size: 22px;
-  font-weight: 650;
 }
 
 .compensation-note {
@@ -265,68 +225,6 @@
   background: #f2f4f7;
 }
 
-.compensation-toolbar,
-.compensation-preview-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 8px 12px;
-  min-width: 0;
-}
-
-.compensation-toolbar {
-  padding-bottom: 12px;
-  border-bottom: 1px solid #e0e6ee;
-}
-
-.compensation-preview-controls {
-  gap: 8px 20px;
-}
-
-.compensation-preview-controls > .compensation-field {
-  max-width: 24rem;
-}
-
-.compensation-field {
-  display: grid;
-  min-width: 0;
-  flex: 1 1 300px;
-  gap: 6px;
-  max-width: 580px;
-  font-weight: 500;
-}
-
-.compensation-field :is(select, input) {
-  width: 100%;
-  min-width: 0;
-  min-height: 44px;
-  padding: 9px 32px 9px 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  color: #1d2939;
-  background: #ffffff;
-  font-size: 14px;
-}
-
-.compensation-field input[type="search"] {
-  padding-inline: 12px;
-}
-
-.compensation-toolbar > .compensation-note {
-  flex-basis: 100%;
-}
-
-.compensation-toolbar > .compensation-error {
-  flex-basis: 100%;
-}
-
-.compensation-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-}
-
 .compensation-coverage {
   display: grid;
   gap: 2px;
@@ -338,12 +236,7 @@
   font-weight: 600;
 }
 
-.compensation-dialog-header {
-  align-items: flex-start;
-}
-
-.compensation-method,
-.compensation-issues {
+.compensation-method{
   min-width: 0;
   border: 1px solid #e0e6ee;
   border-radius: 6px;
@@ -351,15 +244,13 @@
   overflow-wrap: anywhere;
 }
 
-.compensation-method > summary,
-.compensation-issues > summary {
+.compensation-method > summary{
   padding: 10px 12px;
   cursor: pointer;
   font-weight: 500;
 }
 
-.compensation-method > summary:hover,
-.compensation-issues > summary:hover {
+.compensation-method > summary:hover{
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -375,80 +266,8 @@
   margin: 12px 0 0;
 }
 
-.compensation-issues {
-  color: #475467;
-  font-size: 13px;
-}
-
-.compensation-issues > ul {
-  display: grid;
-  gap: 8px;
-  margin: 0;
-  padding: 0 16px 14px 32px;
-  font-weight: 400;
-  line-height: 1.6;
-}
-
-.compensation-results {
-  display: grid;
-  align-content: start;
-  gap: 14px;
-  min-width: 0;
-  flex: 1;
-  min-height: 0;
-  padding: 8px;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.compensation-results:focus-visible {
-  outline: 2px solid #2864d8;
-  outline-offset: -2px;
-}
-
-.compensation-summary h3,
 .compensation-empty h3 {
   margin: 0;
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-
-.compensation-summary h3 {
-  font-size: 18px;
-}
-
-.compensation-summary > .compensation-note {
-  margin-top: 6px;
-}
-
-.compensation-summary {
-  min-width: 0;
-  padding: 0 0 12px;
-  border-bottom: 1px solid #e0e6ee;
-}
-
-.compensation-total-block {
-  display: grid;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.compensation-totals,
-.compensation-periods {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px 28px;
-  margin: 0;
-}
-
-.compensation-totals > div {
-  flex: 1 1 210px;
-  min-width: 0;
-}
-
-.compensation-totals dt,
-.compensation-periods dt {
-  color: #667085;
-  font-size: 13px;
-  line-height: 1.5;
 }

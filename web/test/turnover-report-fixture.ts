@@ -91,6 +91,8 @@ export async function session(t: TestContext, dates?: [string, string]) {
   return app;
 }
 
+export const openCategories = (page: Page) => page.locator("summary").filter({ hasText: /^Категории/ }).click();
+
 export async function categorySession(t: TestContext, categories: TurnoverOptions["categories"]) {
   const app = await browser.session(t);
   const { page } = app;
@@ -99,13 +101,14 @@ export async function categorySession(t: TestContext, categories: TurnoverOption
   }));
   await app.goto();
   await setDates(page);
-  await page.locator("summary").filter({ hasText: /^Дополнительные настройки/ }).click();
-  await page.locator("summary").filter({ hasText: /^Категории \/ группы товаров/ }).click();
+  await openCategories(page);
   return app;
 }
 
 export async function ready(app: TurnoverBrowserSession, data: TurnoverPreview) {
   const index = app.previews.count;
+  // An open list covers the buttons below it.
+  if (await app.page.locator(".picker[open]").count()) await app.page.keyboard.press("Escape");
   await loadButton(app.page).click();
   const req = await app.previews.at(index);
   await req.fulfill({ json: data });

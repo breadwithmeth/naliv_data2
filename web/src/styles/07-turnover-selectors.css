@@ -3,13 +3,6 @@
   cursor: not-allowed;
 }
 
-.turnover-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-
 .turnover-button {
   display: inline-flex;
   justify-content: center;
@@ -40,18 +33,6 @@
   background: #f3f7ff;
 }
 
-.turnover-preset {
-  padding: 8px 10px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.turnover-preset[aria-pressed="true"] {
-  color: #194185;
-  border-color: var(--turnover-action);
-  background: #edf3ff;
-}
-
 .turnover-primary {
   border-color: var(--turnover-action);
   color: var(--turnover-paper);
@@ -76,7 +57,6 @@
   background: var(--turnover-background);
 }
 
-
 .turnover-note {
   max-width: 78ch;
   margin: 0;
@@ -85,68 +65,6 @@
   font-weight: 400;
   line-height: 1.6;
   overflow-wrap: anywhere;
-}
-
-.turnover-validation {
-  margin: 10px 0 0;
-  color: #b42318;
-  font-size: 13px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.turnover-multiselect,
-.turnover-selector {
-  min-width: 0;
-}
-
-.turnover-selector {
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  background: var(--turnover-paper);
-}
-
-.turnover-selector > summary {
-  min-height: 62px;
-  padding: 10px 12px;
-  font-weight: 500;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-
-.turnover-selector > summary::marker {
-  color: var(--turnover-action);
-}
-
-.turnover-selection-count {
-  display: block;
-  margin-top: 2px;
-  color: var(--turnover-muted);
-  font-size: 13px;
-  font-weight: 400;
-}
-
-.turnover-selector[open] > summary {
-  border-bottom: 1px solid #e4e9f0;
-}
-
-.turnover-selector-body {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  padding: 12px;
-}
-
-.turnover-selector-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 8px;
-  min-width: 0;
-}
-
-.turnover-selector-tools > .turnover-field {
-  flex: 1 1 200px;
 }
 
 .turnover-checkbox-list {
@@ -295,12 +213,6 @@
 .turnover-selected button:disabled {
   color: var(--turnover-muted);
 }
-
-.turnover-field-hint {
-  margin-top: 10px;
-}
-
-
 
 .turnover-message {
   min-width: 0;

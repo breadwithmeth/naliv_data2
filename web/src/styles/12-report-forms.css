@@ -1,0 +1,419 @@
+.report-title,
+.turnover-heading h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.compensation-workspace,
+.turnover-workspace {
+  max-width: 1180px;
+}
+
+.report-form {
+  min-width: 0;
+  border: 1px solid #dce4ef;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.setting-rows {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 20px;
+  border: 0;
+}
+
+.setting-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 20px;
+  padding: 16px 0;
+}
+
+.setting-rows > .setting-row + :is(.setting-row, .setting-more) {
+  border-top: 1px solid #e9eef5;
+}
+
+.setting-label,
+.setting-more > summary {
+  font-weight: 600;
+}
+
+.setting-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.setting-more {
+  padding: 14px 0;
+}
+
+.setting-more > summary {
+  width: fit-content;
+  padding-block: 4px;
+  cursor: pointer;
+}
+
+.setting-more > .setting-controls {
+  gap: 10px 22px;
+  padding-top: 12px;
+}
+
+.setting-input {
+  min-width: 0;
+  max-width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  color: #1d2939;
+  background: #ffffff;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-input::placeholder {
+  color: #667085;
+  opacity: 1;
+}
+
+.setting-input:not(:disabled):hover,
+.picker > summary:hover {
+  border-color: #9cb8e7;
+}
+
+.setting-input:disabled {
+  color: #667085;
+  background: #f5f7fa;
+}
+
+.setting-input[aria-invalid="true"] {
+  border-color: #b42318;
+}
+
+.setting-search {
+  flex: 0 1 320px;
+}
+
+.setting-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: #b42318;
+  font-size: 13px;
+}
+
+.period-inputs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: #667085;
+}
+
+.setting-segments {
+  min-height: 40px;
+  border: 0;
+  background: #eef2f7;
+}
+
+.setting-segments button {
+  min-height: 34px;
+  border-radius: 6px;
+  color: #475467;
+  font-size: 14px;
+}
+
+.setting-segments button:hover {
+  color: #1d2939;
+}
+
+.setting-segments button[aria-pressed="true"] {
+  color: #194185;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(23 32 51 / 16%);
+}
+
+.setting-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.setting-check input,
+.picker-options input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: #2864d8;
+}
+
+.report-form-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-top: 1px solid #dce4ef;
+  border-radius: 0 0 10px 10px;
+  background: #fafbfd;
+}
+
+.report-help,
+.report-form-foot > .compensation-method > summary,
+.compensation-report-help > .compensation-method > summary {
+  padding: 8px 0;
+  border: 0;
+  color: #194185;
+  background: none;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: #a9c1ec;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.report-help:hover,
+.report-form-foot > .compensation-method > summary:hover,
+.compensation-report-help > .compensation-method > summary:hover {
+  text-decoration-color: currentColor;
+}
+
+.report-form-foot > :is(.report-help, .compensation-method:not([open])) {
+  margin-left: auto;
+}
+
+.report-form-foot > .compensation-method,
+.compensation-report-help > .compensation-method {
+  border: 0;
+  background: none;
+}
+
+.report-form-foot > .compensation-method[open],
+.compensation-report-help > .compensation-method[open] {
+  flex-basis: 100%;
+}
+
+.compensation-method > summary {
+  width: fit-content;
+}
+
+.report-form-foot > .compensation-method > div,
+.compensation-report-help > .compensation-method > :is(div, ul) {
+  padding-inline: 0;
+}
+
+.report-form-foot .compensation-coverage {
+  order: 1;
+  flex-basis: 100%;
+}
+
+.report-form-foot > .compensation-method {
+  order: 2;
+}
+
+.report-form-foot:not(:has(.compensation-coverage)) > .compensation-method:not([open]) {
+  order: 0;
+}
+
+.action-group {
+  display: contents;
+}
+
+/* Searchable list behind a compact button */
+.picker {
+  position: relative;
+  min-width: 0;
+}
+
+.picker > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  max-width: 340px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  font-size: 14px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.picker > summary::-webkit-details-marker {
+  display: none;
+}
+
+.picker > summary > svg {
+  flex: none;
+}
+
+.picker[data-active] > summary {
+  border-color: #2864d8;
+  color: #194185;
+  background: #eef4ff;
+  font-weight: 600;
+}
+
+.picker-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-panel {
+  position: absolute;
+  z-index: 20;
+  top: 46px;
+  left: 0;
+  display: grid;
+  gap: 8px;
+  width: 430px;
+  max-width: calc(100vw - 48px);
+  padding: 10px;
+  border: 1px solid #dce4ef;
+  border-radius: 9px;
+  background: #ffffff;
+  box-shadow: 0 14px 36px rgb(23 32 51 / 18%);
+  font-size: 14px;
+}
+
+.picker-options,
+.picker-panel .turnover-checkbox-list {
+  display: block;
+  max-height: 290px;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.picker-options > :is(label, button) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.picker-options > button {
+  display: block;
+  border: 0;
+  color: inherit;
+  background: none;
+  text-align: left;
+}
+
+.picker-options > :is(label, button):hover {
+  background: #f3f7ff;
+}
+
+.picker-options > button[aria-pressed="true"] {
+  color: #194185;
+  background: #eef4ff;
+  font-weight: 600;
+}
+
+.picker-options > :is(label, button):focus-visible {
+  outline-offset: -3px;
+}
+
+.picker-options small {
+  color: #5d6b82;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.picker-clear {
+  justify-self: start;
+  padding: 6px 8px;
+  border: 0;
+  color: #194185;
+  background: none;
+  font-weight: 500;
+}
+
+.picker-clear:disabled {
+  color: #667085;
+}
+
+@media (max-width: 1000px) {
+  .setting-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The list keeps inside the form, whichever control opens it. */
+  .setting-controls {
+    position: relative;
+  }
+
+  .setting-controls > .picker {
+    position: static;
+  }
+
+  .setting-controls .picker-panel {
+    top: auto;
+    width: min(430px, 100%);
+    margin-top: 6px;
+  }
+}
+
+@media (max-width: 760px) {
+  .setting-rows {
+    padding: 2px 14px;
+  }
+
+  .setting-controls > :is(.period-inputs, .setting-segments, .picker, select, .setting-search) {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+
+  .period-inputs > input {
+    flex: 1 1 0;
+    padding-inline: 8px;
+  }
+
+  .picker > summary {
+    max-width: none;
+  }
+
+  .picker-text {
+    flex: 1;
+  }
+
+  .picker-panel {
+    width: 100%;
+    max-width: none;
+  }
+
+  .report-form-foot {
+    padding: 14px;
+  }
+
+  .report-form-foot > .compensation-button,
+  .report-form-foot > .turnover-button,
+  .report-form-foot > .action-group > .compensation-button {
+    flex: 1 1 160px;
+  }
+
+  .report-form-foot > :is(.report-help, .compensation-method:not([open])) {
+    margin-left: 0;
+  }
+}

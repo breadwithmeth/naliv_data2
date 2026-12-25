@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { row, report, browser, loadButton, openButton, excelButton, closeButton, products, groups, viewport, overallTotals, quantityTotals, financialTotal, query, frame, setDates, session, categorySession, ready, open, view, cells, moneyCells, quantityCells, setRows, scrollToRow, scrollPosition } from "./turnover-report-fixture";
+import { row, report, browser, loadButton, openButton, excelButton, closeButton, products, groups, viewport, overallTotals, quantityTotals, financialTotal, query, frame, setDates, session, categorySession, openCategories, ready, open, view, cells, moneyCells, quantityCells, setRows, scrollToRow, scrollPosition } from "./turnover-report-fixture";
 
 test("builder keeps advanced filters closed, applies inclusive dates and does not calculate on input", async t => {
   const app = await session(t);
@@ -10,9 +10,10 @@ test("builder keeps advanced filters closed, applies inclusive dates and does no
   assert.equal(await form.locator('button[type="submit"]').count(), 1);
   assert.equal(await form.locator('input[type="hidden"], input[type="radio"]').count(), 0);
   assert.equal(await form.locator("input[type=date]").count(), 2);
-  assert.match(await form.textContent() ?? "", /Период.*Магазины.*Товар.*Разбить по магазинам/s);
+  assert.match(await form.textContent() ?? "", /Период.*Магазины.*Разбить по магазинам.*Товары/s);
   assert.equal(await advanced.evaluate(el => (el as HTMLDetailsElement).open), false);
-  for (const label of ["Категории / группы товаров", "Склад", "Бренд", "Включать офисы и отделы",
+  for (const label of ["Склад", "Бренд"]) assert.equal(await advanced.getByLabel(label, { exact: true }).isVisible(), false, label);
+  for (const label of ["Включать офисы и отделы",
     "Исключить нулевые товары", "Включить строки без полного расчёта"]) {
     assert.equal(await advanced.getByText(label, { exact: true }).first().isVisible(), false, label);
   }
@@ -66,9 +67,11 @@ test("builder category folders send only the parent scope and restore separately
   await tea.check();
   assert.equal(await catalog.evaluate(input => (input as HTMLInputElement).indeterminate), true);
   assert.deepEqual(query(await ready(app, report())).getAll("category"), ["tea"]);
+  await openCategories(page);
   await coffee.check();
   assert.deepEqual(query(await ready(app, report())).getAll("category"), ["coffee", "tea"]);
 
+  await openCategories(page);
   await catalog.check();
   for (const descendant of [tea, coffee, water]) {
     assert.equal(await descendant.isChecked(), true);
@@ -81,6 +84,7 @@ test("builder category folders send only the parent scope and restore separately
   assert.deepEqual(query(parentWorkbook).getAll("category"), ["catalog"]);
   await page.getByRole("button", { name: "Отменить", exact: true }).click();
 
+  await openCategories(page);
   await page.getByRole("button", { name: "Свернуть «Напитки»" }).click();
   assert.equal(await tea.isVisible(), false);
   assert.equal(await openButton(page).isEnabled(), true, "disclosure keeps the current report");
@@ -112,6 +116,7 @@ test("builder category search reveals all ancestors and retains selected keys un
   await tea.check();
   const preview = await ready(app, report());
   assert.deepEqual(query(preview).getAll("category"), ["leaf"]);
+  await openCategories(page);
   await search.fill("ПРОЧЕЕ");
   assert.equal(await tea.isChecked(), true);
   assert.equal(await page.getByRole("checkbox", { name: "Прочее", exact: true }).isVisible(), true);
@@ -146,7 +151,7 @@ test("builder accepts 366 inclusive days but rejects one day and 367 days", asyn
   ] as const) {
     await setDates(page, from, to);
     assert.equal(await loadButton(page).isEnabled(), valid);
-    await page.getByText(valid ? /обе даты включены.*366 дн\./i : "Выберите от 2 до 366 календарных дней.").waitFor();
+    await page.getByText(valid ? /366 дн\., обе даты включены/ : "Выберите от 2 до 366 календарных дней.").waitFor();
   }
   assert.equal(previews.count, 0);
 });

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CompensationResults, MarketingCompensation } from "../src/MarketingCompensation";
+import { MarketingCompensation } from "../src/MarketingCompensation";
+import { CompensationResults } from "../src/marketing-compensation/CompensationResults";
+import { groupRows, reportRows, sortRows, sumAmounts } from "../src/marketing-compensation/report-rows";
 import { api } from "../src/api";
 import type {
   CompensationActivity, CompensationBranch, CompensationRow, CompensationTotals, MarketingCompensationReport
@@ -53,8 +55,8 @@ function report(activities: CompensationActivity[] = [activity("sales", "Акц�
   };
 }
 
-function render(data: MarketingCompensationReport, showInactive = false): string {
-  return renderToStaticMarkup(createElement(CompensationResults, { report: data, showInactive }));
+function render(data: MarketingCompensationReport): string {
+  return renderToStaticMarkup(createElement(CompensationResults, { report: data }));
 }
 
 function overall(html: string): string {
@@ -63,24 +65,31 @@ function overall(html: string): string {
   return match[1];
 }
 
-test("inactive activities are omitted by default and returned by the local visibility option", () => {
-  const data = report();
-  const compact = render(data);
-  assert.match(compact, /Акция с продажами/);
-  assert.doesNotMatch(compact, /Пустая акция/);
-  assert.match(render(data, true), /Пустая акция/);
-  assert.match(overall(compact), /987,65\s*₸/);
-  assert.doesNotMatch(overall(compact), /200,00/);
+test("the header shows the server total and the table its own rows; inactive activities are only offered", () => {
+  const html = render(report());
+  assert.match(overall(html), /Итого компенсация<\/dt><dd>987,65\s*₸/);
+  assert.match(html, /<tfoot>.*строк: 1<\/th><td[^>]*>200,00/);
+  assert.match(html, /Показать без движений \(1\)/);
+  assert.doesNotMatch(html, /Пустая акция|Нет движений/);
 });
 
-test("an explicitly selected inactive activity stays visible with an honest empty message", () => {
+test("one row shows store, activity, product and every factor of the amount", () => {
+  const html = render(report());
+  for (const text of ["Магазин с продажами", "Акция с продажами", "Товар с разными ценами", "0012345678901"]) assert.ok(html.includes(text), text);
+  const cells = [...html.matchAll(/<td class="num">([^<]*)<\/td>/g)].map(match => match[1]);
+  assert.deepEqual(cells.slice(1, 6), ["100,00", "20", "20,00", "10", "200,00"]);
+  assert.match(html, /01\.11\.2026 — 03\.11\.2026/);
+  assert.doesNotMatch(html, /04\.11\.2026|characteristic-1|private-document-17/, "exclusive end and technical keys stay off the first screen");
+});
+
+test("an explicitly selected inactive activity stays visible as a row without movements", () => {
   const data = report([inactiveActivity()]);
   data.activityKey = "inactive";
   data.totals = totals(0);
   const html = render(data);
   assert.match(html, /Пустая акция/);
-  assert.match(html, /За выбранный период продаж и возвратов не было/);
-  assert.doesNotMatch(html, /Нужна проверка|role="alert"/);
+  assert.match(html, /Нет движений/);
+  assert.doesNotMatch(html, /Нужна проверка|role="alert"|без суммы/);
 });
 
 test("all safely inactive activities yield an empty result rather than an error", () => {
@@ -93,19 +102,13 @@ test("all safely inactive activities yield an empty result rather than an error"
 });
 
 test("known compensation is never presented as the full total when calculation is incomplete", () => {
-  const data = report([activity("unknown", "Акция без полного расчёта", {
-    totals: totals(200, 73.25, 2)
-  })]);
+  const data = report([activity("unknown", "Акция без полного расчёта", { totals: totals(200, 73.25, 2) })]);
   data.totals = totals(987.65, 73.25, 2);
   data.includeIncomplete = true;
-  const html = render(data);
-  const summary = overall(html);
-  assert.match(summary, /Рассчитанная часть<\/dt><dd>/);
-  assert.doesNotMatch(summary, /Не рассчитано|Нужна проверка|role="alert"/);
-  assert.match(summary, /73,25\s*₸/);
+  const summary = overall(render(data));
+  assert.match(summary, /Рассчитанная часть<\/dt><dd>73,25\s*₸/);
   assert.match(summary, /Строк без расчёта: 2/);
-  assert.doesNotMatch(summary, /987,65/);
-  assert.match(html, /Акция без полного расчёта/);
+  assert.doesNotMatch(summary, /987,65|Итого компенсация/);
 });
 
 test("unknown scopes and unresolved quantity rows are retained despite false movement flags", () => {
@@ -124,56 +127,57 @@ test("unknown scopes and unresolved quantity rows are retained despite false mov
   data.includeIncomplete = true;
   data.issues = [{ code: "report-check", message: "Общее ограничение источника сохраняется." }];
   const html = render(data);
-  for (const name of ["Неопределённые магазины", "Неизвестное количество", "Непроверенный охват"]) {
-    assert.ok(html.includes(name), `${name} remains available`);
-  }
+  for (const name of ["Неопределённые магазины", "Неизвестное количество", "Непроверенный охват"]) assert.ok(html.includes(name), `${name} remains available`);
+  assert.match(html, /Проверка данных \(2\)/);
   assert.match(html, /Общее ограничение источника сохраняется/);
-  assert.match(html, /Нет рассчитанных строк/);
+  assert.match(html, /Непроверенный охват: Проверьте доступность отчёта источника/);
+  assert.match(html, /Нет данных/);
+  assert.match(html, /без суммы: 3/);
+  assert.match(overall(html), /Нет рассчитанных строк/);
   assert.doesNotMatch(html, /<details[^>]*\sopen(?:=|>)/);
 });
 
-test("zero compensation sales, fully returned sales and return-only adjustments are not hidden", () => {
-  const data = report([
-    activity("zero-price", "Продажа с нулевой компенсацией", { totals: totals(0) }),
-    activity("net-zero", "Продажа и полный возврат", {
-      branches: [branch({ hasReturns: true, rows: [row({ quantity: 0, compensation: 0 })], totals: totals(0) })],
-      totals: totals(0)
+test("zero compensation, fully returned sales and return-only adjustments are not hidden", () => {
+  const { calculated } = reportRows(report([
+    activity("zero-price", "Нулевая цена", { branches: [branch({ rows: [row({ price: 0, unitCompensation: 0, compensation: 0 })], totals: totals(0) })], totals: totals(0) }),
+    activity("net-zero", "Полный возврат", {
+      branches: [branch({ hasReturns: true, rows: [row({ quantity: 0, compensation: 0 })], totals: totals(0) })], totals: totals(0)
     }),
     activity("returns", "Возвратная акция", {
-      branches: [branch({ hasSales: false, hasReturns: true, rows: [row({ quantity: -4, compensation: -80 })], totals: totals(-80) })],
-      totals: totals(-80)
+      branches: [branch({ hasSales: false, hasReturns: true, rows: [row({ quantity: -4, compensation: -80 })], totals: totals(-80) })], totals: totals(-80)
     })
+  ]));
+  assert.deepEqual(calculated.rows.map(line => [line.activity, line.amount, line.status, line.review]),
+    [["Нулевая цена", 0, "Рассчитано", false], ["Полный возврат", 0, "Рассчитано", false], ["Возвратная акция", -80, "Возврат", false]]);
+});
+
+test("stores with one name stay separate groups and partial groups say so", () => {
+  const data = report([
+    activity("a", "Акция А", { branches: [branch({ key: "s1", name: "Магазин" }), branch({ key: "s2", name: "Магазин", excludedIncompleteRows: 1, rows: [row({ compensation: 0.1 }), row({ compensation: 0.2 })] })] }),
+    activity("b", "Акция Б", { branches: [branch({ key: "s1", name: "Магазин", rows: [row({ compensation: 50 })] })] })
   ]);
-  const html = render(data);
-  for (const name of ["Продажа с нулевой компенсацией", "Продажа и полный возврат", "Возвратная акция"]) {
-    assert.ok(html.includes(name), `${name} remains available`);
-  }
-  assert.match(html, /Только возвраты \/ корректировки/);
-  assert.match(html, /-80,00\s*₸/);
+  const { rows } = reportRows(data).calculated;
+  const groups = groupRows(rows, "store", { key: "amount", descending: true });
+  assert.deepEqual(groups.map(({ key, total, partial }) => [key, total, partial]), [["s1", 250, false], ["s2", 0.3, true]]);
+  assert.equal(sumAmounts(rows), 250.3);
 });
 
-test("incomplete status takes priority over the return-only label", () => {
-  const data = report([activity("returns", "Неполный возврат", {
-    branches: [branch({ hasSales: false, hasReturns: true, totals: totals(null, -80, 1) })],
-    totals: totals(null, -80, 1)
-  })]);
-  data.totals = totals(null, -80, 1);
-  const html = render(data);
-  assert.match(html, /-80,00\s*₸/);
-  assert.match(html, /Рассчитанная часть/);
-  assert.doesNotMatch(html, /Только возвраты \/ корректировки/);
+test("sorting keeps unknown values last in both directions", () => {
+  const data = report([activity("a", "Акция", { branches: [branch({ rows: [row({ price: null, compensation: null }), row({ price: 5 }), row({ price: 700 })] })] })]);
+  data.includeIncomplete = true;
+  const { rows } = reportRows(data).calculated;
+  const prices = (descending: boolean) => sortRows(rows, { key: "price", descending }).map(line => line.item!.price);
+  assert.deepEqual([prices(true), prices(false)], [[700, 5, null], [5, 700, null]]);
 });
 
-test("activity stores and product calculation are closed initially and technical identifiers stay off the first screen", () => {
-  const data = report([activity("sales", "Компактная акция", {
-    branches: [branch({ rows: [row(), row({ price: 125, unitCompensation: 25, compensation: 250 })] })]
-  })]);
+test("rows that need a check are marked: no amount, a source remark or a retail replacement", () => {
+  const data = report([activity("a", "Акция", { branches: [branch({ rows: [
+    row(), row({ compensation: null }), row({ issues: [{ code: "approximate", message: "Цена приблизительная" }] }), row({ retailFallback: true })
+  ] })] })]);
+  data.includeIncomplete = true;
+  assert.deepEqual(reportRows(data).calculated.rows.map(line => line.review), [false, true, true, true]);
   const html = render(data);
-  assert.match(html, /<table[^>]*aria-label="Акции"/);
-  assert.match(html, /aria-expanded="false"[^>]*>.*Компактная акция.*<\/button>/);
-  assert.doesNotMatch(html, /Товар с разными ценами|characteristic-1|0012345678901|private-document-17/);
-  assert.match(html, /01\.11\.2026 — 03\.11\.2026/);
-  assert.doesNotMatch(html, /04\.11\.2026/);
+  for (const tag of ["Нет расчёта", "Есть замечание", "Розничная замена"]) assert.ok(html.includes(`>${tag}</span>`), tag);
 });
 
 test("a missing-coverage branch is not mistaken for a safely inactive activity", () => {
@@ -188,11 +192,11 @@ test("a missing-coverage branch is not mistaken for a safely inactive activity",
   data.includeIncomplete = true;
   const html = render(data);
   assert.match(html, /Акция с неподтверждёнными данными/);
-  assert.match(html, /Нет рассчитанных строк/);
-  assert.doesNotMatch(html, /За выбранный период продаж и возвратов не было/);
+  assert.match(html, /Нужна проверка/);
+  assert.doesNotMatch(html, /продаж и возвратов не было/);
 });
 
-test("report-level limitations stay visible when all safely inactive activity blocks are hidden", () => {
+test("report-level limitations stay visible when all inactive blocks are hidden", () => {
   const data = report([inactiveActivity()]);
   data.totals = totals(null, 0);
   data.includeIncomplete = true;
@@ -200,12 +204,12 @@ test("report-level limitations stay visible when all safely inactive activity bl
   const html = render(data);
   assert.match(overall(html), /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
   assert.match(overall(html), /Нет рассчитанных строк/);
-  assert.match(html, /Подробности проверки отчёта \(1\)/);
+  assert.match(html, /Проверка данных \(1\)/);
   assert.match(html, /Общий источник для расчёта недоступен/);
-  assert.doesNotMatch(html, /За выбранный период продаж и возвратов не было|<details[^>]*\sopen(?:=|>)/);
+  assert.doesNotMatch(html, /продаж и возвратов не было/);
 });
 
-test("default results exclude all-unusable scopes and distinguish filtered emptiness from no movement", () => {
+test("default results exclude unusable scopes and say how to see them", () => {
   const data = report([activity("unknown", "Неизвестная акция", {
     branches: [branch({ rows: [row({ price: null, compensation: null })], totals: totals(null, 0, 1) })],
     totals: totals(null, 0, 1)
@@ -213,79 +217,50 @@ test("default results exclude all-unusable scopes and distinguish filtered empti
   data.activityKey = "unknown";
   data.totals = totals(null, 0, 1);
   const html = render(data);
-  assert.doesNotMatch(html, /<span>Неизвестная акция<\/span>|За выбранный период продаж и возвратов не было|Итого компенсация<\/dt><dd>Не рассчитано/);
+  assert.doesNotMatch(html, /<table|За выбранный период продаж и возвратов не было/);
   assert.match(html, /Строк без расчёта: 1/);
-  assert.match(html, /Включить строки без полного расчёта/);
+  assert.match(html, /отметьте «Включить строки без полного расчёта»/);
   assert.match(overall(html), /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
   assert.match(overall(html), /Нет рассчитанных строк/);
   data.includeIncomplete = true;
-  const restored = render(data);
-  assert.match(restored, /<span>Неизвестная акция<\/span>/);
-  assert.match(overall(restored), /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
-  assert.match(overall(restored), /Нет рассчитанных строк/);
+  assert.match(render(data), /<table[\s\S]*Неизвестная акция/);
 });
 
-test("default mixed results use authoritative calculated part without an unavailable full-total cell", () => {
-  const data = report([activity("mixed", "Смешанный расчёт", {
-    branches: [branch({ rows: [row({ barcode: null }), row({ quantity: null, compensation: null })], totals: totals(null, 73.25, 1) })],
-    totals: totals(null, 73.25, 1)
-  })]);
-  data.totals = totals(null, 73.25, 1);
-  const html = render(data);
-  assert.match(html, /Смешанный расчёт/);
-  assert.match(html, /Строк без расчёта: 1/);
-  assert.match(overall(html), /Рассчитанная часть/);
-  assert.match(overall(html), /73,25\s*₸/);
-  assert.doesNotMatch(overall(html), /Не рассчитано|200,00/);
-});
-
-test("default filtered result cannot promote an authoritative source amount to a full visible total", () => {
-  const data = report([activity("mixed", "Отфильтрованный расчёт", {
-    branches: [branch({ rows: [row(), row({ discountPct: Number.NaN })] })]
-  })]);
-  const html = render(data);
-  assert.match(overall(html), /Рассчитанная часть/);
-  assert.match(overall(html), /987,65\s*₸/);
-  assert.doesNotMatch(overall(html), /Итого компенсация/);
-  assert.match(html, /Строк без расчёта: 1/);
+test("an excluded row makes the total a calculated part even when the source calls it complete", () => {
+  const html = render(report([activity("mixed", "Отфильтрованный расчёт", { branches: [branch({ rows: [row(), row({ discountPct: Number.NaN })] })] })]));
+  assert.match(overall(html), /Рассчитанная часть<\/dt><dd>987,65\s*₸/);
+  assert.match(overall(html), /Строк без расчёта: 1/);
+  assert.match(html, /строк: 1 · рассчитанная часть/);
 });
 
 test("a calculated net zero remains visible alongside unpriced movements", () => {
   const zero = totals(null, 0, 1);
   const data = report([activity("net-zero", "Акция с полным возвратом", {
-    branches: [branch({ hasReturns: true, rows: [
-      row({ quantity: 0, compensation: 0 }), row({ price: null, compensation: null })
-    ], totals: zero })],
-    totals: zero
+    branches: [branch({ hasReturns: true, rows: [row({ quantity: 0, compensation: 0 }), row({ price: null, compensation: null })], totals: zero })], totals: zero
   })]);
   data.totals = zero;
   for (const includeIncomplete of [false, true]) {
     const summary = overall(render({ ...data, includeIncomplete }));
     assert.match(summary, /Рассчитанная часть<\/dt><dd>0,00\s*₸/);
-    assert.doesNotMatch(summary, /Нет рассчитанных строк|Не рассчитано/);
+    assert.doesNotMatch(summary, /Нет рассчитанных строк/);
   }
 });
 
-test("include-incomplete control is visible and unchecked before loading any result", () => {
-  const html = renderToStaticMarkup(createElement(MarketingCompensation, { dateRange: { from: "2026-11-01", to: "2026-11-03" } }));
+test("the form starts with the purchase calculation, all promotions and complete rows only", () => {
+  const html = renderToStaticMarkup(createElement(MarketingCompensation, { dateRange: { from: "2026-11-01", to: "2026-11-03" }, onDateRangeChange() {} }));
+  assert.match(html, /aria-pressed="true">По закупу<\/button><button[^>]*aria-pressed="false">По рознице \(прежний\)/);
   assert.match(html, /<input type="checkbox"\/><span>Включить строки без полного расчёта/);
-});
-
-test("calculation starts in purchase-title mode with a named, unchecked legacy switch", () => {
-  const html = renderToStaticMarkup(createElement(MarketingCompensation, { dateRange: { from: "2026-11-01", to: "2026-11-03" } }));
-  assert.match(html, /<input[^>]*type="checkbox"[^>]*role="switch"[^>]*\/><span[^>]*>Прежний расчёт: розничная цена и процент из правила<\/span>/);
-  assert.doesNotMatch(html, /<input[^>]*role="switch"[^>]*checked/);
-  assert.match(html, /Цена поступления · Процент из названия акции/);
+  assert.match(html, /<span class="picker-text">Все акции<\/span>/);
+  assert.match(html, /Как считается/);
 });
 
 test("the result identifies precisely the financial basis the service actually returned", () => {
   const data = report();
-  assert.match(overall(render(data)), /Цена поступления и процент из названия акции/);
+  assert.match(render(data), /<p>Цена поступления и процент из названия акции<\/p>/);
   data.calculationMode = "retail-rule";
-  const legacy = overall(render(data));
-  assert.match(legacy, /Прежний расчёт: розничная цена и процент из правила/);
-  assert.doesNotMatch(legacy, /Цена поступления|названия акции/);
-  assert.match(legacy, /987,65\s*₸/);
+  const legacy = render(data);
+  assert.match(legacy, /<p>Прежний расчёт: розничная цена и процент из правила<\/p>/);
+  assert.doesNotMatch(legacy, /Цена поступления и процент/);
 });
 
 test("preview and workbook receive the same calculation mode and preserved filters; activity options only receive dates", async (t) => {
@@ -390,7 +365,7 @@ test("activity-only blockers remain diagnosable without default financial scope 
   })]);
   data.totals = totals(null);
   const html = render(data);
-  assert.doesNotMatch(html, /<span>Область без филиала<\/span>/);
+  assert.doesNotMatch(html, /<table/);
   assert.match(overall(html), /Скрыто блоков: 1/);
   assert.match(html, /Не определён филиал активности/);
   assert.doesNotMatch(overall(html), /Итого компенсация|Не рассчитано/);

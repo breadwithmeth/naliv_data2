@@ -33,7 +33,9 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const currentPage: AppPage = user.role === "marketing" ? "marketing" : location.page;
   const currentView = currentPage === location.page ? location.view : selectedViews[currentPage];
-  const showPeriod = !dateIndependentViews[`${currentPage}:${currentView}`] && !(currentPage === "stock" && currentView === "turnover");
+  // These reports keep the period, and the explanation of their figures, inside their own form.
+  const ownForm = (currentPage === "stock" && currentView === "turnover") || (currentPage === "marketing" && currentView === "compensations");
+  const showPeriod = !dateIndependentViews[`${currentPage}:${currentView}`] && !ownForm;
   const overview = overviewState.data;
   const filteredTables = useMemo(() => {
     const tables = overview?.tables ?? [];
@@ -133,7 +135,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
         {showPeriod ? <div className="workspace-filter">
           <ReportFilterBar dateRange={dateRange} onDateRangeChange={setDateRange} />
         </div> : null}
-        {!(currentPage === "stock" && currentView === "turnover") ? <HandbookDifferences /> : null}
+        {!ownForm ? <HandbookDifferences /> : null}
 
         <div className="workspace-body">
           <Suspense fallback={<FullScreenState title="Загружаем раздел" compact />}>
@@ -148,7 +150,7 @@ export default function Dashboard({ user, onLogout }: { user: User; onLogout: ()
           ) : currentPage === "finance" ? (
             <FinanceWorkspace dateRange={dateRange} view={currentView} />
           ) : currentPage === "marketing" ? (
-            currentView === "compensations" ? <MarketingCompensation dateRange={dateRange} /> : <MarketingReports dateRange={dateRange} view={currentView} />
+            currentView === "compensations" ? <MarketingCompensation dateRange={dateRange} onDateRangeChange={setDateRange} /> : <MarketingReports dateRange={dateRange} view={currentView} />
           ) : currentView === "settings" ? <ManagementSettingsPanel /> : currentView === "sync" ? <SyncPanel /> : (
             <>
               <p className="context-note">Служебная диагностика для администратора. Эти сведения не входят в бизнес-отчеты.</p>

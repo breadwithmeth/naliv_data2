@@ -61,6 +61,41 @@ export function calculatedSubtotal(known: number | null, hasCalculatedRows: bool
   return Number.isFinite(known) && (known !== 0 || hasCalculatedRows) ? known : null;
 }
 
+export function compensationActivityLabel(activity: CompensationActivity): string {
+  return activity.name === activity.key || activity.name === activity.number ? "Акция без названия" : activity.name;
+}
+
+export function compensationItemLabel(item: CompensationRow): string {
+  return item.name === item.itemKey ? "Товар не определён" : item.name;
+}
+
+export type CompensationBlock = { activity: CompensationActivity; branch: CompensationBranch };
+
+/** One activity in one store per block. The table on the site and the Excel sheets list the same blocks. */
+export function splitCompensationBlocks(report: MarketingCompensationReport) {
+  const calculated: CompensationBlock[] = [], sales: CompensationBlock[] = [], inactive: CompensationBlock[] = [];
+  for (const activity of report.activities) {
+    const target = activity.salesOnly ? sales : calculated;
+    const unresolved = activity.issues.length > 0 || !Number.isFinite(activity.totals.compensation) || activity.totals.incompleteRows > 0
+      || (activity.branches.every(isInactiveCompensationBranch) && !isInactiveCompensationActivity(activity));
+    for (const branch of activity.branches) (!unresolved && isInactiveCompensationBranch(branch) ? inactive : target).push({ activity, branch });
+    // An activity whose stores are unknown still has to be seen, not only counted.
+    if (!activity.branches.length && (activity.salesOnly || report.includeIncomplete)) target.push({ activity,
+      branch: { key: null, name: "Магазин не определён", rows: [], hasSales: false, hasReturns: false, totals: activity.totals, issues: [] } });
+  }
+  return { calculated, sales, inactive };
+}
+
+export const reviewStatus = "Нужна проверка";
+export const uncalculatedStatus = "Нет расчёта";
+/** Status of a product row, or of a block without products. */
+export function compensationStatus({ activity, branch }: CompensationBlock, item: CompensationRow | null): string {
+  const review = activity.issues.length > 0 || branch.issues.length > 0;
+  if (activity.salesOnly) return review || !item || item.issues.length ? reviewStatus : "Без компенсации";
+  if (item && item.compensation === null) return uncalculatedStatus;
+  return review || !item || (!branch.hasSales && !branch.hasReturns) ? reviewStatus : branch.hasSales ? "Рассчитано" : "Возврат";
+}
+
 /** A presentation projection only: financial totals and source issues stay authoritative. */
 export function projectCompensationReport(
   report: MarketingCompensationReport,

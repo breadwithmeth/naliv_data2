@@ -1,0 +1,383 @@
+.compensation-dialog {
+  padding: 0;
+}
+
+.compensation-dialog[open] {
+  gap: 0;
+}
+
+.compensation-report-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 32px;
+  padding: 14px 20px 6px;
+}
+
+.compensation-report-title h2,
+.compensation-report-title p {
+  margin: 0;
+}
+
+.compensation-report-title h2 {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.compensation-report-title p {
+  color: #5d6b82;
+  font-size: 13px;
+}
+
+.compensation-report-head > section {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.compensation-report-head dl {
+  margin: 0;
+}
+
+.compensation-report-head dt {
+  color: #5d6b82;
+  font-size: 13px;
+}
+
+.compensation-report-head dd {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.compensation-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+.compensation-report-actions > :last-child {
+  order: 1;
+}
+
+.compensation-report-help {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+  max-height: 40dvh;
+  flex: none;
+  padding: 0 20px 4px;
+  overflow: auto;
+}
+
+.compensation-method > ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-block: 4px 12px;
+  color: #475467;
+  font-size: 13px;
+  list-style-position: inside;
+}
+
+.compensation-report-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 20px;
+  border-block: 1px solid #dce4ef;
+  background: #f7f9fc;
+  font-size: 14px;
+}
+
+.compensation-report-bar > input[type="search"] {
+  flex: 0 1 240px;
+}
+
+.compensation-report-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  color: #5d6b82;
+}
+
+.compensation-report-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #b9c5d6 transparent;
+}
+
+.compensation-report-scroll:focus-visible {
+  outline: 2px solid #2864d8;
+  outline-offset: -2px;
+}
+
+.compensation-report-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 13px;
+}
+
+.compensation-report-table :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid #e9eef5;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  text-align: left;
+  vertical-align: top;
+}
+
+.compensation-report-table :is(th, td):first-child {
+  padding-left: 20px;
+}
+
+.compensation-report-table :is(th, td):last-child {
+  padding-right: 20px;
+}
+
+.compensation-report-table .num {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.compensation-report-table tbody td.num:last-child {
+  font-weight: 600;
+}
+
+.compensation-report-table thead th:is(:first-child, :last-child, *) {
+  padding: 0;
+}
+
+.compensation-report-table .negative {
+  color: #b42318;
+}
+
+.compensation-report-table thead th {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  height: 40px;
+  border-bottom-color: #cbd5e1;
+  background: #ffffff;
+}
+
+.compensation-report-table thead button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  color: #475467;
+  background: none;
+  font-weight: 600;
+  text-align: left;
+}
+
+.compensation-report-table thead th:first-child button {
+  padding-left: 20px;
+}
+
+.compensation-report-table thead th:last-child button {
+  padding-right: 20px;
+}
+
+.compensation-report-table thead .num button {
+  justify-content: flex-end;
+}
+
+.compensation-report-table thead :is(button:hover, [aria-sort] button) {
+  color: #194185;
+}
+
+.compensation-report-table thead button:focus-visible {
+  outline-offset: -3px;
+}
+
+.compensation-report-table tbody tr:not(.compensation-group, .compensation-row-detail):hover > * {
+  background: #f7faff;
+}
+
+.compensation-report-table .compensation-group > * {
+  position: sticky;
+  z-index: 2;
+  top: 40px;
+  padding-block: 4px;
+  border-bottom-color: #d5dfec;
+  background: #eaf0f8;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.compensation-group button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  color: #1d2939;
+  background: none;
+  font-weight: 600;
+  text-align: left;
+}
+
+.compensation-group svg {
+  flex: none;
+}
+
+.compensation-group small {
+  margin-left: 10px;
+  color: #475467;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.compensation-report-table tfoot > tr > * {
+  position: sticky;
+  z-index: 3;
+  bottom: 0;
+  padding-block: 11px;
+  border: 0;
+  color: #ffffff;
+  background: #1d2939;
+  font-weight: 600;
+}
+
+.compensation-product {
+  padding: 0;
+  border: 0;
+  color: #1d2939;
+  background: none;
+  text-align: left;
+}
+
+.compensation-product:hover {
+  color: #194185;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.compensation-report-table tbody tr:not(.compensation-group) small {
+  display: block;
+  color: #5d6b82;
+  font-size: 12px;
+}
+
+.compensation-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 5px;
+  color: #8a4b08;
+  background: #fff6e5;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.compensation-unknown {
+  color: #5d6b82;
+  font-weight: 400;
+}
+
+.compensation-row-detail > td {
+  background: #f8fafc;
+}
+
+.compensation-row-detail dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0;
+}
+
+.compensation-row-detail dt {
+  color: #5d6b82;
+  font-size: 12px;
+}
+
+.compensation-row-detail dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.compensation-row-detail ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: #475467;
+}
+
+.compensation-more {
+  margin: 12px 20px 52px;
+}
+
+.compensation-dialog > .compensation-empty {
+  margin: 16px 20px;
+}
+
+.compensation-empty h3 {
+  margin: 0;
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .compensation-report-head,
+  .compensation-report-help,
+  .compensation-report-bar {
+    padding-inline: 12px;
+  }
+
+  .compensation-report-actions {
+    flex: 1 1 100%;
+    justify-content: stretch;
+  }
+
+  .compensation-report-actions .compensation-button {
+    flex: 1 1 130px;
+  }
+
+  .compensation-dialog {
+    overflow: auto;
+  }
+
+  .compensation-report-scroll {
+    flex: none;
+    max-height: 82dvh;
+  }
+
+  .compensation-report-bar > :is(input[type="search"], .picker) {
+    flex: 1 1 100%;
+  }
+
+  .compensation-report-group {
+    margin-left: 0;
+  }
+
+  .compensation-report-table :is(th, td),
+  .compensation-report-table thead button {
+    padding-inline: 6px;
+  }
+
+  .compensation-report-table :is(th, td):first-child,
+  .compensation-report-table thead th:first-child button {
+    padding-left: 12px;
+  }
+
+  .compensation-report-table :is(th, td):last-child,
+  .compensation-report-table thead th:last-child button {
+    padding-right: 12px;
+  }
+}

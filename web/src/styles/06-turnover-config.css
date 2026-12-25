@@ -340,34 +340,12 @@
   overflow-wrap: anywhere;
 }
 
-
-
 .turnover-form {
   min-width: 0;
   border: 1px solid #dce4ef;
   border-radius: 8px;
   background: var(--turnover-paper);
 }
-
-.turnover-fieldset,
-.turnover-checkbox-fieldset {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.turnover-fieldset > legend {
-  max-width: 100%;
-  margin-bottom: 12px;
-  padding: 0;
-  color: var(--turnover-ink);
-  font-size: 16px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-
 
 .turnover-configuration {
   display: grid;
@@ -393,20 +371,6 @@
   .turnover-configuration > .turnover-advanced:not([open]) {
     align-self: center;
   }
-}
-
-
-.turnover-period-inputs,
-.turnover-filter-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 16px;
-  min-width: 0;
-}
-
-.turnover-period-inputs {
-  max-width: 520px;
 }
 
 .turnover-field {
