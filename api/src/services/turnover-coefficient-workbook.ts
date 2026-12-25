@@ -10,7 +10,7 @@ export function styleTurnoverCoefficient(cell: ExcelJS.Cell, value: number | nul
   cell.font = { ...cell.font, color: { argb: "FF1F2937" } };
 }
 
-export function formatTurnoverCoefficientRange(sheet: ExcelJS.Worksheet, column: string, first: number, last: number): void {
+export function formatTurnoverCoefficientRange(sheet: ExcelJS.Worksheet, column: string, first: number, last: number, resetNeutral = true): void {
   if (last < first) return;
   const cell = `${column}${first}`;
   const { poorStart, mediumStart, goodStart } = TURNOVER_COEFFICIENT_THRESHOLDS;
@@ -22,7 +22,7 @@ export function formatTurnoverCoefficientRange(sheet: ExcelJS.Worksheet, column:
       { type: "expression", priority: 2, formulae: [`AND(ISNUMBER(${cell}),${cell}>=${mediumStart},${cell}<${goodStart})`], style: { fill: { type: "pattern", pattern: "solid", bgColor: { argb: colors.orange } }, font: { color: { argb: "FF1F2937" } } } },
       { type: "expression", priority: 3, formulae: [`AND(ISNUMBER(${cell}),${cell}>=${goodStart})`], style: { fill: { type: "pattern", pattern: "solid", bgColor: { argb: colors.green } }, font: { color: { argb: "FF1F2937" } } } },
       // Neutral cells must also override an earlier static fill after recalculation.
-      { type: "expression", priority: 4, formulae: [`IFERROR(OR(NOT(ISNUMBER(${cell})),${cell}<${poorStart}),TRUE)`], style: { fill: { type: "pattern", pattern: "solid", bgColor: { argb: "FFFFFFFF" } } } }
+      ...(resetNeutral ? [{ type: "expression", priority: 4, formulae: [`IFERROR(OR(NOT(ISNUMBER(${cell})),${cell}<${poorStart}),TRUE)`], style: { fill: { type: "pattern", pattern: "solid", bgColor: { argb: "FFFFFFFF" } } } } satisfies ExcelJS.ConditionalFormattingRule] : [])
     ]
   });
 }

@@ -38,11 +38,13 @@ export function IdleBalanceCost({ totals, currency = "" }: { totals: IdleTotals;
   return value === null ? <PreviewNumber value={null} /> : <>{formatMetric(value)}{currency}{totals.partialStockCost && <PartialCostNote />}</>;
 }
 
-export function PurchaseCell({ kind, purchase, headers }: { kind: "purchaseQty" | "purchaseCost" | "profit"; purchase: PurchaseCells; headers: string }) {
+export function PurchaseCell({ kind, purchase, headers }: { kind: "revenue" | "purchaseQty" | "purchaseCost" | "profit"; purchase: PurchaseCells; headers: string }) {
   let content = null;
   if (kind === "purchaseQty") {
     content = purchase.quantity !== null ? <>{formatQuantity(purchase.quantity)}{purchase.quantityPartial && <PartialCostNote />}</>
       : purchase.total ? <PreviewNumber value={null} /> : null;
+  } else if (kind === "revenue") {
+    content = <><PreviewNumber value={purchase.revenue} />{purchase.revenuePartial && <PartialCostNote />}</>;
   } else if (kind === "purchaseCost") {
     content = purchase.cost !== null ? <>{formatMetric(purchase.cost)}{purchase.costPartial && <PartialCostNote />}</>
       : <PreviewNumber value={null} />;
@@ -77,7 +79,7 @@ export function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, 
     flush(index);
     const headers = `${rowHeaders} ${id}`;
     const isMoney = basis === "money";
-    if (column.kind === "purchaseQty" || column.kind === "purchaseCost" || column.kind === "profit") {
+    if (column.kind === "revenue" || column.kind === "purchaseQty" || column.kind === "purchaseCost" || column.kind === "profit") {
       cells.push(purchase ? <PurchaseCell key={key} kind={column.kind} purchase={purchase} headers={headers} />
         : <td key={key} headers={headers} className="turnover-numeric turnover-money" />);
       continue;

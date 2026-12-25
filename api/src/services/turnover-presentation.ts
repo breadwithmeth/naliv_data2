@@ -60,6 +60,9 @@ export function compareTurnoverPresentationRows(a: PresentationRow, b: Presentat
 }
 
 export const TURNOVER_IDLE_LABEL = "Без движения";
+export const RETAIL_LABEL = "Розничная стоимость, ₸";
+export const RETAIL_NOTE = "Проданный за период товар по розничным ценам продажи за вычетом возвратов покупателей";
+export const PROFIT_NOTE = "(Розничная стоимость − Закуп) / Закуп × 100. Если закупа за период не было — пусто";
 
 export type TurnoverStandardColumn =
   | { kind: "day"; date: string; index: number; half: boolean; label: string }

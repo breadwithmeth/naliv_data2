@@ -7,13 +7,13 @@ import type { TurnoverMode, TurnoverRow, TurnoverSales, TurnoverStandardReport, 
 import type { TurnoverStandardColumn, TurnoverStandardMetrics } from "./turnover-presentation.js";
 import { formatTurnoverCoefficientRange, styleTurnoverCoefficient } from "./turnover-coefficient-workbook.js";
 import {
-  TURNOVER_IDLE_LABEL, turnoverStandardColumns, turnoverStandardDates,
+  PROFIT_NOTE, RETAIL_LABEL, RETAIL_NOTE, TURNOVER_IDLE_LABEL, turnoverStandardColumns, turnoverStandardDates,
   turnoverStandardDisplayValue, turnoverStandardValue, turnoverUnitDisplayName
 } from "./turnover-presentation.js";
 import { completeTurnoverReport, TURNOVER_COEFFICIENT_THRESHOLDS } from "./turnover-domain.js";
 import { D, amountNumber, multiplyTurnoverAmounts, turnoverAmounts, type Decimal } from "./turnover-decimal.js";
-import { excessStockCost, knownPeriodSalesCost, previewUnitKey } from "./turnover-scope-totals.js";
-import { PROFIT_NOTE, TurnoverFilterSummary } from "./turnover-filter-summary.js";
+import { excessStockCost, knownPeriodSalesCost } from "./turnover-scope-totals.js";
+import { TurnoverFilterSummary } from "./turnover-filter-summary.js";
 
 const SHEET_NAME = "Оборачиваемость";
 const QUANTITY_FORMAT = "#,##0.##";
@@ -280,31 +280,36 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
     { label: "Средний запас, ₸", width: 26, numFmt: MONEY_FORMAT },
     { label: "Себестоимость продаж, ₸", width: 26, numFmt: MONEY_FORMAT },
     { label: "Излишек запаса, ₸", width: 24, numFmt: MONEY_FORMAT },
+    { label: RETAIL_LABEL, width: 24, numFmt: MONEY_FORMAT },
     { label: "Закуп, шт", width: 16, numFmt: QUANTITY_FORMAT },
     { label: "Закуп, ₸", width: 24, numFmt: MONEY_FORMAT },
     { label: "Рентабельность, %", width: 20, numFmt: PROFIT_FORMAT }
   ];
   const firstCost = identity.length + columns.length + 1;
-  const cost = { stock: firstCost, sales: firstCost + 1, excess: firstCost + 2,
-    purchaseQty: firstCost + 3, purchaseCost: firstCost + 4, profit: firstCost + 5 };
-  const totalsMoney = money
-    ? { stock: metric("average"), sales: metric("sales"), excess: metric("coefficient") }
-    : { stock: cost.stock, sales: cost.sales, excess: cost.excess, purchase: cost.purchaseCost, profit: cost.profit };
-  // The totals grid gives every unit its own column: under the metric columns first,
-  // then in extra columns after the cost columns when a report has more units.
-  const metricColumns = columns.flatMap((column, index) => column.kind === "day" ? [] : [firstDay + index])
-    .filter(index => index !== totalsMoney.stock && index !== totalsMoney.sales && index !== totalsMoney.excess);
-  const extraUnits = Math.max(0, new Set(report.rows.map(previewUnitKey)).size - metricColumns.length);
-  const firstExtra = firstCost + costColumns.length;
-  const unitColumns = [...metricColumns, ...Array.from({ length: extraUnits }, (_, index) => firstExtra + index)];
+  const cost = { stock: firstCost, sales: firstCost + 1, excess: firstCost + 2, revenue: firstCost + 3,
+    purchaseQty: firstCost + 4, purchaseCost: firstCost + 5, profit: firstCost + 6 };
+  const totals: ConstructorParameters<typeof TurnoverFilterSummary>[4] = {
+    ...(splitStores ? { store: 1 } : {}), category: itemColumn - 1, idle: itemColumn, unit: itemColumn + 1,
+    // A money report has no quantity columns; its totals show the quantity sold under the period length.
+    ...(money ? { quantity: { label: "Продано", column: metric("periodDays") },
+      stock: metric("average"), sales: metric("sales"), excess: metric("coefficient") } : {
+      quantity: { label: "Продажи за период", column: metric("sales") }, purchaseQty: cost.purchaseQty,
+      stock: cost.stock, sales: cost.sales, excess: cost.excess, revenue: cost.revenue, purchase: cost.purchaseCost, profit: cost.profit,
+      ratios: {
+        days: columns.flatMap((column, offset) => column.kind === "day"
+          ? [{ column: firstDay + offset, index: column.index, half: column.half, label: calculationHeader(column, basis) }] : []),
+        weighted: metric("weighted"), average: metric("average"), coefficient: metric("coefficient"),
+        periodDays: metric("periodDays"), turnoverDays: metric("turnoverDays")
+      }
+    })
+  };
   sheet.columns = [...identityColumns, ...columns.map((column, index) => {
     if (column.kind === "day") return { width: 11, hidden: true, outlineLevel: 1, style: { numFmt: measureFormat } };
     const numFmt = column.kind === "periodDays" ? "0" : column.kind === "coefficient" ? "0.00"
       : column.kind === "turnoverDays" ? "#,##0.00" : measureFormat;
     // ExcelJS coalesces adjacent equal-width/style columns without comparing `collapsed`.
     return { width: firstDay + index === firstSummary ? 24 : 19, style: { numFmt } };
-  }), ...costColumns.map(({ width, numFmt }) => ({ width, style: { numFmt } })),
-  ...Array.from({ length: extraUnits }, () => ({ width: 16 }))];
+  }), ...costColumns.map(({ width, numFmt }) => ({ width, style: { numFmt } }))];
   // Excel needs a single collapse flag on the visible summary column to the right of the hidden detail.
   // Override only these instances; ExcelJS derives the flag from outlineLevel on the detail columns.
   const expandedDetail = { get: () => false };
@@ -314,17 +319,16 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
   Object.defineProperty(sheet.getColumn(firstSummary), "collapsed", { get: () => true });
   setFullPageSetup(sheet);
   const { poorStart, mediumStart, goodStart } = TURNOVER_COEFFICIENT_THRESHOLDS;
-  const labels = [...identity, ...columns.map(column => calculationHeader(column, basis)), ...costColumns.map(({ label }) => label),
-    ...Array.from({ length: extraUnits }, () => "")];
+  const labels = [...identity, ...columns.map(column => calculationHeader(column, basis)), ...costColumns.map(({ label }) => label)];
   const idColumn = labels.length + 1;
   sheet.getColumn(idColumn).hidden = true;
-  const summary = new TurnoverFilterSummary(sheet, report, idColumn + 1, splitStores,
-    { ...(splitStores ? { store: 1 } : {}), category: itemColumn - 1, idle: itemColumn, units: unitColumns, ...totalsMoney }, days.length);
+  const summary = new TurnoverFilterSummary(sheet, report, idColumn + 1, splitStores, totals, days.length);
   const calculation: CalculationLayout = { columns, refs, basis, periodDays: days.length, unavailable };
   const header = addHeader(sheet, labels);
   header.getCell(refs.coefficient).note = `Коэффициент: Плохо [${poorStart}; ${mediumStart}) · Средне [${mediumStart}; ${goodStart}) · Хорошо ≥ ${goodStart}`;
   if (!money) {
     header.getCell(cost.excess).note = "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0";
+    header.getCell(cost.revenue).note = RETAIL_NOTE;
     header.getCell(cost.profit).note = PROFIT_NOTE;
   }
   header.commit();
@@ -357,19 +361,17 @@ async function createSheets(workbook: StreamingWorkbook, report: TurnoverStandar
       row.getCell(cost.sales).value = salesCost ?? unavailable;
       // Closing stock cost beyond one period of sales; unknown when either side is not fully known.
       row.getCell(cost.excess).value = excess === null ? unavailable : excelCalculatedAmount(excess);
+      const revenue = excelTurnoverAmount(source.periodSales.revenue, source.periodSales.exact?.revenue);
+      row.getCell(cost.revenue).value = revenue ?? unavailable;
       const purchaseCost = excelTurnoverAmount(source.purchaseCost, source.exact?.purchaseCost);
       row.getCell(cost.purchaseCost).value = purchaseCost ?? unavailable;
-      // Blank unless sales cost is fully known and a purchase happened; partial sales never give a percentage.
-      const salesRef = `${columnLetter(cost.sales)}${row.number}`, purchaseRef = `${columnLetter(cost.purchaseCost)}${row.number}`;
-      const missing = unavailable ? '"n/a"' : '""';
-      if (entry.partialSales) row.getCell(cost.profit).value = unavailable;
-      else {
-        const known = typeof salesCost === "number" && typeof purchaseCost === "number" && purchaseCost > 0;
-        row.getCell(cost.profit).value = {
-          formula: `IF(AND(ISNUMBER(${salesRef}),ISNUMBER(${purchaseRef}),${purchaseRef}>0),(${salesRef}-${purchaseRef})/${purchaseRef}*100,${missing})`,
-          result: known ? (salesCost - purchaseCost) / purchaseCost * 100 : unavailable ?? ""
-        };
-      }
+      // Blank unless the retail amount is known and a purchase happened.
+      const revenueRef = `${columnLetter(cost.revenue)}${row.number}`, purchaseRef = `${columnLetter(cost.purchaseCost)}${row.number}`;
+      const known = typeof revenue === "number" && typeof purchaseCost === "number" && purchaseCost > 0;
+      row.getCell(cost.profit).value = {
+        formula: `IF(AND(ISNUMBER(${revenueRef}),ISNUMBER(${purchaseRef}),${purchaseRef}>0),(${revenueRef}-${purchaseRef})/${purchaseRef}*100,${missing})`,
+        result: known ? (revenue - purchaseCost) / purchaseCost * 100 : unavailable ?? ""
+      };
     }
     row.getCell(idColumn).value = row.number;
     summary.product(row, source, contribution, excess);

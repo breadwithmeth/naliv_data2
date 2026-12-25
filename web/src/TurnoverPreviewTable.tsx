@@ -102,10 +102,10 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   const purchaseTotalsByScope = useMemo(() => {
     const stores = new Map<string | null, PurchaseScope>();
     if (splitStores) for (const { key, categories } of original.stores) {
-      stores.set(key, scopePurchase(report.rows, categories[0].start, categories.at(-1)!.end, days));
+      stores.set(key, scopePurchase(report.rows, categories[0].start, categories.at(-1)!.end));
     }
-    return { stores, overall: scopePurchase(report.rows, 0, report.rows.length, days) };
-  }, [splitStores, original, report.rows, days]);
+    return { stores, overall: scopePurchase(report.rows, 0, report.rows.length) };
+  }, [splitStores, original, report.rows]);
   // The header percentage always comes from the original category rows, never from the preview filter.
   const categoryShares = useMemo(() => {
     const shares = new Map<string, string>();

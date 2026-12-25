@@ -4,7 +4,7 @@ import { getTurnoverAmount } from "../../../api/src/services/turnover-decimal";
 import { includeTurnoverRow } from "../../../api/src/services/turnover-domain";
 import { turnoverUnitDisplayName } from "../../../api/src/services/turnover-presentation";
 import {
-  idleWindowTotals, previewIdleTotals, profitabilityTotal, purchaseTotals, rowProfitabilityPercent, type IdleWindowKey
+  idleWindowTotals, previewIdleTotals, profitabilityTotal, purchaseTotals, revenueTotal, rowProfitabilityPercent, type IdleWindowKey
 } from "../../../api/src/services/turnover-scope-totals";
 import type { TurnoverIdleWindows } from "../../../api/src/services/turnover-types";
 import { IDLE_NOT_CALCULATED, METRIC_FORMAT } from "./constants";
@@ -20,27 +20,29 @@ export function percent(value: number | null) {
   return value === null ? "—" : `${METRIC_FORMAT.format(value)} %`;
 }
 
-export function rowPurchase(row: TurnoverPreviewRow, days: readonly string[]): PurchaseCells {
+export function rowPurchase(row: TurnoverPreviewRow): PurchaseCells {
   const quantity = getTurnoverAmount(row, "purchaseQty");
   const cost = getTurnoverAmount(row, "purchaseCost");
-  return { quantity: quantity?.toFixed() ?? null, cost: cost?.toFixed() ?? null,
-    profit: rowProfitabilityPercent(row, days)?.toNumber() ?? null, total: false };
+  return { revenue: getTurnoverAmount(row.periodSales, "revenue")?.toFixed() ?? null,
+    quantity: quantity?.toFixed() ?? null, cost: cost?.toFixed() ?? null,
+    profit: rowProfitabilityPercent(row)?.toNumber() ?? null, total: false };
 }
 
-export function scopePurchase(rows: readonly TurnoverPreviewRow[], start: number, end: number, days: readonly string[]): PurchaseScope {
-  return { totals: purchaseTotals(rows, start, end), profit: profitabilityTotal(rows, start, end, days) };
+export function scopePurchase(rows: readonly TurnoverPreviewRow[], start: number, end: number): PurchaseScope {
+  const totals = purchaseTotals(rows, start, end), revenue = revenueTotal(rows, start, end);
+  return { totals, revenue, profit: profitabilityTotal(revenue, totals) };
 }
 
 /** Quantity total for one unit row; `unit` null means the scope has a single unit (its key may differ from the sales key). */
-export function totalPurchase({ totals, profit }: PurchaseScope, basis: GridColumn["basis"], unit: { key?: string; label: string } | null): PurchaseCells {
+export function totalPurchase({ totals, revenue, profit }: PurchaseScope, basis: GridColumn["basis"], unit: { key?: string; label: string } | null): PurchaseCells {
   if (basis === "quantity") {
     const entries = [...totals.byUnit];
     const entry = unit === null ? entries.length === 1 ? entries[0][1] : undefined
       : (unit.key === undefined ? undefined : totals.byUnit.get(unit.key))
         ?? entries.find(([, value]) => turnoverUnitDisplayName(value.unit) === unit.label)?.[1];
-    return { quantity: entry?.quantity?.toFixed() ?? null, quantityPartial: entry?.partial, cost: null, profit: null, total: true };
+    return { revenue: null, quantity: entry?.quantity?.toFixed() ?? null, quantityPartial: entry?.partial, cost: null, profit: null, total: true };
   }
-  return { quantity: null, cost: totals.cost?.toFixed() ?? null, costPartial: totals.partial,
+  return { revenue: revenue.value?.toFixed() ?? null, revenuePartial: revenue.partial, quantity: null, cost: totals.cost?.toFixed() ?? null, costPartial: totals.partial,
     profit: profit.status === "ok" ? profit.value?.toNumber() ?? null : null, profitUnknown: profit.status === "partial", total: true };
 }
 

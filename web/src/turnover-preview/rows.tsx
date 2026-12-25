@@ -27,7 +27,7 @@ export const ProductRows = memo(function ProductRows({ rows, start, end, columns
         </span>}
       </th>
       <StandardMetricCells metrics={row} columns={columns} periodDays={days.length} rowHeaders={`${sectionHeaders} ${rowId}`}
-        excess={excessStockCost(row, days)} purchase={rowPurchase(row, days)} />
+        excess={excessStockCost(row, days)} purchase={rowPurchase(row)} />
     </tr>);
   }
   return <>{products}</>;
@@ -108,7 +108,7 @@ export function CategoryTotals({ rows, start, end, days, idle, windows, ...props
 } & Pick<Parameters<typeof TotalRows>[0], "id" | "columns" | "unitLabels" | "parentHeaders" | "showUnits" | "showMoney">) {
   const totals = useMemo(() => categoryPreviewTotals(rows, start, end, days), [rows, start, end, days]);
   const idleTotals = useMemo(() => idle ? idleScope(rows, start, end, windows) : null, [idle, rows, start, end, windows]);
-  const purchase = useMemo(() => scopePurchase(rows, start, end, days), [rows, start, end, days]);
+  const purchase = useMemo(() => scopePurchase(rows, start, end), [rows, start, end]);
   const excess = useMemo(() => props.showMoney ? previewExcessStockTotal(rows, start, end, days) : undefined,
     [props.showMoney, rows, start, end, days]);
   return <TotalRows {...props} {...totals} level="category" label="ИТОГО по категории" idleLabel="ТБД по категории"

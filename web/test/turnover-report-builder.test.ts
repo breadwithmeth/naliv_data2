@@ -228,7 +228,7 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   const total = await quantityCells(quantity);
   const financial = await moneyCells(money);
   assert.deepEqual(total.slice(-4, -2), ["31", "125 030"]);
-  assert.deepEqual(financial, ["100", "280 123,25", "0", "", "1 000 000", "28,00 %"]);
+  assert.deepEqual(financial, ["100", "280 123,25", "0", "2 000 000", "", "1 000 000", "100,00 %"]);
   const counted = new Set<string>();
   for (const block of await blocks.all()) {
     const blockStart = Number(await block.getAttribute("data-turnover-block"));
@@ -261,9 +261,9 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
     const observed = await cells(item);
     assert.equal(observed[0], String(10 + index % 7));
     assert.equal(observed[32], String(40 + index % 7));
-    assert.deepEqual(observed.slice(-12), [
+    assert.deepEqual(observed.slice(-13), [
       String(30 * (25 + index % 7)), String(20 + index % 5), "2,5", "31", String(salesAt(index)), "1,2",
-      String(200 + index % 11), String(250 + index % 13), "0", "4", "200", `${((50 + index % 13) / 2).toFixed(2).replace(".", ",")} %`
+      String(200 + index % 11), String(250 + index % 13), "0", "400", "4", "200", "100,00 %"
     ]);
     assert.equal(await dialog.locator(".turnover-preview-product").filter({ hasText: expected[index].name }).count(), 1);
   }
@@ -272,7 +272,7 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   assert.equal(await dialog.locator("thead .turnover-preview-date").count(), 0);
   const firstProduct = blocks.first().locator(".turnover-preview-product").first();
   await firstProduct.waitFor({ state: "attached" });
-  assert.deepEqual(await cells(firstProduct.locator("..")), ["750", "20", "2,5", "31", "25", "1,2", "200", "250", "0", "4", "200", "25,00 %"]);
+  assert.deepEqual(await cells(firstProduct.locator("..")), ["750", "20", "2,5", "31", "25", "1,2", "200", "250", "0", "400", "4", "200", "100,00 %"]);
   assert.deepEqual(await quantityCells(quantity), total.slice(-7));
   assert.deepEqual(await moneyCells(money), financial);
   assert.equal(previews.count, 1);

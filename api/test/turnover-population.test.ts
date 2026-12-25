@@ -391,7 +391,7 @@ test("default turnover population is filtered before daily, grouping and totals,
         assert.ok(costColumn > 0);
         const excessColumn = headers.indexOf("Излишек запаса, ₸");
         assert.ok(excessColumn > 0);
-        assert.deepEqual(headers.slice(excessColumn + 1, excessColumn + 4), ["Закуп, шт", "Закуп, ₸", "Рентабельность, %"]);
+        assert.deepEqual(headers.slice(excessColumn + 1, excessColumn + 5), ["Розничная стоимость, ₸", "Закуп, шт", "Закуп, ₸", "Рентабельность, %"]);
         let idleTitle = 0;
         sheet.eachRow((row, number) => { if (row.getCell(1).value === "ТБД по периодам") idleTitle = number; });
         assert.ok(idleTitle > 0, "the prior-period ТБД table follows the totals grid");
@@ -406,7 +406,7 @@ test("default turnover population is filtered before daily, grouping and totals,
             assert.equal(product, undefined, "The selected product must appear only once");
             product = row;
           }
-          if (row.getCell(itemColumn - 1).value === "Всего") {
+          if (row.getCell(itemColumn - 1).value === "Всего" && row.getCell(itemColumn + 1).value === "₸") {
             assert.equal(visibleTotal, undefined, "One total for visible products");
             visibleTotal = row;
           }

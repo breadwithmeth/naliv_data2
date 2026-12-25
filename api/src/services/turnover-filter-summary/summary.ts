@@ -1,17 +1,24 @@
 import ExcelJS from "exceljs";
-import { ZERO_AMOUNT, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, type Decimal } from "../turnover-decimal.js";
+import { ZERO_AMOUNT, addTurnoverAmounts, chronologicalTurnoverStock, getTurnoverAmount, multiplyTurnoverAmounts, type Decimal } from "../turnover-decimal.js";
+import { exactTurnoverRatios } from "../turnover-domain.js";
+import { formatTurnoverCoefficientRange } from "../turnover-coefficient-workbook.js";
 import { TurnoverExactFilterAmounts } from "../turnover-exact-filter-amounts.js";
-import { turnoverUnitDisplayName, turnoverUnitLabels } from "../turnover-presentation.js";
+import { PROFIT_NOTE, RETAIL_LABEL, RETAIL_NOTE, turnoverUnitDisplayName, turnoverUnitLabels } from "../turnover-presentation.js";
 import { idleWindowTotals, previewUnitKey, previousCalendarWindows, type IdleWindowKey } from "../turnover-scope-totals.js";
 import type { TurnoverStandardReport, TurnoverStandardRow } from "../turnover-types.js";
-import { EXCEL_NBSP, NOT_CALCULATED, PARTIAL, EXCLUDED, EMPTY, IDLE_NOT_CALCULATED, PROFIT_FORMAT, PROFIT_NOTE, CURRENCY, MONEY_SUFFIX, AMOUNT_FORMAT, STOCK_CENTS_BITS, STOCK_LIMIT, UNSAFE_STOCK_PEAK, productField, summaryField, type Bounds, type Stock, type Scope, type NamedScope, type StoreScope, type Layout, type MoneyField, type Sale, type Measure, type GridValue, type GridValues, type GridStyle, amount, scope, namedScope, excelValue, literal, comma, unbreakable, russianNumber, fixedHundredths, ifNonempty, writeAmount, record } from "./helpers.js";
+import { EXCEL_NBSP, NOT_CALCULATED, PARTIAL, EXCLUDED, EMPTY, IDLE_NOT_CALCULATED, PROFIT_FORMAT, CURRENCY, MONEY_SUFFIX, AMOUNT_FORMAT, QUANTITY_FORMAT, STOCK_CENTS_BITS, STOCK_LIMIT, UNSAFE_STOCK_PEAK, productField, summaryField, type Bounds, type UnitAmount, type Position, type Stock, type Scope, type NamedScope, type StoreScope, type Layout, type MoneyField, type Sale, type Amount, type CellResult, type Measure, type GridValue, type GridStyle, amount, scope, namedScope, excelValue, literal, comma, unbreakable, russianNumber, fixedHundredths, ifNonempty, writeAmount, record } from "./helpers.js";
 
 export class TurnoverFilterSummary {
   private readonly hiddenLetters: readonly string[];
   private readonly sortId: string;
   private readonly sortIdRange: string;
   private readonly exact: Record<MoneyField | "quantity", TurnoverExactFilterAmounts>;
-  private readonly dailyStart: number;
+  private readonly dailyStart = summaryField.end;
+  /** Hidden daily closing quantities, following the daily stock costs. */
+  private readonly quantityStart: number;
+  private readonly quantityDays: number;
+  private firstTotal = 0;
+  private lastTotal = 0;
   private readonly certified: boolean;
   private readonly unitIndexes = new Map<string | null, number>();
   private readonly unitLabels: string[] = [];
@@ -45,9 +52,9 @@ export class TurnoverFilterSummary {
       this.unitLabels.push(key === null ? "Без единицы" : key === "unit:pieces" ? "шт" :
         canonicalLabels.get(key) ?? turnoverUnitDisplayName(row.unit, row.daily[0]?.unitKey));
     }
-    if (this.unitLabels.length > layout.units.length) throw new Error("Не хватает столбцов для итогов по единицам учёта");
-    this.dailyStart = summaryField.unitStart + this.unitLabels.length;
-    this.hiddenLetters = Array.from({ length: this.dailyStart + periodDays }, (_, offset) => {
+    this.quantityDays = layout.ratios ? periodDays : 0;
+    this.quantityStart = this.dailyStart + periodDays;
+    this.hiddenLetters = Array.from({ length: this.quantityStart + this.quantityDays }, (_, offset) => {
       const column = sheet.getColumn(firstHelper + offset);
       column.hidden = true;
       return column.letter;
@@ -56,9 +63,11 @@ export class TurnoverFilterSummary {
     const sales = new TurnoverExactFilterAmounts(sheet, next, report);
     const excess = new TurnoverExactFilterAmounts(sheet, sales.nextColumn, report, "excess");
     const purchase = new TurnoverExactFilterAmounts(sheet, excess.nextColumn, report, "purchase");
-    this.exact = { sales, excess, purchase, quantity: new TurnoverExactFilterAmounts(sheet, purchase.nextColumn, report, "quantity") };
+    const revenue = new TurnoverExactFilterAmounts(sheet, purchase.nextColumn, report, "revenue");
+    this.exact = { sales, excess, purchase, revenue, quantity: new TurnoverExactFilterAmounts(sheet, revenue.nextColumn, report, "quantity") };
     this.sortId = `$${sheet.getColumn(firstHelper - 1).letter}`;
-    const positionLimit = Math.min(1048576, Math.max(2, 1 + report.rows.length * (splitStores ? 6 : 3)));
+    // Products with the blank rows between shops; the totals below never hold a product.
+    const positionLimit = Math.min(1048576, Math.max(2, 1 + report.rows.length * (splitStores ? 2 : 1)));
     this.sortIdRange = `${this.sortId}$2:${this.sortId}$${positionLimit}`;
   }
 
@@ -69,6 +78,9 @@ export class TurnoverFilterSummary {
     const quantity = key === null ? null : getTurnoverAmount(source.periodSales, "quantity");
     const idle = this.certified && source.idleStock === true;
     const purchase = this.layout.purchase === undefined ? null : getTurnoverAmount(source, "purchaseCost");
+    const revenue = this.layout.revenue === undefined ? null : getTurnoverAmount(source.periodSales, "revenue");
+    const purchaseQty = this.layout.purchaseQty === undefined || key === null ? null : getTurnoverAmount(source, "purchaseQty");
+    const values: Position = { row: original, idle, sale, excess, revenue, purchase, unit: id, quantity, purchaseQty };
     const storeKey = this.splitStores ? source.storeKey : null;
     let store = this.stores.get(storeKey);
     if (!store) {
@@ -87,14 +99,14 @@ export class TurnoverFilterSummary {
     this.allRows.push(source);
     const categoryScope = category.scope;
     this.helper(target, productField.category, categoryScope.membership!.id);
-    record(categoryScope, original, idle, sale, excess, id, quantity, purchase);
+    const units = [record(categoryScope, values, this.quantityDays), record(this.overall, values, this.quantityDays)];
     if (store.total) {
       const storeScope = store.total.scope;
       this.helper(target, productField.store, storeScope.membership!.id);
-      record(storeScope, original, idle, sale, excess, id, quantity, purchase);
+      units.push(record(storeScope, values, this.quantityDays));
     }
-    record(this.overall, original, idle, sale, excess, id, quantity, purchase);
     this.recordStock(target, source, categoryScope.stock, store.total?.scope.stock);
+    if (this.quantityDays) this.recordQuantity(target, source, key !== null, units);
 
     const position = `${this.sortId}$${original}`;
     // Sort moves the position ID with the visible data, not this shadow row.
@@ -111,9 +123,11 @@ export class TurnoverFilterSummary {
     }
     if (excess !== null) writeAmount(target, this.firstHelper + productField.excess, excess, this.exact.excess);
     if (purchase !== null) writeAmount(target, this.firstHelper + productField.purchase, purchase, this.exact.purchase);
-    if (!sale.partial && sale.value !== null && purchase !== null) {
+    if (revenue !== null) writeAmount(target, this.firstHelper + productField.revenue, revenue, this.exact.revenue);
+    if (purchaseQty !== null) this.helper(target, productField.purchaseQty, purchaseQty.toNumber());
+    if (revenue !== null && purchase !== null) {
       // Plain numbers are enough: a percentage is shown to hundredths, not summed exactly.
-      this.helper(target, productField.pairSales, sale.value.toNumber());
+      this.helper(target, productField.pairRevenue, revenue.toNumber());
       this.helper(target, productField.pairPurchase, purchase.toNumber());
     }
     this.helper(target, productField.unit, id);
@@ -162,6 +176,21 @@ export class TurnoverFilterSummary {
     }
   }
 
+  /** Daily quantities are copied to hidden columns because a sort moves only the visible ones. */
+  private recordQuantity(target: ExcelJS.Row, source: TurnoverStandardRow, knownUnit: boolean, units: readonly UnitAmount[]) {
+    const quantities = knownUnit ? source.daily.map(day => getTurnoverAmount(day, "quantity")) : [null];
+    if (quantities.includes(null)) {
+      this.helper(target, productField.missingQuantity, 1);
+      for (const unit of units) unit.daily = null;
+      return;
+    }
+    quantities.forEach((quantity, day) => {
+      if (quantity!.isZero()) return;
+      this.helper(target, this.quantityStart + day, quantity!.toNumber());
+      for (const { daily } of units) if (daily) daily[day] = addTurnoverAmounts(daily[day]!, quantity!);
+    });
+  }
+
   endCategory(group: string) {
     this.category!.label ||= group;
   }
@@ -177,12 +206,7 @@ export class TurnoverFilterSummary {
     title.height = 21;
     this.display(title, 1, "Итоги", "left", "title");
     title.commit();
-    this.grid(this.sheet.addRow([]), {
-      store: this.splitStores ? "Магазин" : undefined,
-      category: "Категория", idle: "ТБД", unit: slot => `Продано, ${this.unitLabels[slot]}`,
-      stock: "Средний запас, ₸", sales: "Себестоимость продаж, ₸", excess: "Излишек запаса, ₸",
-      purchase: "Закуп, ₸", profit: "Рентабельность, %"
-    }, "header");
+    this.writeHeader();
 
     let first = true;
     for (const { total, categories } of this.stores.values()) {
@@ -192,6 +216,8 @@ export class TurnoverFilterSummary {
       if (total) this.writeScope(total.scope, "Итого", "subtotal", total.label);
     }
     this.writeScope(this.overall, "Всего", "subtotal");
+    const { ratios } = this.layout;
+    if (ratios) formatTurnoverCoefficientRange(this.sheet, this.sheet.getColumn(ratios.coefficient).letter, this.firstTotal, this.lastTotal, false);
     this.writeIdleWindows();
   }
 
@@ -261,61 +287,110 @@ export class TurnoverFilterSummary {
     row.commit();
   }
 
-  private writeScope(entry: Scope, category: string, style: GridStyle, store?: string) {
+  private writeHeader() {
+    const { store, category, idle, unit, quantity, purchaseQty, ratios, stock, sales, excess, revenue, purchase, profit } = this.layout;
     const row = this.sheet.addRow([]);
-    if (!entry.count) {
-      this.grid(row, { store, category, idle: entry.membership ? EXCLUDED : EMPTY, unit: () => EXCLUDED,
-        stock: EXCLUDED, sales: EXCLUDED, excess: EXCLUDED, purchase: EXCLUDED, profit: EXCLUDED }, style);
-      return;
+    const labels: (readonly [column: number | undefined, label: string, note?: string])[] = [
+      [store, "Магазин"], [category, "Категория"], [idle, "ТБД"], [unit, "Ед. учёта"], [quantity.column, quantity.label],
+      [stock, "Средний запас, ₸"], [sales, "Себестоимость продаж, ₸"],
+      [excess, "Излишек запаса, ₸", "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0"],
+      [revenue, RETAIL_LABEL, RETAIL_NOTE], [purchaseQty, "Закуп, шт"], [purchase, "Закуп, ₸"], [profit, "Рентабельность, %", PROFIT_NOTE],
+      ...(ratios ? [...ratios.days.map(({ column, label }) => [column, label] as const), [ratios.weighted, "Сумма остатков за период"] as const,
+        [ratios.average, "Средний товарный запас"] as const,
+        [ratios.coefficient, "Коэффициент оборачиваемости", "Продажи за период / средний товарный запас — отдельно по каждой единице учёта"] as const,
+        [ratios.periodDays, "Дней в периоде"] as const, [ratios.turnoverDays, "Дни оборота"] as const] : [])
+    ];
+    for (const [column, label, note] of labels) {
+      if (column === undefined) continue;
+      this.display(row, column, label, column <= unit ? "left" : "right", "header");
+      const cell = row.getCell(column);
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9EAF7" } };
+      if (note) cell.note = note;
     }
-    const count = this.ref(summaryField.count, row.number);
-    const eligible = this.eligible(entry);
-    this.helper(row, summaryField.count, { formula: `COUNTIFS(${eligible})`, result: entry.count });
-    this.grid(row, {
-      store, category,
-      idle: this.idle(entry, count, eligible),
-      unit: slot => this.quantity(row, entry, slot),
-      stock: this.stock(row, entry, count, eligible),
-      sales: this.money(row, entry, count, eligible, "sales"),
-      excess: this.money(row, entry, count, eligible, "excess"),
-      purchase: this.layout.purchase === undefined ? EXCLUDED : this.money(row, entry, count, eligible, "purchase"),
-      profit: this.layout.profit === undefined ? EXCLUDED : this.profit(row, entry, count, eligible)
-    }, style);
+    row.height = 30;
+    row.commit();
   }
 
-  private grid(row: ExcelJS.Row, values: GridValues, style: GridStyle) {
-    const { store, category, idle, units, stock, sales, excess, purchase, profit } = this.layout;
-    if (store !== undefined && values.store !== undefined) this.display(row, store, values.store, "left", style);
-    this.display(row, category, values.category, "left", style);
-    this.display(row, idle, values.idle, "left", style);
-    let last = Math.max(stock, sales, excess, purchase ?? 0, profit ?? 0);
-    for (let slot = 0; slot < this.unitLabels.length; slot++) {
-      const column = units[slot]!;
-      this.display(row, column, values.unit(slot), "right", style);
-      last = Math.max(last, column);
+  /** One row per unit for quantities and their ratios, then one row for the money of all units. */
+  private writeScope(entry: Scope, category: string, style: GridStyle, store?: string) {
+    const { layout } = this;
+    const start = (unit: string) => {
+      const row = this.sheet.addRow([]);
+      if (layout.store !== undefined && store !== undefined) this.display(row, layout.store, store, "left", style);
+      this.display(row, layout.category, category, "left", style);
+      this.display(row, layout.unit, unit, "left", style);
+      row.height = 15;
+      this.firstTotal ||= row.number;
+      this.lastTotal = row.number;
+      return row;
+    };
+    for (const [id, unit] of entry.units) {
+      const row = start(this.unitLabels[id - 1]!);
+      this.writeUnit(row, entry, id, unit, style);
+      row.commit();
     }
-    this.display(row, stock, values.stock, "right", style);
-    this.display(row, sales, values.sales, "right", style);
-    this.display(row, excess, values.excess, "right", style);
-    if (purchase !== undefined) this.display(row, purchase, values.purchase, "right", style);
-    if (profit !== undefined) this.display(row, profit, values.profit, "right", style);
-    if (style === "header") {
-      row.getCell(excess).note = "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0";
-      if (profit !== undefined) row.getCell(profit).note = PROFIT_NOTE;
-      for (let index = store ?? category; index <= last; index++) {
-        if (!this.sheet.getColumn(index).hidden) {
-          row.getCell(index).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9EAF7" } };
-        }
-      }
-    } else {
-      row.getCell(stock).numFmt = AMOUNT_FORMAT;
-      row.getCell(sales).numFmt = AMOUNT_FORMAT;
-      row.getCell(excess).numFmt = AMOUNT_FORMAT;
-      if (purchase !== undefined) row.getCell(purchase).numFmt = AMOUNT_FORMAT;
-      if (profit !== undefined) row.getCell(profit).numFmt = PROFIT_FORMAT;
+    const row = start(CURRENCY);
+    const eligible = entry.count ? this.eligible(entry) : "";
+    const count = this.ref(summaryField.count, row.number);
+    const cell = (column: number | undefined, measure: () => GridValue, numFmt: string) => {
+      if (column === undefined) return;
+      this.display(row, column, entry.count ? measure() : EXCLUDED, "right", style);
+      row.getCell(column).numFmt = numFmt;
+    };
+    if (entry.count) this.helper(row, summaryField.count, { formula: `COUNTIFS(${eligible})`, result: entry.count });
+    this.display(row, layout.idle, entry.count ? this.idle(entry, count, eligible) : EMPTY, "left", style);
+    cell(layout.stock, () => this.stock(row, entry, count, eligible), AMOUNT_FORMAT);
+    for (const field of ["sales", "excess", "revenue", "purchase"] as const) {
+      cell(layout[field], () => this.money(row, entry, count, eligible, field), AMOUNT_FORMAT);
     }
-    row.height = style === "header" ? 30 : 15;
+    cell(layout.profit, () => this.profit(row, entry, count, eligible), PROFIT_FORMAT);
     row.commit();
+  }
+
+  private writeUnit(row: ExcelJS.Row, entry: Scope, id: number, unit: UnitAmount, style: GridStyle) {
+    const { quantity, purchaseQty, ratios } = this.layout;
+    const eligible = `${this.span(productField.unit, unit)},${id},${this.eligible(entry, unit)}`;
+    const count = this.ref(summaryField.count, row.number);
+    this.helper(row, summaryField.count, { formula: `COUNTIFS(${eligible})`, result: unit.count });
+    const sold = this.quantity(row, unit, id - 1, count, eligible);
+    this.display(row, quantity.column, sold, "right", style);
+    if (purchaseQty !== undefined) this.display(row, purchaseQty, this.purchaseQuantity(row, unit, count, eligible), "right", style);
+    if (!ratios) return;
+
+    const number = row.number, { periodDays } = this;
+    const at = (column: number) => `${this.sheet.getColumn(column).letter}${number}`;
+    const set = (column: number, formula: string, value: CellResult, numFmt: string) => {
+      this.display(row, column, { formula, value }, "right", style);
+      row.getCell(column).numFmt = numFmt;
+    };
+    const missing = this.ref(productField.missingQuantity, number);
+    this.helper(row, productField.missingQuantity, {
+      formula: `SUMIFS(${this.span(productField.missingQuantity, unit)},${eligible})`, result: unit.daily ? 0 : 1 });
+    const full = new Map(ratios.days.filter(day => !day.half).map(day => [day.index, day.column]));
+    for (const { column, index, half } of ratios.days) {
+      const value = unit.daily?.[index];
+      if (half) set(column, `IF(ISNUMBER(${at(full.get(index)!)}),${at(full.get(index)!)}/2,"")`,
+        value ? multiplyTurnoverAmounts(value, 0.5).toNumber() : "", QUANTITY_FORMAT);
+      // Rounding removes binary residue, which would otherwise count an emptied day as a day in stock.
+      else set(column, `IF(OR(${count}=0,${missing}>0),"",ROUND(SUMIFS(${this.span(this.quantityStart + index, unit)},${eligible}),9))`,
+        value?.toNumber() ?? "", QUANTITY_FORMAT);
+    }
+    const halves = ratios.days.filter(day => day.half).map(day => at(day.column));
+    const [first, last] = [halves[0]!, halves.at(-1)!];
+    const { weighted, average } = unit.daily ? chronologicalTurnoverStock(unit.daily, value => value) : { weighted: null, average: null };
+    set(ratios.weighted, ifNonempty(count, `IF(COUNT(${first}:${last})=${periodDays},SUMIF(${first}:${last},">0"),${literal(NOT_CALCULATED)})`, literal(EXCLUDED)),
+      weighted?.toNumber() ?? NOT_CALCULATED, QUANTITY_FORMAT);
+    const sum = at(ratios.weighted), mean = at(ratios.average), coefficient = at(ratios.coefficient);
+    set(ratios.average, `IF(ISNUMBER(${sum}),IF(${sum}=0,0,${sum}/(COUNTIF(${first}:${last},">0")-IF(${first}>0,0.5,0)-IF(${last}>0,0.5,0))),${sum})`,
+      average?.toNumber() ?? NOT_CALCULATED, QUANTITY_FORMAT);
+    const ratio = exactTurnoverRatios(unit.known === unit.count ? unit.sum : null, average, periodDays);
+    const complete = `AND(ISNUMBER(${mean}),ISNUMBER(${sold.raw}),${sold.known}=${count})`;
+    set(ratios.coefficient, `IF(${complete},IF(AND(${sold.raw}>=0,${mean}>0),${sold.raw}/${mean},${literal(EXCLUDED)}),${literal(EXCLUDED)})`,
+      ratio.coefficient ?? EXCLUDED, "0.00");
+    set(ratios.turnoverDays, `IF(ISNUMBER(${coefficient}),IF(${coefficient}>0,${periodDays}/${coefficient},${literal(EXCLUDED)}),${literal(EXCLUDED)})`,
+      ratio.days ?? EXCLUDED, "#,##0.00");
+    row.getCell(ratios.periodDays).numFmt = "0";
+    this.display(row, ratios.periodDays, { formula: `${periodDays}`, value: periodDays }, "right", style);
   }
 
   private display(row: ExcelJS.Row, index: number, input: GridValue, horizontal: "left" | "right", style: GridStyle) {
@@ -398,16 +473,16 @@ export class TurnoverFilterSummary {
     return { formula, value };
   }
 
-  /** (Σ sales − Σ purchase) / Σ purchase × 100 over the visible products whose sales and purchase are both known. */
+  /** (Σ revenue − Σ purchase) / Σ purchase × 100 over the visible products whose revenue and purchase are both known. */
   private profit(row: ExcelJS.Row, entry: Scope, count: string, eligible: string): Measure {
     const pairs = `COUNTIFS(${eligible},${this.span(productField.pairPurchase, entry)},"<>")`;
     const purchase = `SUMIFS(${this.span(productField.pairPurchase, entry)},${eligible})`;
-    const sales = `SUMIFS(${this.span(productField.pairSales, entry)},${eligible})`;
+    const revenue = `SUMIFS(${this.span(productField.pairRevenue, entry)},${eligible})`;
     const raw = this.ref(summaryField.profit, row.number);
-    const { pairs: known, pairSales, pairPurchase } = entry;
-    const value = pairPurchase.gt(0) ? pairSales.minus(pairPurchase).div(pairPurchase).times(100) : null;
+    const { pairs: known, pairRevenue, pairPurchase } = entry;
+    const value = pairPurchase.gt(0) ? pairRevenue.minus(pairPurchase).div(pairPurchase).times(100) : null;
     this.helper(row, summaryField.profit, {
-      formula: `IF(${purchase}>0,(${sales}-${purchase})/${purchase}*100,0)`, result: value === null ? 0 : value.toNumber()
+      formula: `IF(${purchase}>0,(${revenue}-${purchase})/${purchase}*100,0)`, result: value === null ? 0 : value.toNumber()
     });
     const partial = `${literal(PARTIAL)}&${unbreakable(`FIXED(${raw},2)`)}&"%"`;
     const formula = ifNonempty(count, `IF(${pairs}=0,${literal(NOT_CALCULATED)},IF(${purchase}<=0,${literal(EXCLUDED)},` +
@@ -428,32 +503,34 @@ export class TurnoverFilterSummary {
     };
   }
 
-  private quantity(row: ExcelJS.Row, entry: Scope, slot: number): GridValue {
-    const id = slot + 1;
-    const unit = entry.units.get(id);
-    if (!unit) return EXCLUDED;
-    const units = this.span(productField.unit, unit);
-    const eligible = `${units},${id},${this.eligible(entry, unit)}`;
-    const count = `COUNTIFS(${eligible})`;
-    if (!unit.known) return {
-      formula: ifNonempty(count, literal(NOT_CALCULATED), literal(EXCLUDED)), value: NOT_CALCULATED
-    };
+  /** Quantity sold in one unit: display text, with the raw sum and the number of known products for the ratios. */
+  private quantity(row: ExcelJS.Row, unit: UnitAmount, slot: number, count: string, eligible: string): Measure & { raw: string; known: string } {
     const arithmetic = this.exact.quantity;
-    const quantity = this.span(productField.quantity, unit);
-    const known = `COUNTIFS(${eligible},${quantity},"<>")`;
+    const range = this.span(productField.quantity, unit);
+    const known = `COUNTIFS(${eligible},${range},"<>")`;
     const exact = excelValue(unit.sum);
     const limb = arithmetic.usesLimbs(slot) ? arithmetic.formula(row, unit.first, unit.last, slot, eligible) : undefined;
-    const rawField = summaryField.unitStart + slot;
-    if (!limb) this.helper(row, rawField, { formula: `SUMIFS(${quantity},${eligible})/1E${arithmetic.places(slot)}`, result: exact });
-    const raw = limb?.raw ?? this.ref(rawField, row.number);
+    if (!limb) this.helper(row, summaryField.quantity, { formula: `SUMIFS(${range},${eligible})/1E${arithmetic.places(slot)}`, result: exact });
+    const raw = limb?.raw ?? this.ref(summaryField.quantity, row.number);
+    return { ...this.quantityText(raw, count, known, unit, unit.count, limb?.rounded), raw, known };
+  }
+
+  private purchaseQuantity(row: ExcelJS.Row, { purchase, ...unit }: UnitAmount, count: string, eligible: string): Measure {
+    const range = this.span(productField.purchaseQty, unit);
+    this.helper(row, summaryField.purchaseQty, { formula: `ROUND(SUMIFS(${range},${eligible}),9)`, result: purchase.sum.toNumber() });
+    return this.quantityText(this.ref(summaryField.purchaseQty, row.number), count, `COUNTIFS(${eligible},${range},"<>")`, purchase, unit.count);
+  }
+
+  private quantityText(raw: string, count: string, known: string, amount: Amount, products: number, exactText?: string): Measure {
+    if (!amount.known) return { formula: ifNonempty(count, literal(NOT_CALCULATED), literal(EXCLUDED)), value: NOT_CALCULATED };
     const rounded = `ROUND(${raw},2)`;
     const decimals = `IF(${rounded}=ROUND(${rounded},0),0,IF(${rounded}=ROUND(${rounded},1),1,2))`;
     const formatted = unbreakable(`FIXED(${rounded},${decimals})`);
-    const display = limb ? `IF(ISNUMBER(${raw}),${formatted},${limb.rounded})` : formatted;
+    const display = exactText ? `IF(ISNUMBER(${raw}),${formatted},${exactText})` : formatted;
     const formula = ifNonempty(count, ifNonempty(known,
       `IF(${known}<${count},${literal(PARTIAL)},"")&${display}`, literal(NOT_CALCULATED)), literal(EXCLUDED));
-    const fixed = fixedHundredths(unit.sum).replace(/\.?0+$/, "");
-    const value = `${unit.known < unit.count ? PARTIAL : ""}${typeof exact === "number" ? russianNumber(fixed) : comma(fixed)}`;
+    const fixed = fixedHundredths(amount.sum).replace(/\.?0+$/, "");
+    const value = `${amount.known < products ? PARTIAL : ""}${typeof excelValue(amount.sum) === "number" ? russianNumber(fixed) : comma(fixed)}`;
     return { formula, value };
   }
 }

@@ -116,6 +116,7 @@ export const notCalculated = "Не рассчитано";
 export const purchaseQtyHeader = "Закуп, шт";
 export const purchaseCostHeader = "Закуп, ₸";
 export const profitabilityHeader = "Рентабельность, %";
+export const retailHeader = "Розничная стоимость, ₸";
 export const idleTableTitle = "ТБД по периодам";
 export const moneyFormat = '#,##0.00" ₸"';
 
@@ -147,64 +148,68 @@ export function assertPartialProductCost(cell: ExcelJS.Cell, value: number) {
   assert.match(JSON.stringify(cell.note) ?? "", /Неполная сумма.*известн/iu);
 }
 
+/** Totals by scope: one row per unit, closed by the money row («₸»). A unit the scope has not got maps to an empty cell. */
 export function totalsGrid(sheet: ExcelJS.Worksheet, units: readonly string[] = ["л"]) {
   const idle = headerColumn(sheet, "Номенклатура");
-  const category = headerColumn(sheet, "Группа");
+  const category = headerColumn(sheet, "Группа"), unit = headerColumn(sheet, "Ед. учёта");
   const split = category === 2;
   const money = !(sheet.getRow(1).values as ExcelJS.CellValue[]).includes(stockCostHeader);
-  const start = headerColumn(sheet, money ? "Сумма остатков за период, ₸" : "Сумма остатков за период");
   const stock = headerColumn(sheet, money ? "Средний товарный запас, ₸" : stockCostHeader);
   const cost = headerColumn(sheet, calculationCostHeader);
   const excess = headerColumn(sheet, money ? "Коэффициент оборачиваемости" : excessHeader);
-  const metricSlots = Array.from({ length: 6 }, (_, i) => start + i);
-  const unitSlots = metricSlots.filter(col => col !== stock && col !== cost && col !== excess);
+  const quantity = headerColumn(sheet, money ? "Дней в периоде" : calculationQtyHeader);
   const end = filterEnd(sheet);
   assert.ok(!sheet.findRow(end + 1)?.hasValues, "one physical blank row keeps the grid outside AutoFilter");
   assert.equal(sheet.getRow(end + 2).getCell(1).value, "Итоги");
-  const header = sheet.getRow(end + 3);
-  const unitColumns = units.map((unit, i) => {
-    const column = unitSlots[i] ?? start + (money ? 6 : 12) + i - unitSlots.length;
-    return [column, `Продано, ${unit}`] as const;
-  });
+  const headings = (row: ExcelJS.Row) => {
+    const values: [number, ExcelJS.CellValue][] = [];
+    row.eachCell((cell, column) => values.push([column, cell.value]));
+    return values;
+  };
+  const expected: [number, ExcelJS.CellValue][] = money
+    ? [...(split ? [[1, "Магазин"]] as [number, string][] : []), [category, "Категория"], [idle, "ТБД"], [unit, "Ед. учёта"],
+      [stock, stockCostHeader], [excess, excessHeader], [quantity, "Продано"], [cost, calculationCostHeader]]
+    : headings(sheet.getRow(1)).map(([column, label]) => [column, column === category ? "Категория" : column === idle ? "ТБД" : label]);
+  assert.deepEqual(headings(sheet.getRow(end + 3)), expected, "totals stand under the same columns as the products");
   const purchase = money ? 0 : headerColumn(sheet, purchaseCostHeader);
   const profit = money ? 0 : headerColumn(sheet, profitabilityHeader);
-  const layout: (readonly [number, string])[] = [[category, "Категория"], [idle, "ТБД"],
-    ...unitColumns, [stock, stockCostHeader], [cost, calculationCostHeader], [excess, excessHeader],
-    ...(money ? [] : [[purchase, purchaseCostHeader], [profit, profitabilityHeader]] as [number, string][])];
-  if (split) layout.unshift([1, "Магазин"]);
-  const headings: [number, ExcelJS.CellValue][] = [];
-  header.eachCell((cell, column) => headings.push([column, cell.value]));
-  assert.deepEqual(headings, layout.sort(([left], [right]) => left - right), "only the contracted grid headers");
-  for (const [col] of layout) assert.equal(sheet.getColumn(col).hidden, false);
   let gridEnd = sheet.rowCount;
   for (let n = end + 4; n <= sheet.rowCount; n++) if (sheet.getRow(n).getCell(1).value === idleTableTitle) { gridEnd = n - 2; break; }
-  const totals = (sheet.getRows(end + 4, gridEnd - end - 3) ?? []).filter(row => row.hasValues).map(row => {
+  const totals = [];
+  let unitRows = new Map<string, ExcelJS.Row>();
+  for (const row of (sheet.getRows(end + 4, gridEnd - end - 3) ?? []).filter(row => row.hasValues)) {
     const label = row.getCell(category).value;
     assert.equal(typeof label, "string", "each total has its own readable label, not embedded in a formula");
     assert.equal(row.hidden, false);
     assert.equal(row.outlineLevel, 0);
     assert.equal(row.height, 15);
-    for (const [col] of layout) {
-      const cell = row.getCell(col);
-      if (cell.value === null) continue;
+    row.eachCell((cell, column) => {
+      if (sheet.getColumn(column).hidden && !cell.font) return;
       assert.equal(cell.font.name, "Calibri");
       assert.equal(cell.font.size, 11);
       assert.notEqual(cell.alignment.shrinkToFit, true);
       assert.notEqual(cell.alignment.wrapText, true);
+      assert.equal(cell.alignment.horizontal, column <= unit ? "left" : "right");
+    });
+    const name = String(row.getCell(unit).value);
+    if (name !== "₸") {
+      for (const column of [idle, stock, cost, excess, purchase, profit]) if (column) assert.equal(row.getCell(column).value, null, "unit rows hold no money");
+      unitRows.set(name, row);
+      continue;
     }
-    assert.equal(row.getCell(idle).alignment.horizontal, "left");
-    for (const col of [stock, cost, excess, ...(money ? [] : [purchase, profit]), ...unitColumns.map(([col]) => col)]) {
-      assert.equal(row.getCell(col).alignment.horizontal, "right");
-    }
-    return { row, label, store: split ? row.getCell(1).value : null, idle: row.getCell(idle),
-      quantities: unitColumns.map(([col]) => row.getCell(col)), stock: row.getCell(stock),
+    const known = unitRows;
+    unitRows = new Map();
+    totals.push({ row, label, store: split ? row.getCell(1).value : null, idle: row.getCell(idle), units: known,
+      quantities: units.map(key => (known.get(key) ?? row).getCell(quantity)), stock: row.getCell(stock),
       cost: row.getCell(cost), excess: row.getCell(excess),
-      purchase: row.getCell(purchase || 1), profit: row.getCell(profit || 1) };
-  });
+      purchase: row.getCell(purchase || 1), profit: row.getCell(profit || 1) });
+  }
+  assert.equal(unitRows.size, 0, "every scope ends with its money row");
   const grand = totals.at(-1)!;
   assert.equal(totals.filter(total => total.label === visibleSubtotal).length, 1);
   assert.equal(grand.label, visibleSubtotal);
   assert.equal(grand.store, null);
+  assert.deepEqual([...grand.units.keys()], units);
   assert.equal(grand.row.number, gridEnd, "only one grand total; the period idle table follows after one blank row");
   assert.ok(!sheet.findRow(gridEnd + 1)?.hasValues, "one physical blank row separates the idle table");
   assert.equal(sheetValues(sheet).filter(value => value === "Итоги").length, 1);
@@ -222,27 +227,27 @@ export function filterFixture(profile: "sample" | "summary" = "summary", edge = 
   report.populationFiltered = true;
   report.excludedIncompleteRows = 2;
   const product = (key: string, name: string, storeKey: string, storeName: string, rootGroupKey: string,
-    rootGroupName: string, unit: string, unitKey: string, quantity: number, cost: number | null,
+    rootGroupName: string, unit: string, unitKey: string, quantity: number, cost: number | null, revenue: number,
     purchase: [number | null, number | null] = [null, null], idle: [boolean | null, boolean | null] = [null, null]): TurnoverRow => ({
     ...row, key: `${storeKey}:${key}`, sku: key, name, storeKey, storeName, rootGroupKey, rootGroupName,
     purchaseQty: purchase[0], purchaseCost: purchase[1], idlePrevMonth: idle[0], idlePrevQuarter: idle[1],
     categoryKey: rootGroupKey, categoryName: rootGroupName, unit,
     turnoverCost: cost !== null && cost >= 0 ? cost / 150 : null,
-    periodSales: { ...sales, quantity, cost, revenue: 98765 },
+    periodSales: { ...sales, quantity, cost, revenue },
     daily: row.daily.map((day, i) => ({
       ...day, unit, unitKey, salesQty: i === 0 ? quantity : 0, salesCost: cost === null ? null : i === 0 ? cost : 0
     }))
   });
   report.rows = [
-    product("coffee", "Кофе", "a", "Астана", "coffee", "Кофе", "кг", "kg", 3.5, 12000, [4, 10000], [true, false]),
-    { ...product("tea", "Чай", "a", "Астана", "tea", "Чай", "шт", "unit:pieces", 0, 0, [0, 0], [false, true]),
+    product("coffee", "Кофе", "a", "Астана", "coffee", "Кофе", "кг", "kg", 3.5, 12000, 15000, [4, 10000], [true, false]),
+    { ...product("tea", "Чай", "a", "Астана", "tea", "Чай", "шт", "unit:pieces", 0, 0, 0, [0, 0], [false, true]),
       closingQty: 2.5, closingCost: 25, closingCostEstimated: true, idleStock: true },
-    product("tea", "Чай", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", 2.75, 4000, [3, 5000], [false, false])
+    product("tea", "Чай", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", 2.75, 4000, 6000, [3, 5000], [false, false])
   ];
   if (edge) {
-    const returning = product("return", "Возврат", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", -1.25, -12.5);
+    const returning = product("return", "Возврат", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", -1.25, -12.5, -20);
     returning.periodSales.estimated = true;
-    report.rows.push(returning, product("unknown", "Без стоимости", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", 0.25, null));
+    report.rows.push(returning, product("unknown", "Без стоимости", "b", "Павлодар", "tea", "Чай", "шт", "unit:pieces", 0.25, null, 500));
   }
   const totals = report.totals.overall;
   report.totals.overall = { ...totals, unit: null, openingQty: null, closingQty: null, averageQty: null, turnoverQty: null,

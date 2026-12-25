@@ -26,6 +26,7 @@ import {
   purchaseQtyHeader,
   purchaseCostHeader,
   profitabilityHeader,
+  retailHeader,
   moneyFormat,
   standardSheet,
   productCell,
@@ -42,11 +43,11 @@ import {
 
 test("standard XLSX keeps only products in the filter and one compact totals grid after them", async () => {
   const expected = [
-    ["Астана", "Кофе", 150, 12000, 0, "0 из 1 (0%)", ["3,5", emptyAmount]],
-    ["Астана", "Чай", 150, 0, 25, "1 из 1 (100%)", [emptyAmount, "0"]],
+    ["Астана", "Кофе", 150, 12000, 0, "0 из 1 (0%)", ["3,5", "null"]],
+    ["Астана", "Чай", 150, 0, 25, "1 из 1 (100%)", ["null", "0"]],
     ["Астана", storeSubtotal, 300, 12000, 25, "1 из 2 (50%)", ["3,5", "0"]],
-    ["Павлодар", "Чай", 150, 4000, 0, "0 из 1 (0%)", [emptyAmount, "2,75"]],
-    ["Павлодар", storeSubtotal, 150, 4000, 0, "0 из 1 (0%)", [emptyAmount, "2,75"]],
+    ["Павлодар", "Чай", 150, 4000, 0, "0 из 1 (0%)", ["null", "2,75"]],
+    ["Павлодар", storeSubtotal, 150, 4000, 0, "0 из 1 (0%)", ["null", "2,75"]],
     [null, visibleSubtotal, 450, 16000, 25, "1 из 3 (33,33%)", ["3,5", "2,75"]]
   ] as const;
   const sheet = standardSheet(await load(filterFixture(), "turnover-end.xlsx"));
@@ -56,7 +57,7 @@ test("standard XLSX keeps only products in the filter and one compact totals gri
   assert.equal(body[2].hasValues, false, "the only separator is a genuinely blank row between shops");
   assert.ok(body.every(candidate => !candidate.hidden && candidate.outlineLevel === 0));
 
-  const lastPublic = 21;
+  const lastPublic = 22;
   assertBodyFilter(sheet, lastPublic, 5);
   const minimumWidths = [26, 28, 44, 13, 11, 11, 11, 11, 11, 24, 19, 19, 19, 19, 19];
   minimumWidths.forEach((width, index) => assert.ok(sheet.getColumn(index + 1).width! >= width, `column ${index + 1} did not shrink`));
@@ -67,8 +68,8 @@ test("standard XLSX keeps only products in the filter and one compact totals gri
 
   const { totals } = totalsGrid(sheet, ["кг", "шт"]);
   assert.deepEqual(totals.map(({ store, label }) => [store, label]), expected.map(columns => columns.slice(0, 2)));
-  assert.deepEqual(totals.map(total => total.row.number), [9, 10, 11, 13, 14, 15]);
-  assert.ok(!sheet.findRow(12)?.hasValues, "one blank line separates the two store totals groups");
+  assert.deepEqual(totals.map(total => total.row.number), [10, 12, 15, 18, 20, 23]);
+  assert.ok(!sheet.findRow(16)?.hasValues, "one blank line separates the two store totals groups");
   for (const [i, total] of totals.entries()) {
     const [, , stock, cost, excess, idle, quantities] = expected[i];
     assert.equal(total.row.getCell(lastPublic + 1).value, null, "a subtotal must never act as a product");
@@ -82,6 +83,31 @@ test("standard XLSX keeps only products in the filter and one compact totals gri
     assertExcess(total.excess, excess);
   }
   assert.equal(sheetValues(sheet).includes(17001), false, "the grid sums displayed products, not a second server total");
+});
+
+test("standard totals show the turnover of each unit for a category, a shop and the whole report, never for money", async () => {
+  const sheet = standardSheet(await load(filterFixture()));
+  const { totals, grand } = totalsGrid(sheet, ["кг", "шт"]);
+  const at = (line: ExcelJS.Row, label: string) => cached(line.getCell(headerColumn(sheet, label)));
+  const ratios = (line: ExcelJS.Row) => ["28.09.", "28.09. / 2", "29.09.", "30.09. / 2", "30.09.", "Сумма остатков за период",
+    "Средний товарный запас", "Коэффициент оборачиваемости", "Дней в периоде", "Дни оборота"].map(label => at(line, label));
+  const [coffee, , astana, , pavlodar] = totals;
+  assert.deepEqual(ratios(coffee!.units.get("кг")!), [10, 5, 15, 10, 20, 30, 15, 3.5 / 15, 3, 45 / 3.5]);
+  assert.deepEqual(ratios(astana!.units.get("шт")!), [10, 5, 15, 10, 20, 30, 15, 0, 3, emptyAmount], "no sales: zero turnover, no days");
+  assert.deepEqual([...pavlodar!.units.keys()], ["шт"], "a shop lists only its own units");
+  // Two shops hold pieces: daily stock adds up first, the ratio follows from the sums.
+  assert.deepEqual(ratios(grand.units.get("шт")!), [20, 10, 30, 20, 40, 60, 30, 2.75 / 30, 3, 90 / 2.75]);
+  for (const { row: moneyRow } of totals) {
+    for (const label of ["Коэффициент оборачиваемости", "Дни оборота", "Средний товарный запас"]) assert.equal(at(moneyRow, label), null);
+  }
+
+  const unknown = filterFixture();
+  unknown.rows[2]!.daily = unknown.rows[2]!.daily.map((day, i) => i === 1 ? { ...day, quantity: null } : day);
+  const partial = standardSheet(await load(unknown));
+  const pieces = totalsGrid(partial, ["кг", "шт"]).grand.units.get("шт")!;
+  const value = (label: string) => cached(pieces.getCell(headerColumn(partial, label)));
+  assert.deepEqual([value("Средний товарный запас"), value("Коэффициент оборачиваемости"), value(calculationQtyHeader)],
+    [notCalculated, emptyAmount, "2,75"], "an unknown day leaves the average unknown instead of counting as zero");
 });
 
 test("standard XLSX averages daily scope stock independently of per-product excess", async () => {
@@ -199,7 +225,7 @@ test("standard totals reserve room for large values revealed after filtering eve
   const sheet = standardSheet(await load(wideTotalsFixture(), "turnover-end-wide.xlsx"));
   const { totals, grand } = totalsGrid(sheet, ["упаковок", "комплектов"]);
   assert.deepEqual(totals.map(total => total.label), ["Кофе", storeSubtotal, visibleSubtotal]);
-  assert.equal(grand.row.number, 11, "the stationary grid does not need padding rows");
+  assert.equal(grand.row.number, 17, "three scopes of two unit rows and one money row, without padding");
   assert.deepEqual(grand.quantities.map(cell => cached(cell)), ["0", "0"]);
   assert.equal(cached(grand.cost), 0);
   assert.equal(cached(grand.stock), 600);
@@ -350,13 +376,13 @@ test("standard workbook preserves compact headers, guarded half dates and static
     report.params.profile = "sample";
     const main = standardSheet(await load(report));
     const money = mode === "money";
-    const lastPublic = money ? 14 : 20;
+    const lastPublic = money ? 14 : 21;
     assert.deepEqual((main.getRow(1).values as ExcelJS.CellValue[]).slice(1, lastPublic + 1),
       ["Группа", "Номенклатура", "Ед. учёта", "28.09.", "28.09. / 2", "29.09.", "30.09. / 2", "30.09.",
         money ? "Сумма остатков за период, ₸" : "Сумма остатков за период",
         money ? "Средний товарный запас, ₸" : "Средний товарный запас",
         "Коэффициент оборачиваемости", "Дней в периоде", money ? calculationCostHeader : calculationQtyHeader, "Дни оборота",
-        ...(money ? [] : [stockCostHeader, calculationCostHeader, excessHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader])]);
+        ...(money ? [] : [stockCostHeader, calculationCostHeader, excessHeader, retailHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader])]);
     const product = namedRow(main, row.name);
     const n = product.number;
     assert.equal(n, 2, "the product follows the original column headings directly");

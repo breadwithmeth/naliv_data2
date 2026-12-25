@@ -1,4 +1,4 @@
-import { turnoverStandardColumns } from "../../../api/src/services/turnover-presentation";
+import { PROFIT_NOTE, RETAIL_LABEL, RETAIL_NOTE, turnoverStandardColumns } from "../../../api/src/services/turnover-presentation";
 import type { PreviewFilters, TotalsView } from "./types";
 
 export const COEFFICIENT_LABELS = { red: "Плохо", orange: "Средне", green: "Хорошо" } as const;
@@ -6,7 +6,6 @@ export const METRIC_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDig
 export const PROFIT_FORMAT = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const IDLE_NOT_CALCULATED = "не рассчитан";
 export const IDLE_PRIOR_NOTE = "ТБД за прошлый календарный месяц или квартал перед выбранным периодом. «не рассчитан» — данные того периода загружены не полностью или состояние части товаров не подтверждено.";
-export const PROFIT_NOTE = "(Себестоимость продаж − Закуп) / Закуп × 100. Если закупа за период не было — пусто";
 export const IDLE_PRIOR_WINDOWS = [["month", "за прошлый месяц"], ["quarter", "за прошлый квартал"]] as const;
 export const STOCK_FORMAT = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 20 });
 export const INDICATORS_LABEL = "Как считаются показатели";
@@ -25,6 +24,7 @@ export const COST_COLUMNS = [
   { kind: "average", label: "Средний запас, ₸", title: "Средняя стоимость товарного запаса за период" },
   { kind: "sales", label: "Себестоимость продаж, ₸", title: "Стоимость продаж и возвратов, не розничная выручка" },
   { kind: "excess", label: "Излишек запаса, ₸", title: "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0" },
+  { kind: "revenue", label: RETAIL_LABEL, title: RETAIL_NOTE },
   { kind: "purchaseQty", label: "Закуп, шт", title: "Количество по проведённым поступлениям от поставщиков за период" },
   { kind: "purchaseCost", label: "Закуп, ₸", title: "Сумма по проведённым поступлениям от поставщиков за период, цена из строки поступления" },
   { kind: "profit", label: "Рентабельность, %", title: PROFIT_NOTE }

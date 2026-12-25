@@ -308,7 +308,7 @@ test("standard outline hides one chronological quantity group at 2, 3 and 366 da
       assert.doesNotMatch(formula, /SUMPRODUCT|MOD\(COLUMN/);
       assert.doesNotMatch(main, /<f t="array"/);
     }
-    assertBodyFilter(mainSheet, detailsEnd + 12, product.number);
+    assertBodyFilter(mainSheet, detailsEnd + 13, product.number);
   }
 });
 
@@ -336,7 +336,7 @@ test("quantity turnover is independent of valuation and partial sales cost never
     const calc = namedRow(main, product.name);
     assert.deepEqual([9, 10, 11, 13, 14].map(col => cached(calc.getCell(col))), [40, 20, 2, 40, 1.5]);
   }
-  assertBodyFilter(main, 20, namedRow(main, noCost.name).number);
+  assertBodyFilter(main, 21, namedRow(main, noCost.name).number);
   const valuedProduct = namedRow(main, complete.name);
   assert.equal(cached(productCell(valuedProduct, stockCostHeader)), 300);
   for (const product of [complete, partial]) assert.equal(cached(productCell(namedRow(main, product.name), calculationCostHeader)), 900);
@@ -350,9 +350,9 @@ test("quantity turnover is independent of valuation and partial sales cost never
     "known daily sums are 300, 300 and 1500; endpoints count half");
   assertExcess(grand.excess, "Частично: 200,00\u00a0₸");
   assert.equal(cached(grand.quantities[0]), "120");
-  assert.equal(cached(productCell(valuedProduct, profitabilityHeader)), 800);
-  assert.ok(!cached(productCell(namedRow(main, noCost.name), profitabilityHeader)), "partial sales cost gives no row percentage");
-  assert.equal(cached(grand.profit), "Частично: 800,00%", "the unvalued product is left out of both sides of the ratio");
+  assert.equal(cached(productCell(valuedProduct, profitabilityHeader)), 80);
+  assert.equal(cached(productCell(namedRow(main, noCost.name), profitabilityHeader)), 1134, "profitability does not depend on the sales cost");
+  assert.ok(Math.abs(Number(cached(grand.profit)) - (180 + 180 + 1234 - 300) / 3) < 1e-9);
   const body = main.getRows(2, filterEnd(main) - 1)!;
   for (const amount of [100, 300, 500, 900, 1234]) {
     assert.ok(body.every(candidate => !((candidate.values as ExcelJS.CellValue[])

@@ -22,6 +22,7 @@ import {
   purchaseQtyHeader,
   purchaseCostHeader,
   profitabilityHeader,
+  retailHeader,
   idleTableTitle,
   moneyFormat,
   standardSheet,
@@ -113,7 +114,7 @@ function idleTable(sheet: ExcelJS.Worksheet) {
   return { title, header: text(lines[0]), rows: lines.slice(1).map(text) };
 }
 
-test("standard products show purchase and a profitability formula that is blank without a positive purchase or complete sales", async () => {
+test("standard products show purchase and a profitability formula that is blank without a positive purchase or a known retail amount", async () => {
   const report = fixture("quantity");
   Object.assign(report.params, { profile: "sample", sort: "name" });
   const exactCost = "9007199254740993.99";
@@ -121,35 +122,38 @@ test("standard products show purchase and a profitability formula that is blank 
     ({ ...row, key: name, name, purchaseQty, purchaseCost, ...extra });
   report.rows = [
     item("Прибыль", 4, 100), item("Убыток", 1.5, 200), item("Без закупа", 0, 0), item("Закуп неизвестен", null, null),
+    item("Розница неизвестна", 2, 100, { periodSales: { ...sales, revenue: null } }),
     item("Частичные продажи", 2, 100, { periodSales: { ...sales, cost: null },
       daily: row.daily.map((day, i) => i === 0 ? day : { ...day, salesCost: null }) }),
     item("Точный закуп", 1, Number(exactCost), { exact: { purchaseCost: exactCost } })
   ];
   const sheet = standardSheet(await load(report));
   const cell = (name: string, header: string) => productCell(namedRow(sheet, name), header);
-  const order = (sheet.getRow(1).values as ExcelJS.CellValue[]).slice(1, 21);
-  assert.deepEqual(order.slice(-6), [stockCostHeader, calculationCostHeader, excessHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader]);
+  const order = (sheet.getRow(1).values as ExcelJS.CellValue[]).slice(1, 22);
+  assert.deepEqual(order.slice(-7), [stockCostHeader, calculationCostHeader, excessHeader, retailHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader]);
   assert.match(JSON.stringify(sheet.getRow(1).getCell(headerColumn(sheet, profitabilityHeader)).note) ?? "",
-    /\(Себестоимость продаж − Закуп\) \/ Закуп × 100\. Если закупа за период не было — пусто/u);
+    /\(Розничная стоимость − Закуп\) \/ Закуп × 100\. Если закупа за период не было — пусто/u);
 
   const profit = cell("Прибыль", profitabilityHeader);
   assert.equal(profit.type, ExcelJS.ValueType.Formula);
   assert.match(profit.formula!, /^IF\(AND\(ISNUMBER\([A-Z]+\d+\),ISNUMBER\([A-Z]+\d+\),[A-Z]+\d+>0\),\([A-Z]+\d+-[A-Z]+\d+\)\/[A-Z]+\d+\*100,""\)$/u);
   assert.equal(profit.numFmt, profitFormat);
-  assert.equal(cached(profit), 20);
+  assert.equal(cached(profit), 80);
+  assert.equal(cell("Прибыль", retailHeader).value, 180);
+  assert.equal(cell("Прибыль", retailHeader).numFmt, moneyFormat);
   assert.equal(cell("Прибыль", purchaseQtyHeader).value, 4);
   assert.match(cell("Прибыль", purchaseQtyHeader).numFmt, /^#,##0/u);
   assert.equal(cell("Прибыль", purchaseCostHeader).value, 100);
   assert.equal(cell("Прибыль", purchaseCostHeader).numFmt, moneyFormat);
-  assert.equal(cached(cell("Убыток", profitabilityHeader)), -40, "a loss is a valid negative percentage");
+  assert.equal(cached(cell("Убыток", profitabilityHeader)), -10, "a loss is a valid negative percentage");
   assert.equal(cell("Убыток", purchaseQtyHeader).value, 1.5);
   assert.ok(!cached(cell("Без закупа", profitabilityHeader)), "a zero purchase leaves the percentage blank");
   assert.equal(cell("Без закупа", purchaseQtyHeader).value, 0, "a known zero purchase is shown as zero");
   assert.equal(cell("Закуп неизвестен", purchaseCostHeader).value, null, "an unknown purchase is blank, not zero");
   assert.ok(!cached(cell("Закуп неизвестен", profitabilityHeader)));
-  const partial = cell("Частичные продажи", profitabilityHeader);
-  assert.equal(partial.type === ExcelJS.ValueType.Formula, false, "partial sales never produce a percentage");
-  assert.equal(partial.value, null);
+  assert.equal(cell("Розница неизвестна", retailHeader).value, null);
+  assert.ok(!cached(cell("Розница неизвестна", profitabilityHeader)), "an unknown retail amount is not zero");
+  assert.equal(cached(cell("Частичные продажи", profitabilityHeader)), 80, "an unknown sales cost does not matter for profitability");
   assert.equal(cell("Точный закуп", purchaseCostHeader).value, exactCost, "digits Excel cannot store stay exact text");
   assert.ok(!cached(cell("Точный закуп", profitabilityHeader)));
 });
@@ -161,23 +165,21 @@ test("standard totals add purchase cost and one profitability over the visible p
     [["Кофе", 10000], ["Чай", 0], [storeSubtotal, 10000], ["Чай", 5000], [storeSubtotal, 5000], [visibleSubtotal, 15000]]
       .map(([label, purchase]) => [label, purchase, moneyFormat, profitFormat]));
   const profits = totals.map(total => cached(total.profit));
-  assert.equal(profits[0], 20);
+  assert.equal(profits[0], 50);
   assert.equal(profits[1], emptyAmount, "a zero purchase total has no percentage");
-  assert.equal(profits[2], 20);
-  assert.equal(profits[3], -20);
-  assert.equal(profits[4], -20);
-  assert.ok(Math.abs(Number(profits[5]) - 100 / 15) < 1e-9, "(16000 − 15000) / 15000 × 100, not (20 − 20) / 2");
+  assert.equal(profits[2], 50);
+  assert.equal(profits[3], 20);
+  assert.equal(profits[4], 20);
+  assert.equal(profits[5], 40, "(21000 − 15000) / 15000 × 100, not (50 + 20) / 2");
   const grand = totals.at(-1)!;
   assert.equal(grand.profit.type, ExcelJS.ValueType.Formula);
   assert.doesNotMatch(grand.profit.formula!, /AVERAGE/u);
   assert.match(grand.profit.formula!, /SUMIFS/u);
-  assert.equal(sheetValues(sheet).includes(purchaseQtyHeader), true);
-  const header = sheet.getRow(filterEnd(sheet) + 3);
-  assert.equal(header.getCell(headerColumn(sheet, purchaseCostHeader)).value, purchaseCostHeader);
-  assert.equal(header.getCell(headerColumn(sheet, profitabilityHeader)).value, profitabilityHeader);
-  const headings: ExcelJS.CellValue[] = [];
-  header.eachCell(cell => headings.push(cell.value));
-  assert.equal(headings.includes(purchaseQtyHeader), false, "purchase quantity is not summed across units");
+  const retail = headerColumn(sheet, retailHeader), purchaseQty = headerColumn(sheet, purchaseQtyHeader);
+  assert.deepEqual(totals.map(total => cached(total.row.getCell(retail))), [15000, 0, 15000, 6000, 6000, 21000]);
+  assert.deepEqual([...grand.units].map(([unit, line]) => [unit, cached(line.getCell(purchaseQty))]), [["кг", "4"], ["шт", "3"]],
+    "purchase quantity is totalled per unit, never across units");
+  assert.equal(grand.row.getCell(purchaseQty).value, null);
 });
 
 test("standard totals mark partial purchases and keep exact purchase sums", async () => {
@@ -185,9 +187,9 @@ test("standard totals mark partial purchases and keep exact purchase sums", asyn
   const { totals } = totalsGrid(edge, ["кг", "шт"]);
   const grand = totals.at(-1)!, pavlodar = totals.at(-2)!;
   assert.equal(cached(grand.purchase), "Частично: 15\u00a0000,00\u00a0₸");
-  assert.equal(cached(grand.profit), "Частично: 6,67%", "only products with both sales and purchase known are compared");
+  assert.equal(cached(grand.profit), "Частично: 40,00%", "only products with both retail amount and purchase known are compared");
   assert.equal(cached(pavlodar.purchase), "Частично: 5\u00a0000,00\u00a0₸");
-  assert.equal(cached(pavlodar.profit), "Частично: -20,00%");
+  assert.equal(cached(pavlodar.profit), "Частично: 20,00%");
 
   const unknown = filterFixture();
   for (const product of unknown.rows) Object.assign(product, { purchaseQty: null, purchaseCost: null });

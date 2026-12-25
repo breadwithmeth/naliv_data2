@@ -3,7 +3,7 @@ import { getTurnoverAmount, type Decimal } from "./turnover-decimal.js";
 import { previewUnitKey } from "./turnover-scope-totals.js";
 import type { TurnoverStandardReport } from "./turnover-types.js";
 
-type Measure = "cost" | "excess" | "purchase" | "quantity";
+type Measure = "cost" | "excess" | "purchase" | "revenue" | "quantity";
 type Width = { places: number; limbs: number };
 const DIGITS = 6, BASE = 10 ** DIGITS;
 type Limit = { integers: number; places: number; count: number };
@@ -17,6 +17,7 @@ function reportWidths(report: TurnoverStandardReport) {
   const costLimit: Limit = { integers: 0, places: 0, count: report.rows.length };
   const excessLimit: Limit = { integers: 0, places: 0, count: report.rows.length };
   const purchaseLimit: Limit = { integers: 0, places: 0, count: report.rows.length };
+  const revenueLimit: Limit = { integers: 0, places: 0, count: report.rows.length };
   const unitLimits = new Map<string | null, Limit>();
   const include = (size: Limit, value: Decimal | null, carry = 0) => {
     if (!value || value.isZero()) return;
@@ -30,6 +31,7 @@ function reportWidths(report: TurnoverStandardReport) {
     limit.count++;
     if (key !== null) include(limit, getTurnoverAmount(row.periodSales, "quantity"));
     include(purchaseLimit, getTurnoverAmount(row, "purchaseCost"));
+    include(revenueLimit, getTurnoverAmount(row.periodSales, "revenue"));
     const cost = getTurnoverAmount(row.periodSales, "cost");
     if (cost !== null) {
       include(costLimit, cost);
@@ -51,7 +53,7 @@ function reportWidths(report: TurnoverStandardReport) {
     const digits = Math.max(1, integers) + carry + places;
     return { places, limbs: digits > 15 ? Math.ceil(digits / DIGITS) : 0 };
   };
-  const result = { cost: [width(costLimit)], excess: [width(excessLimit)], purchase: [width(purchaseLimit)], quantity: Array.from(unitLimits.values(), width) };
+  const result = { cost: [width(costLimit)], excess: [width(excessLimit)], purchase: [width(purchaseLimit)], revenue: [width(revenueLimit)], quantity: Array.from(unitLimits.values(), width) };
   widths.set(report, result);
   return result;
 }
