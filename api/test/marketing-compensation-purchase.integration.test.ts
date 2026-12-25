@@ -4,12 +4,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PassThrough } from "node:stream";
-import { buffer } from "node:stream/consumers";
-import ExcelJS from "exceljs";
 import { compensationReadiness } from "./marketing-compensation-fixture.js";
 import { decodeReceiptPrices } from "../src/services/marketing-compensation-purchase-price.js";
-import { writeMarketingCompensationWorkbook } from "../src/services/marketing-compensation-workbook.js";
+import { load, table } from "./marketing-compensation-workbook-fixture.js";
 import { withCompensationSources, observeValuationBatches } from "./marketing-compensation-integration-fixture.js";
 
 test("purchase-title uses exact receipt prices strictly before each movement and retains the calculated subtotal", {
@@ -76,21 +73,11 @@ test("purchase-title uses exact receipt prices strictly before each movement and
     assert.deepEqual(replacement.totals, { compensation: 1912.16, knownCompensation: 1912.16, incompleteRows: 0 });
     assert.deepEqual(replacement.activities[0].branches[0].rows.map(r => [r.retailFallback, r.price, r.discountPct, r.compensation]),
       [[undefined, 5110, 25, -1277.5], [undefined, 6379.33, 25, 3189.66]]);
-    const stream = new PassThrough();
-    const [, bytes] = await Promise.all([writeMarketingCompensationWorkbook(replacement, stream), buffer(stream)]);
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(bytes);
-    const summary = workbook.getWorksheet("Компенсации")!;
-    assert.match(summary.getCell("A2").text, /Цена поступления/);
-    const detail = workbook.getWorksheet("Детализация")!;
-    const bases: ExcelJS.CellValue[][] = [];
-    detail.eachRow(row => {
-      if (row.getCell(2).text === "Полное имя") bases.push([row.getCell(3).value, row.getCell(7).value, row.getCell(8).value]);
-    });
-    assert.deepEqual(bases, [[5110, -1277.5, null], [6379.33, 3189.66, null]]);
-    const totals: ExcelJS.CellValue[][] = [];
-    summary.eachRow(r => { if (r.getCell(1).text === "ОБЩИЙ ИТОГ") totals.push([r.getCell(5).value, r.getCell(6).value]); });
-    assert.deepEqual(totals, [[1912.16, null]]);
+    const { lines, overall, text } = table(await load(replacement));
+    assert.match(text, /Цена поступления/);
+    assert.deepEqual(lines.map(line => [line["Товар"], line["Цена за единицу, ₸"], line["Компенсация, ₸"], line["Основание цены"]]),
+      [["Полное имя", 5110, -1277.5, "Цена поступления"], ["Полное имя", 6379.33, 3189.66, "Цена поступления"]]);
+    assert.deepEqual(overall, ["ИТОГО", 2, 1912.16, ""]);
     // Retail replacement remains only when the store has no earlier receipt at all.
     await tx.$executeRawUnsafe("update document_postuplenie_tovarov set posted=false where ref_key in ('first','second','variant','pack')");
     returnPrices = [];

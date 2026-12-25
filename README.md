@@ -908,17 +908,18 @@ with a known item key. Receipt barcodes are not substituted for item-card barcod
 не входят в итог компенсации и остаются доступны при любом положении флажка
 «Включить строки без полного расчёта».
 
-Excel sheet order: **«Компенсации»**, **«Детализация»**, optional **«Корректировки»**,
-optional **«Продажи без процента»**, **«Диагностика»**. The first sheet contains store/activity summaries, inclusive
-calculation periods, status, full compensation or the separately labeled known
-part, and the detail-sheet name; it has no product rows. Store subtotals use the
-included branch blocks; the report total comes only from `report.totals`.
-Detail sheets keep all distinct price groups. If the report contains retail replacements,
-the «Основание» column distinguishes them from purchase-price rows.
-Return-only blocks contribute once to the summary and appear on «Корректировки».
-При включении неполных расчётов строки с нерешёнными flags движения доступны
-в «Требует проверки». По умолчанию неполные строки не появляются ни в сводке,
-ни в детализации. Причины исключения, ключи и замечания остаются в диагностике.
+Excel sheet order: **«Компенсации»**, optional **«Продажи без процента»**,
+**«Диагностика»**. «Компенсации» is one filterable table: a row is a store, an
+activity and a product, with the price, percentage, net quantity, compensation,
+price basis and status. Below it, **ИТОГО**, «Итоги по магазинам» and «Итоги по
+акциям» follow the visible rows, so any filter or sort keeps them correct. A
+total with rows that have no amount is marked «Рассчитанная часть». The total of
+the report itself is stated only if it differs from the listed rows. The
+«Основание цены» column distinguishes retail replacements from purchase prices.
+По умолчанию неполные строки не появляются в таблице, а итоги их магазина и
+акции помечены; с флажком «Включить строки без полного расчёта» они получают
+статус «Нет расчёта» или «Нужна проверка». Причины исключения, ключи и замечания
+остаются в диагностике.
 Неизвестные суммы никогда не заменяются числовым нулём. Text beginning
 with `=` and leading-zero barcodes stay text.
 

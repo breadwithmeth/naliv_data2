@@ -74,8 +74,9 @@ test("real affected routes authorize and validate before refusing missing reload
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(Buffer.from(await download.arrayBuffer()));
     const summary = workbook.getWorksheet("Компенсации")!;
-    assert.match(summary.getCell("A2").text, /Запрошенный период.*01\.06\.2026/);
-    assert.match(summary.getCell("A2").text, /Период расчёта: нет подтверждённых закрытых дней/);
+    const notes = summary.getColumn(1).values.join("\n");
+    assert.match(notes, /Запрошенный период.*01\.06\.2026/);
+    assert.match(notes, /Период расчёта: нет подтверждённых закрытых дней/);
 
     const workbookPath = `${compensation}.xlsx?from=2026-06-01&to=2026-06-10`;
     const pin = "acceptedFrom=2026-06-02&acceptedToExclusive=2026-06-09";

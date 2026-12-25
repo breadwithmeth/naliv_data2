@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { PassThrough } from "node:stream";
-import { buffer } from "node:stream/consumers";
-import ExcelJS from "exceljs";
 import { compensationReadiness } from "./marketing-compensation-fixture.js";
-import { writeMarketingCompensationWorkbook } from "../src/services/marketing-compensation-workbook.js";
+import { load, table } from "./marketing-compensation-workbook-fixture.js";
 import { withCompensationSources } from "./marketing-compensation-integration-fixture.js";
 
 test("retail-rule compensation uses rule prefixes and exact movement prices with certified returns", {
@@ -257,26 +254,12 @@ test("sales-only promotions with a plus and no percent stay visible without bloc
     assert.equal(purchase.activities[0].salesOnly, true);
     assert.equal(purchase.excludedIncompleteRows, 0);
     assert.equal(purchase.activities[0].branches[0].rows[0].sales?.netAmount, 1100);
-    const stream = new PassThrough();
-    const [, bytes] = await Promise.all([writeMarketingCompensationWorkbook(purchase, stream), buffer(stream)]);
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(bytes);
-    const summary = workbook.getWorksheet("Компенсации")!;
-    const salesRows: ExcelJS.CellValue[][] = [];
-    workbook.getWorksheet("Продажи без процента")!.eachRow(row => {
-      if (row.getCell(2).text === "Полное имя") salesRows.push([1, 3, 4, 5, 6].map(i => row.getCell(i).value));
-    });
-    assert.deepEqual(salesRows, [["001234", 2, 1, 1, 1100]]);
-    const bonusBlocks: ExcelJS.CellValue[][] = [];
-    summary.eachRow(row => {
-      if (row.getCell(2).text === "4 + 1") bonusBlocks.push([row.getCell(4).value, row.getCell(5).value]);
-    });
-    assert.deepEqual(bonusBlocks, [["Продажи без процента", null]]);
-    assert.equal(workbook.getWorksheet("Корректировки"), undefined);
-    workbook.getWorksheet("Детализация")!.eachRow(row => {
-      assert.notEqual(row.getCell(2).text, "Полное имя");
-      assert.doesNotMatch(row.getCell(1).text, /продаж и возвратов не было/);
-    });
+    const workbook = await load(purchase);
+    assert.deepEqual(table(workbook, "Продажи без процента").lines.map(line => [line["Акция"], line["Штрихкод"], line["Товар"], line["Продано"],
+      line["Возвраты"], line["Нетто количество"], line["Сумма продаж нетто, ₸"]]), [["4 + 1", "001234", "Полное имя", 2, 1, 1, 1100]]);
+    const compensation = table(workbook);
+    assert.equal(compensation.lines.length, 0);
+    assert.match(compensation.text, /Компенсаций нет.*Продажи без процента/);
 
     await tx.$executeRawUnsafe("update document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary set summa=null");
     const unknown = (await read({ activityKey: "b" })).activities[0].branches[0].rows[0];

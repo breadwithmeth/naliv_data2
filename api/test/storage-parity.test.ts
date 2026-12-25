@@ -335,13 +335,13 @@ test("compensation workbook oracle comes from same-parameter JSON including barc
   assert.deepEqual(paths, [`/api/marketing/compensations?${filters}`]);
   assert.ok(oracle);
   const sheets = oracle.value as Array<{ name: string; rows: Array<{ cells: Array<{ column: number; value: unknown }> }> }>;
-  const item = sheets.flatMap((sheet) => sheet.rows).find((row) => row.cells.some((cell) => cell.column === 1 && cell.value === "00123"));
+  const item = sheets.flatMap((sheet) => sheet.rows).find((row) => row.cells.some((cell) => cell.column === 4 && cell.value === "00123"));
   assert.ok(item);
   assert.deepEqual(compareReadinessFields("/api/marketing/compensations.xlsx", oracle.value, report), []);
-  assert.deepEqual(item.cells.filter(cell => typeof cell.value === "number").map(cell => cell.value), [0.1, -2]);
+  assert.deepEqual(item.cells.filter(cell => cell.column <= 10 && typeof cell.value === "number").map(cell => cell.value), [0.1, -2]);
   const gift = sheets.find(sheet => sheet.name === "Продажи без процента")!.rows
-    .find(row => row.cells.some(entry => entry.column === 1 && entry.value === "00456"))!;
-  const netSales = gift.cells.find(entry => entry.column === 6)!;
+    .find(row => row.cells.some(entry => entry.column === 4 && entry.value === "00456"))!;
+  const netSales = gift.cells.find(entry => entry.column === 9)!;
   assert.equal(netSales.value, 0);
   netSales.value = "Нет данных";
   assert.deepEqual(compareReadinessFields("/api/marketing/compensations.xlsx", oracle.value, report), ["$.compensation.sales[0]"]);
@@ -421,16 +421,16 @@ test("canary probes use an actual uncertified source boundary, never an out-of-h
 });
 
 test("independent compensation fields catch a writer changing null prices, return signs or barcode strings", () => {
-  const input = { activities: [{ branches: [{ key: "shop", rows: [{ barcode: "00123", name: "Возврат", price: null, discountPct: 10, unitCompensation: null, quantity: -2, compensation: null }] }] }] };
-  const workbook = [{ name: "Корректировки", rows: [{ number: 6, cells: [
-    { column: 1, value: "00123" }, { column: 2, value: "Возврат" }, { column: 3, value: "Нет данных" },
-    { column: 4, value: 0.1 }, { column: 5, value: "Нет данных" }, { column: 6, value: -2 }, { column: 7, value: "Нет данных" }
+  const input = { activities: [{ branches: [{ key: "shop", name: "Магазин", rows: [{ barcode: "00123", name: "Возврат", price: null, discountPct: 10, unitCompensation: null, quantity: -2, compensation: null }] }] }] };
+  const workbook = [{ name: "Компенсации", rows: [{ number: 2, cells: [
+    { column: 1, value: "Магазин" }, { column: 4, value: "00123" }, { column: 5, value: "Возврат" }, { column: 6, value: "Нет данных" },
+    { column: 7, value: 0.1 }, { column: 8, value: "Нет данных" }, { column: 9, value: -2 }, { column: 10, value: "Нет данных" }
   ] }] }];
   assert.deepEqual(compareReadinessFields("/api/marketing/compensations.xlsx", workbook, input), []);
-  workbook[0].rows[0].cells[0].value = "123";
+  workbook[0].rows[0].cells[1].value = "123";
   assert.ok(compareReadinessFields("/api/marketing/compensations.xlsx", workbook, input).length);
-  workbook[0].rows[0].cells[0].value = "00123";
-  workbook[0].rows[0].cells[5].value = 2;
+  workbook[0].rows[0].cells[1].value = "00123";
+  workbook[0].rows[0].cells[6].value = 2;
   assert.ok(compareReadinessFields("/api/marketing/compensations.xlsx", workbook, input).length);
 });
 

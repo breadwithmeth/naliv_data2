@@ -2,260 +2,127 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PassThrough, Writable } from "node:stream";
 import { writeMarketingCompensationWorkbook } from "../src/services/marketing-compensation-workbook.js";
-import { projectCompensationReport } from "../src/services/marketing-compensation-presentation.js";
-import type {
-  CompensationRow, CompensationTotals, MarketingCompensationReport
-} from "../src/services/marketing-compensation-types.js";
-import { complete, item, fixture, load, rows, values, unavailable } from "./marketing-compensation-workbook-fixture.js";
+import type { CompensationRow } from "../src/services/marketing-compensation-types.js";
+import { complete, item, fixture, load, table, diagnostics } from "./marketing-compensation-workbook-fixture.js";
 
-test("compensation XLSX with no certified days shows an empty calculated subtotal, not a full zero", async () => {
+const unknown = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
+
+test("no certified days: the table is unavailable, not a zero", async () => {
   const report = fixture();
   report.activities = [];
   report.coverage = { status: "unavailable", requestedFrom: report.from, requestedToExclusive: report.to, from: null, toExclusive: null };
   report.totals = { compensation: null, knownCompensation: null, incompleteRows: 0 };
-  const workbook = await load(report);
-  for (const sheet of workbook.worksheets) {
-    assert.match(sheet.getCell("A2").text, /Запрошенный период.*01\.09\.2026–30\.09\.2026/);
-    assert.match(sheet.getCell("A2").text, /Период расчёта: нет подтверждённых закрытых дней/);
-  }
-  const summary = rows(workbook.getWorksheet("Компенсации")!);
-  assert.doesNotMatch(summary.flatMap(values).join(" "), /продаж и возвратов не было/);
-  const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.deepEqual(values(total).slice(3, 6), ["Нет рассчитанных строк", null, 0]);
+  const { text, overall } = table(await load(report));
+  assert.match(text, /Расчёт недоступен: нет подтверждённых закрытых дней/);
+  assert.match(text, /Запрошенный период.*01\.09\.2026–30\.09\.2026/);
+  assert.doesNotMatch(text, /продаж и возвратов не было/);
+  assert.equal(overall, undefined);
 });
 
-test("compensation XLSX keeps known money available when only the barcode is missing", async () => {
+test("a missing barcode does not hide known money", async () => {
   const report = fixture();
-  const branch = report.activities[0].branches[1];
-  branch.rows[0].barcode = null;
-  const workbook = await load(report);
-  const sheet = workbook.getWorksheet("Корректировки")!;
-  const detail = rows(sheet).find(row => row.getCell(2).value === "=1+1")!;
-  assert.equal(detail.getCell(1).value, null);
-  assert.equal(detail.getCell(7).value, -126.2);
-  assert.equal(sheet.lastRow!.getCell(7).value, -126.2);
-  const summary = workbook.getWorksheet("Компенсации")!;
-  assert.equal(rows(summary).find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!.getCell(5).value, 366.2);
+  report.activities[0].branches[1].rows[0].barcode = null;
+  const { lines } = table(await load(report));
+  assert.deepEqual([lines[2]!["Штрихкод"], lines[2]!["Компенсация, ₸"]], [null, -126.2]);
 });
 
-test("compensation XLSX retains false movement flags with unknown quantity in review details", async () => {
+test("unresolved shops and activities stay visible with a status even without product rows", async () => {
   const report = fixture();
   report.includeIncomplete = true;
-  const branch = report.activities[0].branches[0];
-  branch.hasSales = false;
-  branch.hasReturns = false;
-  branch.rows = [item({
-    name: "Количество неизвестно", quantity: null, price: null, compensation: null,
-    issues: [{ code: "missing_quantity", message: "Количество движения не определено" }]
-  })];
-  branch.totals = { compensation: null, knownCompensation: 0, incompleteRows: 1 };
-  report.activities[0].totals = { compensation: null, knownCompensation: -126.2, incompleteRows: 1 };
-  report.totals = { compensation: null, knownCompensation: 113.8, incompleteRows: 1 };
-  const workbook = await load(report);
-  const summary = rows(workbook.getWorksheet("Компенсации")!);
-  const block = summary.find(row => row.getCell(1).text === "Филиал А" && row.getCell(2).text === "Маркетинг А")!;
-  assert.deepEqual(values(block).slice(3, 6), ["Нет рассчитанных строк", null, 0]);
-  assert.match(block.getCell(7).text, /Детализация/);
-  const detail = rows(workbook.getWorksheet("Детализация")!);
-  assert.ok(detail.some(row => row.getCell(1).text === "Требует проверки"));
-  const source = detail.find(row => row.getCell(2).text === "Количество неизвестно")!;
-  unavailable(source.getCell(3));
-  unavailable(source.getCell(6));
-  const unresolved = rows(workbook.getWorksheet("Диагностика")!).find(row => row.getCell(6).text === "unresolved_movements")!;
-  assert.match(unresolved.getCell(7).text, /включён.*сводку.*детализац/i);
-  assert.doesNotMatch(unresolved.getCell(7).text, /не включён/i);
-});
-
-test("compensation XLSX shows activity-only and report blockers without inventing a store", async () => {
-  const report = fixture();
-  report.includeIncomplete = true;
-  report.activities = [{
-    ...report.activities[0], branches: [],
-    issues: [{ code: "missing_branch", message: "Не определён филиал активности" }],
-    totals: { compensation: null, knownCompensation: 0, incompleteRows: 0 }
-  }];
-  report.issues = [{ code: "missing_source", message: "Нет источника" }];
-  report.totals = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
-  const workbook = await load(report);
-  const summary = rows(workbook.getWorksheet("Компенсации")!);
-  assert.ok(summary.some(row => row.getCell(1).text === "Примечания к расчёту"));
-  const scope = summary.find(row => row.getCell(2).text === "Маркетинг А")!;
-  assert.equal(scope.getCell(1).value, null);
-  assert.equal(scope.getCell(4).value, "См. диагностику");
-  assert.match(scope.getCell(7).text, /Диагностика/);
-  const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.deepEqual(values(total).slice(3, 6), ["Нет рассчитанных строк", null, 0]);
-  const diagnostics = rows(workbook.getWorksheet("Диагностика")!);
-  assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_branch"));
-  assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_source"));
-});
-
-test("compensation XLSX does not hide an inactive-looking branch under unresolved activity scope", async () => {
-  const report = fixture();
-  report.includeIncomplete = true;
-  const activity = report.activities[0];
-  activity.branches = [{
-    ...activity.branches[0], name: "Проверяемый магазин", hasSales: false, hasReturns: false,
-    rows: [], issues: [], totals: complete(0)
-  }];
+  const [activity] = report.activities;
+  activity.branches = [{ ...activity.branches[0], name: "Проверяемый магазин", hasSales: false, hasReturns: false, rows: [], issues: [], totals: complete(0) }];
   activity.issues = [{ code: "missing_rule", message: "Нет правила" }];
-  activity.totals = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
-  report.activities = [activity];
-  report.totals = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
+  activity.totals = unknown;
+  report.activities = [activity, { ...activity, key: "lost", name: "Акция без магазина", branches: [], issues: [{ code: "missing_branch", message: "Не определён магазин" }] }];
+  report.issues = [{ code: "missing_source", message: "Нет источника" }];
+  report.totals = unknown;
   const workbook = await load(report);
-  const block = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(1).text === "Проверяемый магазин")!;
-  assert.equal(block.getCell(4).value, "См. диагностику");
-  assert.ok(!rows(workbook.getWorksheet("Диагностика")!).some(row => row.getCell(6).text === "no_movements"));
+  const { lines, overall } = table(workbook);
+  assert.deepEqual(lines.map(line => [line["Магазин"], line["Акция"], line["Товар"], line["Компенсация, ₸"], line["Статус"]]), [
+    ["Магазин не определён", "Акция без магазина", "Нет строк товаров", null, "Нужна проверка"],
+    ["Проверяемый магазин", "Маркетинг А", "Нет строк товаров", null, "Нужна проверка"]
+  ]);
+  assert.deepEqual(overall, ["ИТОГО", 2, "", "Рассчитанная часть, без суммы: 2"], "no calculated row: the sum is blank, not a false zero");
+  const codes = diagnostics(workbook).map(row => row.getCell(6).text);
+  for (const code of ["missing_rule", "missing_branch", "missing_source"]) assert.ok(codes.includes(code), code);
+  assert.ok(!codes.includes("no_movements"));
 });
 
-test("compensation XLSX retains a coverage issue even when movement flags and totals look empty", async () => {
+test("a coverage issue keeps an empty-looking shop in the table", async () => {
   const report = fixture();
   report.includeIncomplete = true;
-  const activity = report.activities[0];
-  activity.branches = [{
-    ...activity.branches[0], hasSales: false, hasReturns: false, rows: [], totals: complete(0),
-    issues: [{ code: "missing_quantity", message: "Нет отчётов продаж; отсутствие движений не подтверждено" }]
-  }];
-  activity.totals = complete(0);
+  const [activity] = report.activities;
+  activity.branches = [{ ...activity.branches[0], hasSales: false, hasReturns: false, rows: [], totals: complete(0),
+    issues: [{ code: "missing_quantity", message: "Нет отчётов продаж" }] }];
+  activity.totals = report.totals = complete(0);
   report.activities = [activity];
-  report.totals = complete(0);
   const workbook = await load(report);
-  const block = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(2).text === "Маркетинг А")!;
-  assert.equal(block.getCell(4).value, "См. диагностику");
-  const diagnostics = rows(workbook.getWorksheet("Диагностика")!);
-  assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_quantity"));
-  assert.ok(diagnostics.some(row => row.getCell(6).text === "unresolved_movements"));
-  const total = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.equal(total.getCell(4).value, "См. диагностику");
-  assert.ok(!diagnostics.some(row => row.getCell(6).text === "no_movements"));
+  assert.equal(table(workbook).lines[0]!["Статус"], "Нужна проверка");
+  const codes = diagnostics(workbook).map(row => row.getCell(6).text);
+  assert.ok(codes.includes("missing_quantity") && codes.includes("unresolved_movements") && !codes.includes("no_movements"));
 });
 
-test("compensation XLSX keeps fallback identifiers and document numbers out of readable names", async () => {
+test("fallback identifiers and document numbers stay out of readable names", async () => {
   for (const fallback of ["key", "number"] as const) {
     const report = fixture();
-    const activity = report.activities[0];
+    const [activity] = report.activities;
     activity.name = fallback === "key" ? activity.key : activity.number!;
     activity.branches = [activity.branches[0]];
     activity.branches[0].rows = [item({ name: "same-item" })];
-    activity.totals = complete(252.4);
+    activity.totals = report.totals = complete(252.4);
     report.activities = [activity];
-    report.totals = complete(252.4);
     const workbook = await load(report);
-    const summary = rows(workbook.getWorksheet("Компенсации")!);
-    assert.ok(summary.some(row => row.getCell(2).text === "Акция без названия"));
-    assert.ok(!summary.some(row => row.getCell(2).text === activity.name));
-    const detail = rows(workbook.getWorksheet("Детализация")!);
-    assert.ok(detail.some(row => row.getCell(2).text === "Товар не определён"));
-    const diagnostics = rows(workbook.getWorksheet("Диагностика")!);
-    assert.ok(diagnostics.some(row => row.getCell(2).text.includes("activity-a") && row.getCell(2).text.includes("001")));
-    assert.ok(diagnostics.some(row => row.getCell(4).text.includes("same-item")));
+    const { lines, activities } = table(workbook);
+    assert.deepEqual([lines[0]!["Акция"], lines[0]!["Товар"], activities[0]![0]], ["Акция без названия", "Товар не определён", "Акция без названия"]);
+    assert.ok(diagnostics(workbook).some(row => row.getCell(2).text.includes("activity-a") && row.getCell(2).text.includes("001") && row.getCell(4).text.includes("same-item")));
   }
 });
 
-test("compensation XLSX gives incomplete return-only totals review priority and keeps known zero numeric", async () => {
+test("an all-inactive report is a known empty result", async () => {
   const report = fixture();
-  report.includeIncomplete = true;
-  const returned = report.activities[0].branches[1];
-  returned.rows = [item({ quantity: -1, discountPct: 0, unitCompensation: 0, compensation: 0 }),
-    item({ itemKey: "unpriced", price: null, compensation: null })];
-  returned.totals = { compensation: null, knownCompensation: 0, incompleteRows: 1 };
-  report.activities[0].totals = { compensation: null, knownCompensation: 252.4, incompleteRows: 1 };
-  report.totals = { compensation: null, knownCompensation: 492.4, incompleteRows: 1 };
-  const summary = rows((await load(report)).getWorksheet("Компенсации")!);
-  const block = summary.find(row => row.getCell(1).text === "Филиал Б" && row.getCell(2).text === "Маркетинг А")!;
-  assert.deepEqual(values(block).slice(3, 6), ["Рассчитанная часть", null, 0]);
-  assert.match(block.getCell(7).text, /Корректировки.*возврат/i);
-});
-
-test("compensation XLSX preserves numeric-zero sales and an all-inactive report remains a known empty result", async () => {
-  const report = fixture();
-  const activity = report.activities[0];
-  activity.branches = [{ ...activity.branches[0], rows: [item({ compensation: 0 })], totals: complete(0) }];
-  activity.totals = complete(0);
+  const [activity] = report.activities;
+  activity.branches = [{ ...activity.branches[0], hasSales: false, rows: [], totals: complete(0) }];
+  activity.totals = report.totals = complete(0);
   report.activities = [activity];
-  report.totals = complete(0);
-  const sales = rows((await load(report)).getWorksheet("Компенсации")!);
-  assert.ok(sales.some(row => row.getCell(2).text === "Маркетинг А" && row.getCell(5).value === 0));
-  activity.branches[0].hasSales = false;
-  activity.branches[0].rows = [];
-  const empty = rows((await load(report)).getWorksheet("Компенсации")!);
-  assert.ok(!empty.some(row => row.getCell(2).text === "Маркетинг А"));
-  assert.ok(empty.some(row => row.getCell(1).text === "За выбранный период продаж и возвратов не было"));
+  const { lines, text } = table(await load(report));
+  assert.equal(lines.length, 0);
+  assert.match(text, /За выбранный период продаж и возвратов не было/);
 });
 
-test("default compensation XLSX removes incomplete price groups from every financial sheet but retains diagnostics and partial totals", async () => {
+test("by default incomplete rows leave the table, mark its totals as partial and stay in diagnostics", async () => {
   const report = fixture();
-  const sale = report.activities[0].branches[0];
-  const returned = report.activities[0].branches[1];
+  const [sale, returned] = report.activities[0].branches;
   sale.rows.push(item({ name: "Скрытая цена", price: null, compensation: null, issues: [{ code: "missing_price", message: "Не определена цена" }] }));
   returned.rows.push(item({ name: "Скрытый возврат", quantity: null, compensation: null }));
   sale.totals = { compensation: null, knownCompensation: 252.4, incompleteRows: 1 };
   returned.totals = { compensation: null, knownCompensation: -126.2, incompleteRows: 1 };
   report.activities[0].totals = { compensation: null, knownCompensation: 126.2, incompleteRows: 2 };
   report.totals = { compensation: null, knownCompensation: 366.2, incompleteRows: 2 };
-  const workbook = await load(projectCompensationReport(report));
-  for (const name of ["Компенсации", "Детализация", "Корректировки"]) {
-    const visible = rows(workbook.getWorksheet(name)!).flatMap(values).join(" ");
-    assert.doesNotMatch(visible, /Скрытая цена|Скрытый возврат|Не рассчитано|Нет данных/);
-  }
-  const total = rows(workbook.getWorksheet("Компенсации")!).find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.equal(total.getCell(5).value, null, "known part must not become a complete total");
-  assert.equal(total.getCell(6).value, 366.2);
-  assert.equal(total.getCell(4).text, "Рассчитанная часть");
-  const diagnostics = rows(workbook.getWorksheet("Диагностика")!);
-  assert.ok(diagnostics.some(row => row.getCell(6).text === "missing_price"));
-  assert.ok(diagnostics.some(row => row.getCell(4).text.includes("Скрытый возврат")));
-  assert.match(workbook.getWorksheet("Компенсации")!.getRow(2).getCell(1).text, /Строк без расчёта: 2/);
+  const workbook = await load(report);
+  const { lines, overall, stores, activities, text } = table(workbook);
+  assert.doesNotMatch(JSON.stringify(lines), /Скрыт|Нет данных/);
+  const partial = (count: number) => `Рассчитанная часть, исключено строк: ${count}`;
+  assert.deepEqual(overall, ["ИТОГО", 3, 366.2, partial(2)]);
+  assert.deepEqual(stores.map(total => total[3]), [partial(1), partial(1)]);
+  assert.deepEqual(activities.map(total => total[3]), [partial(2), ""]);
+  assert.match(text, /Строк без расчёта: 2/);
+  assert.ok(diagnostics(workbook).some(row => row.getCell(6).text === "missing_price"));
+  assert.ok(diagnostics(workbook).some(row => row.getCell(4).text.includes("Скрытый возврат")));
 });
 
-test("default compensation XLSX labels an empty subtotal without claiming measured zero", async () => {
+test("only incomplete rows: the table says so and the setting brings them back", async () => {
   const report = fixture();
-  report.activities = [report.activities[0]];
-  const activity = report.activities[0];
+  const [activity] = report.activities;
+  report.activities = [activity];
   activity.branches = [activity.branches[0]];
   activity.branches[0].rows = [item({ name: "Без процента", discountPct: null, unitCompensation: null, compensation: null })];
-  activity.branches[0].totals = { compensation: null, knownCompensation: 0, incompleteRows: 1 };
-  activity.totals = report.totals = { compensation: null, knownCompensation: 0, incompleteRows: 1 };
-  const workbook = await load(report);
-  const summary = rows(workbook.getWorksheet("Компенсации")!);
-  assert.ok(!summary.some(row => row.getCell(2).text === "Маркетинг А"));
-  assert.match(summary.flatMap(values).join(" "), /Нет строк с полным расчётом/);
-  assert.doesNotMatch(summary.flatMap(values).join(" "), /продаж и возвратов не было|Не рассчитано/);
-  const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.equal(total.getCell(5).value, null);
-  assert.equal(total.getCell(6).value, 0);
+  activity.totals = report.totals = activity.branches[0].totals = { compensation: null, knownCompensation: 0, incompleteRows: 1 };
+  const { lines, text } = table(await load(report));
+  assert.equal(lines.length, 0);
+  assert.match(text, /Нет строк с полным расчётом/);
+  assert.doesNotMatch(text, /продаж и возвратов не было/);
   report.includeIncomplete = true;
-  const restored = await load(report);
-  assert.ok(rows(restored.getWorksheet("Детализация")!).some(row => row.getCell(2).text === "Без процента"));
-});
-
-test("default compensation XLSX never relabels a filtered source total as a complete visible total", async () => {
-  const report = fixture();
-  report.activities[0].branches[0].rows.push(item({ price: Infinity, name: "Невычислимая строка" }));
-  report.totals = complete(777);
-  const summary = rows((await load(report)).getWorksheet("Компенсации")!);
-  const total = summary.find(row => row.getCell(1).text === "ОБЩИЙ ИТОГ")!;
-  assert.equal(total.getCell(5).value, null);
-  assert.equal(total.getCell(6).value, 777);
-  assert.equal(total.getCell(4).text, "Рассчитанная часть");
-  const branch = summary.find(row => row.getCell(1).text === "Филиал А" && row.getCell(2).text === "Маркетинг А")!;
-  assert.equal(branch.getCell(5).value, null);
-  assert.equal(branch.getCell(6).value, 252.4);
-});
-
-test("default compensation XLSX keeps activity-only blockers exclusively in diagnostics", async () => {
-  const report = fixture();
-  report.activities = [{
-    ...report.activities[0], branches: [], totals: { compensation: null, knownCompensation: 0, incompleteRows: 0 },
-    issues: [{ code: "missing_branch", message: "Не определён филиал активности" }]
-  }];
-  report.totals = { compensation: null, knownCompensation: 0, incompleteRows: 0 };
-  const workbook = await load(report);
-  const summary = rows(workbook.getWorksheet("Компенсации")!);
-  assert.ok(!summary.some(row => row.getCell(2).text === "Маркетинг А"));
-  assert.doesNotMatch(summary.flatMap(values).join(" "), /Не рассчитано|продаж и возвратов не было/);
-  assert.match(summary.flatMap(values).join(" "), /Нет строк с полным расчётом/);
-  assert.ok(rows(workbook.getWorksheet("Диагностика")!).some(row => row.getCell(6).text === "missing_branch"));
+  assert.equal(table(await load(report)).lines[0]!["Товар"], "Без процента");
 });
 
 test("compensation XLSX rejects an already closed download", async () => {

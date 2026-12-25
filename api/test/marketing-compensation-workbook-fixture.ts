@@ -55,14 +55,29 @@ export function rows(sheet: ExcelJS.Worksheet): ExcelJS.Row[] {
   sheet.eachRow(row => result.push(row));
   return result;
 }
-export function values(row: ExcelJS.Row): ExcelJS.CellValue[] {
-  return Array.from({ length: 7 }, (_, index) => row.getCell(index + 1).value);
+const cached = (cell: ExcelJS.Cell) => cell.type === ExcelJS.ValueType.Formula ? cell.result ?? "" : cell.value;
+export type Line = Record<string, ExcelJS.CellValue | ExcelJS.CellFormulaValue["result"]>;
+/** The filterable table of a sheet by heading, with the totals and notes that follow it. */
+export function table(workbook: ExcelJS.Workbook, name = "Компенсации") {
+  const sheet = workbook.getWorksheet(name)!;
+  const labels = (sheet.getRow(1).values as string[]).slice(1);
+  const filter = sheet.autoFilter as string;
+  const end = Number(/^A1:[A-Z]+(\d+)$/.exec(filter)![1]);
+  const line = (row: ExcelJS.Row): Line => Object.fromEntries(labels.map((label, index) => [label, cached(row.getCell(index + 1))]));
+  const body = Array.from({ length: end - 1 }, (_, index) => sheet.getRow(index + 2));
+  const rest = rows(sheet).filter(row => row.number > end);
+  const amount = labels.findIndex(label => /^(Компенсация|Сумма продаж нетто), ₸$/.test(label)) + 1;
+  const total = (row: ExcelJS.Row) => [row.getCell(1).value, cached(row.getCell(5)), cached(row.getCell(amount)), cached(row.getCell(labels.length))];
+  const section = (title: string) => {
+    const start = rest.findIndex(row => row.getCell(1).value === title) + 1;
+    if (!start) return [];
+    const found = [];
+    for (let i = start; i < rest.length && rest[i]!.number === rest[start]!.number + i - start; i++) found.push(total(rest[i]!));
+    return found;
+  };
+  const overall = rest.find(row => row.getCell(1).value === "ИТОГО");
+  return { sheet, labels, body, lines: body.map(line), overall: overall && total(overall),
+    stores: section("Итоги по магазинам"), activities: section("Итоги по акциям"),
+    text: rest.map(row => String(row.getCell(1).value ?? "")).join("\n") };
 }
-export function unavailable(cell: ExcelJS.Cell) {
-  assert.equal(cell.type, ExcelJS.ValueType.String);
-  assert.equal(cell.value, "Нет данных");
-}
-export function noteText(cell: ExcelJS.Cell): string {
-  const note = cell.note;
-  return typeof note === "string" ? note : note?.texts?.map(part => part.text ?? "").join("") ?? "";
-}
+export const diagnostics = (workbook: ExcelJS.Workbook) => rows(workbook.getWorksheet("Диагностика")!);

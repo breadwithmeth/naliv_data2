@@ -1,5 +1,5 @@
 import { salesOnlyLabel } from "../../services/marketing-compensation-presentation.js";
-import { canonicalJson, compareSemanticValues, object, array, key } from "./core.js";
+import { canonicalJson, compareSemanticValues, object, array } from "./core.js";
 import type { Json } from "./core.js";
 import type { ReadinessStatus } from "./readiness-identity.js";
 
@@ -23,36 +23,32 @@ export function compareReadinessFields(path: string, workbook: Json, input: Json
     .flatMap((sheet) => array(sheet.rows).map(object).filter((row) => Number(row.number) >= firstRow))
     .map((row) => columns.map((column) => cell(row, column)));
   if (path.startsWith("/api/marketing/compensations.xlsx")) {
-    const groups = new Map<string | null, Json[][]>();
-    const sales: Json[][] = [];
+    const items: Json[][] = [], sales: Json[][] = [];
     for (const activity of array(report.activities).map(object)) for (const branch of array(activity.branches).map(object)) {
-      const rows = groups.get(key(branch.key)) ?? [];
       for (const row of array(branch.rows).map(object)) {
-        const label = row.name === row.itemKey ? "Товар не определён" : row.name;
+        const identity: Json[] = [branch.name ?? null, row.barcode ?? null, row.name === row.itemKey ? "Товар не определён" : row.name];
         if (activity.salesOnly === true) {
           const movement = object(row.sales ?? null);
-          sales.push([row.barcode ?? null, label, movement.sold ?? null, movement.returned ?? null, row.quantity ?? null, movement.netAmount ?? null]);
-        } else rows.push([
-          row.barcode ?? null, label, row.price ?? null,
-          typeof row.discountPct === "number" ? row.discountPct / 100 : null,
+          sales.push([...identity, movement.sold ?? null, movement.returned ?? null, row.quantity ?? null, movement.netAmount ?? null]);
+        } else items.push([
+          ...identity, row.price ?? null, typeof row.discountPct === "number" ? row.discountPct / 100 : null,
           row.unitCompensation ?? null, row.quantity ?? null, row.compensation ?? null
         ]);
       }
-      if (activity.salesOnly !== true) groups.set(key(branch.key), rows);
     }
-    const itemRows = (names: string[], columns: number[], numericColumns: number[]) =>
-      sheets.filter((sheet) => names.includes(String(sheet.name)))
-        .flatMap((sheet) => array(sheet.rows).map(object))
-        .filter((row) => numericColumns.every((column) => typeof cell(row, column) === "number" || cell(row, column) === "Нет данных"))
-        .map((row) => columns.map((column) => {
-          const value = cell(row, column);
-          return column >= 3 && value === "Нет данных" ? null : value;
-        }));
-    const actual = itemRows(["Детализация", "Корректировки"], [1, 2, 3, 4, 5, 6, 7], [3, 4, 6]);
-    const actualSales = itemRows([salesOnlyLabel], [1, 2, 3, 4, 5, 6], [3, 4, 5, 6]);
+    // Columns: 1 shop, 4 barcode, 5 product, then figures. Headings, totals and notes have no figure in every column.
+    const itemRows = (name: string, figures: number[]) => sheets.filter((sheet) => sheet.name === name)
+      .flatMap((sheet) => array(sheet.rows).map(object))
+      .filter((row) => figures.every((column) => typeof cell(row, column) === "number" || cell(row, column) === "Нет данных"))
+      .map((row) => [1, 4, 5, ...figures].map((column) => {
+        const value = cell(row, column);
+        return figures.includes(column) && value === "Нет данных" ? null : value;
+      }));
+    // The sheets are ordered by shop and activity name, the report by key: compare as multisets.
+    const sorted = (rows: Json[][]) => rows.map(canonicalJson).sort();
     return [
-      ...compareSemanticValues([...groups.values()].flat(), actual, "$.compensation.items"),
-      ...compareSemanticValues(sales.map(canonicalJson).sort(), actualSales.map(canonicalJson).sort(), "$.compensation.sales")
+      ...compareSemanticValues(sorted(items), sorted(itemRows("Компенсации", [6, 7, 8, 9, 10])), "$.compensation.items"),
+      ...compareSemanticValues(sorted(sales), sorted(itemRows(salesOnlyLabel, [6, 7, 8, 9])), "$.compensation.sales")
     ];
   }
   if (path.startsWith("/api/reports/turnover.xlsx")) {
