@@ -5,6 +5,7 @@ import { type StoreDirectoryEntry } from "../turnover-stores.js";
 import { EMPTY_GUID, UNKNOWN } from "../turnover-catalog.js";
 import { type TurnoverCatalogNode } from "../turnover-presentation.js";
 import type { TurnoverOption } from "../turnover-types.js";
+import { sourceTables, type LegacyHistory } from "../legacy-history.js";
 import { shiftDate } from "./schema.js";
 import { type Item, type SourceContext, type CatalogSkuScope, type SourceClient, type NormalizedTurnoverRequest } from "./types.js";
 
@@ -65,7 +66,8 @@ export type StoreDirectory = { stores: StoreDirectoryEntry[]; active: Set<string
 
 // The retail network is a physical-outlet view of catalog_magaziny, not a
 // legal-entity view. Activity is the only reliable retail signal in this source.
-export async function loadStoreDirectory(to?: string, db: SourceClient = prisma): Promise<StoreDirectory> {
+export async function loadStoreDirectory(to?: string, db: SourceClient = prisma, history: LegacyHistory | null = null): Promise<StoreDirectory> {
+  const { table } = sourceTables(history);
   const [stores, active] = await Promise.all([
     db.$queryRaw<{ key: string; name: string | null }[]>`
       select ref_key as key, max(description) as name
@@ -101,14 +103,15 @@ export const skuCondition = (catalogSkus: CatalogSkuScope, expression: Prisma.Sq
  * Distinct (sku, header store, warehouse store) of every sale, return, supplier receipt and cheque line
  * dated in [from, to). Needs the `warehouse_map` and `report_headers` CTEs.
  */
-export function idleActivitySql(from: string, to: string, warehouse: string | undefined, catalogSkus: CatalogSkuScope): Prisma.Sql {
+export function idleActivitySql(from: string, to: string, warehouse: string | undefined, catalogSkus: CatalogSkuScope, history: LegacyHistory | null): Prisma.Sql {
+  const { table, sameSchema } = sourceTables(history);
   const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
   const returnLines = table("document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary");
   const receipts = table("document_postuplenie_tovarov");
   const receiptLines = table("document_postuplenie_tovarov_tovary");
   const activityRetailLines = (lines: Prisma.Sql) => Prisma.sql`
     select l.nomenklatura_key as sku, r.magazin_key as header_store, l.sklad_key as warehouse
-    from report_headers r join ${lines} l on l."_parent_ref_key" = r.ref_key
+    from report_headers r join ${lines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
     where r.date >= ${from}::timestamp and r.date < ${to}::timestamp`;
   // Independent of the open-order receipt arithmetic; evidence is line
   // presence, including unattributed lines and a missing or zero quantity.
@@ -122,12 +125,12 @@ export function idleActivitySql(from: string, to: string, warehouse: string | un
         union all ${activityRetailLines(returnLines)}
         union all
         select l.nomenklatura_key, d.magazin_key, d.sklad_key
-        from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key
+        from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key${sameSchema("l", "d")}
         where d.posted = true and d.deletion_mark is not true
           and d.date >= ${from}::timestamp and d.date < ${to}::timestamp
         union all
         select l.nomenklatura_key, d.magazin_key, null::text
-        from ${table("document_chek_kkm")} d join ${table("document_chek_kkm_tovary")} l on l."_parent_ref_key" = d.ref_key
+        from ${table("document_chek_kkm")} d join ${table("document_chek_kkm_tovary")} l on l."_parent_ref_key" = d.ref_key${sameSchema("l", "d")}
         where d.posted = true and d.deletion_mark is not true
           and d.date >= ${from}::timestamp and d.date < ${to}::timestamp
       ) a left join warehouse_map w on w.ref_key = a.warehouse
@@ -150,8 +153,10 @@ export type IdleWindowSource = {
  * evidence as the current period. It never reads daily history, valuation or prior returns.
  */
 export function idleWindowSourceQuery(
-  params: NormalizedTurnoverRequest, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[], windows: { from: string; to: string }[]
+  params: NormalizedTurnoverRequest, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[], windows: { from: string; to: string }[],
+  history: LegacyHistory | null
 ): Prisma.Sql {
+  const { table, sameSchema, schemaColumn } = sourceTables(history);
   const balances = table("accumulation_register_tovary_na_skladah_balance");
   const reports = table("document_otchet_o_roznichnyh_prodazhah");
   const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
@@ -165,7 +170,7 @@ export function idleWindowSourceQuery(
   const stockStore = storeOf(Prisma.sql`w.store_key`, Prisma.sql`null::text`);
   const movementDays = (lines: Prisma.Sql) => Prisma.sql`
       select ${movementStore} as store_key, r.date::date as day
-      from report_headers r join ${lines} l on l."_parent_ref_key" = r.ref_key
+      from report_headers r join ${lines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where r.date >= ${earliest}::timestamp and nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}) is null
         and ${warehouseCondition(params.warehouse, Prisma.sql`l.sklad_key`)} and ${storeIn(movementStore)}`;
@@ -181,7 +186,7 @@ export function idleWindowSourceQuery(
       group by 1, 2
       having sum(b.kolichestvo_balance) <> 0 or bool_or(b.kolichestvo_balance is null)
     ) closing), '[]'::jsonb),
-    'activity', ${idleActivitySql(from, to, params.warehouse, catalogSkus)},
+    'activity', ${idleActivitySql(from, to, params.warehouse, catalogSkus, history)},
     'salesDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD')))
       from sales_coverage where day >= ${from}::date and day < ${to}::date), '[]'::jsonb),
     'receiptDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD')))
@@ -192,7 +197,7 @@ export function idleWindowSourceQuery(
       from ${table("catalog_sklady")} group by ref_key
     ),
     report_headers as not materialized (
-      select r.ref_key, r.date, r.magazin_key from ${reports} r
+      select r.ref_key, r.date, r.magazin_key${schemaColumn("r")} from ${reports} r
       where r.posted = true and r.deletion_mark is not true and r.date < ${params.from}::timestamp
     ),
     sales_coverage as (
@@ -210,12 +215,85 @@ export function idleWindowSourceQuery(
     select jsonb_build_array(${Prisma.join(perWindow)}) as data`;
 }
 
+/** First stock snapshot and first sales day a report reads, including its operational windows. */
+export function sourceStart(params: Pick<NormalizedTurnoverRequest, "groupBy" | "from" | "to" | "comparisonFrom">) {
+  const earliestOperational = shiftDate(params.groupBy === "day" ? params.from : params.to, -60);
+  const stockFrom = params.from < earliestOperational ? params.from : earliestOperational;
+  return { stockFrom, salesFrom: [stockFrom, params.comparisonFrom].sort()[0]! };
+}
+
+/**
+ * Last positive sale before the report window and first positive stock of every position. Read once for all SKUs:
+ * both need the whole history, and reading it again for each batch took most of the report time.
+ */
+export function positionAgesQuery(
+  params: NormalizedTurnoverRequest, sourceStoreKeys: string[], skus: string[], history: LegacyHistory | null
+): Prisma.Sql {
+  const { table, sameSchema, schemaColumn } = sourceTables(history);
+  const balances = table("accumulation_register_tovary_na_skladah_balance");
+  const reports = table("document_otchet_o_roznichnyh_prodazhah");
+  const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
+  const returnLines = table("document_otchet_o_roznichnyh_prodazhah_vozvraschennye_tovary");
+  const { salesFrom } = sourceStart(params);
+  const known = (value: Prisma.Sql) => Prisma.sql`nullif(nullif(${value}, ''), ${EMPTY_GUID})`;
+  const movementStore = Prisma.sql`coalesce(${known(Prisma.sql`r.magazin_key`)}, ${known(Prisma.sql`w.store_key`)}, ${UNKNOWN})`;
+  const stockStore = Prisma.sql`coalesce(${known(Prisma.sql`w.store_key`)}, ${UNKNOWN})`;
+  const storeCondition = (expression: Prisma.Sql) => sourceStoreKeys.length
+    ? Prisma.sql`${expression} in (${Prisma.join(sourceStoreKeys)})` : Prisma.sql`false`;
+  const scopeWarehouse = (expression: Prisma.Sql) => warehouseCondition(params.warehouse, expression);
+  const itemCondition = (expression: Prisma.Sql) => Prisma.sql`${expression} = any(${skus}::text[])`;
+  // Full reports keep SKUs whose only recorded movement is a prior return.
+  // Summary files do not need that historic seed and avoid the extra scan.
+  const priorReturnSeed = params.profile === "full" ? Prisma.sql`
+      union all
+      select ${movementStore}, l.nomenklatura_key, null::date
+      from report_headers r join ${returnLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
+      left join warehouse_map w on w.ref_key = l.sklad_key
+      where r.date < ${salesFrom}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
+        and ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
+      group by 1, 2` : Prisma.empty;
+  return Prisma.sql`
+    with warehouse_map as materialized (
+      select ref_key, max(nullif(nullif(magazin_key, ''), ${EMPTY_GUID})) as store_key from ${table("catalog_sklady")} group by ref_key
+    ),
+    report_headers as not materialized (
+      select r.ref_key, r.date, r.magazin_key${schemaColumn("r")} from ${reports} r
+      where r.posted = true and r.deletion_mark is not true and r.date < ${salesFrom}::timestamp
+    ),
+    prior_movements as (
+      select ${movementStore} as store_key, l.nomenklatura_key as sku,
+        max(r.date::date) filter (where l.kolichestvo > 0) as day
+      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
+      left join warehouse_map w on w.ref_key = l.sklad_key
+      where r.date < ${salesFrom}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
+        and ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
+      group by 1, 2
+      ${priorReturnSeed}
+    ),
+    last_sales as (
+      select store_key, sku, max(day) as day from prior_movements group by store_key, sku
+    ),
+    first_stock as (
+      select ${stockStore} as store_key, b.nomenklatura_key as sku, min(b.balance_period)::date as day
+      from ${balances} b left join warehouse_map w on w.ref_key = b.sklad_key
+      where b.balance_period <= ${params.to}::timestamp and b.kolichestvo_balance > 0
+        and ${itemCondition(Prisma.sql`b.nomenklatura_key`)}
+        and ${storeCondition(stockStore)} and ${scopeWarehouse(Prisma.sql`b.sklad_key`)}
+      group by 1, 2
+    )
+    select jsonb_build_object(
+      'lastSales', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(day, 'YYYY-MM-DD'))) from last_sales), '[]'::jsonb),
+      'firstStock', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(day, 'YYYY-MM-DD'))) from first_stock), '[]'::jsonb)
+    ) as data`;
+}
+
 // Read coverage and candidate keys once. Fact queries never fetch history
 // for more than one already eligible SKU batch.
 export function turnoverSourceQuery(
   params: NormalizedTurnoverRequest, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[],
-  certifyIdleStock: boolean, batch: string[] | null
+  certifyIdleStock: boolean, batch: string[] | null, history: LegacyHistory | null
 ): Prisma.Sql {
+  const { table, sameSchema, onlyOf, schemaColumn } = sourceTables(history);
   const balances = table("accumulation_register_tovary_na_skladah_balance");
   const reports = table("document_otchet_o_roznichnyh_prodazhah");
   const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
@@ -226,9 +304,7 @@ export function turnoverSourceQuery(
   const receipts = table("document_postuplenie_tovarov");
   const receiptLines = table("document_postuplenie_tovarov_tovary");
   const variant = (expression: Prisma.Sql) => Prisma.sql`case when ${expression} = ${EMPTY_GUID} then '' else ${expression} end`;
-  const earliestOperational = shiftDate(params.groupBy === "day" ? params.from : params.to, -60);
-  const stockFrom = params.from < earliestOperational ? params.from : earliestOperational;
-  const salesFrom = [stockFrom, params.comparisonFrom].sort()[0]!;
+  const { stockFrom, salesFrom } = sourceStart(params);
   const sourceTo = params.to > params.comparisonTo ? params.to : params.comparisonTo;
   const storeCondition = (expression: Prisma.Sql) => sourceStoreKeys.length
     ? Prisma.sql`${expression} in (${Prisma.join(sourceStoreKeys)})` : Prisma.sql`false`;
@@ -240,14 +316,14 @@ export function turnoverSourceQuery(
   const itemCondition = (expression: Prisma.Sql) => Prisma.sql`${expression} in (select ref_key from batch_items)`;
   const unknownKey = (expression: Prisma.Sql) => Prisma.sql`(${expression} is null or ${expression} in ('', ${EMPTY_GUID}, ${UNKNOWN}))`;
   const idleStockActivity = !batch && certifyIdleStock && sourceStoreKeys.length && catalogSkus.selected?.length !== 0
-    ? idleActivitySql(params.from, params.to, params.warehouse, catalogSkus) : Prisma.sql`'[]'::jsonb`;
+    ? idleActivitySql(params.from, params.to, params.warehouse, catalogSkus, history) : Prisma.sql`'[]'::jsonb`;
   const headerCtes = Prisma.sql`
     warehouse_map as materialized (
       select ref_key, max(nullif(nullif(magazin_key, ''), ${EMPTY_GUID})) as store_key,
         max(description) as description from ${warehouseTable} group by ref_key
     ),
     report_headers as not materialized (
-      select r.ref_key, r.date, r.magazin_key from ${reports} r
+      select r.ref_key, r.date, r.magazin_key${schemaColumn("r")} from ${reports} r
       where r.posted = true and r.deletion_mark is not true and r.date < ${sourceTo}::timestamp
     )`;
   if (!batch) {
@@ -261,17 +337,17 @@ export function turnoverSourceQuery(
         and ${storeCondition(stockStore)} and ${scopeWarehouse(Prisma.sql`b.sklad_key`)}
       union
       select l.nomenklatura_key from report_headers r
-      join ${saleLines} l on l."_parent_ref_key" = r.ref_key
+      join ${saleLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
       union
       select l.nomenklatura_key from report_headers r
-      join ${returnLines} l on l."_parent_ref_key" = r.ref_key
+      join ${returnLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
         ${params.profile === "full" ? Prisma.empty : Prisma.sql`and r.date >= ${salesFrom}::timestamp`}
       union
-      select l.nomenklatura_key from ${orders} d join ${orderLines} l on l."_parent_ref_key" = d.ref_key
+      select l.nomenklatura_key from ${orders} d join ${orderLines} l on l."_parent_ref_key" = d.ref_key${sameSchema("l", "d")}
       left join warehouse_map w on w.ref_key = d.sklad_key
       where d.posted = true and d.deletion_mark is not true and d.zakryt is not true
         and d.date < ${params.to}::timestamp and ${storeCondition(orderStore)} and ${scopeWarehouse(Prisma.sql`d.sklad_key`)}
@@ -283,13 +359,13 @@ export function turnoverSourceQuery(
         r.date::date as day from report_headers r
       union
       select ${movementStore}, r.date::date
-      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key
+      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}) is null
         and ${scopeWarehouse(Prisma.sql`l.sklad_key`)} and ${storeCondition(movementStore)}
       union
       select ${movementStore}, r.date::date
-      from report_headers r join ${returnLines} l on l."_parent_ref_key" = r.ref_key
+      from report_headers r join ${returnLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}) is null
         and ${scopeWarehouse(Prisma.sql`l.sklad_key`)} and ${storeCondition(movementStore)}
@@ -323,21 +399,11 @@ export function turnoverSourceQuery(
     ) as data`;
   }
   const includeBarcodes = params.profile === "full";
-  // Full reports keep SKUs whose only recorded movement is a prior return.
-  // Summary files do not need that historic seed and avoid the extra scan.
-  const priorReturnSeed = params.profile === "full" ? Prisma.sql`
-      union all
-      select ${movementStore}, l.nomenklatura_key, null::date
-      from report_headers r join ${returnLines} l on l."_parent_ref_key" = r.ref_key
-      left join warehouse_map w on w.ref_key = l.sklad_key
-      where r.date < ${salesFrom}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
-        and ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
-      group by 1, 2` : Prisma.empty;
   const barcodeCte = includeBarcodes ? Prisma.sql`
     recorded_barcodes as (
       select sku, array_agg(code order by code) as codes from (
         select l.nomenklatura_key as sku, trim(l.shtrihkod) as code
-        from ${table("document_chek_kkm")} d join ${table("document_chek_kkm_tovary")} l on l."_parent_ref_key" = d.ref_key
+        from ${table("document_chek_kkm")} d join ${table("document_chek_kkm_tovary")} l on l."_parent_ref_key" = d.ref_key${sameSchema("l", "d")}
         where d.posted = true and d.deletion_mark is not true and d.date < ${params.to}::timestamp
           and nullif(trim(l.shtrihkod), '') is not null and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
         group by l.nomenklatura_key, trim(l.shtrihkod)
@@ -350,7 +416,7 @@ export function turnoverSourceQuery(
       select r.date as at, ${movementStore} as store_key, l.nomenklatura_key as sku,
         ${variant(Prisma.sql`l.harakteristika_key`)} as characteristic,
         l.kolichestvo::numeric as qty, l.summa::numeric as revenue, coalesce(l.kolichestvo, 0) > 0 as positive
-      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key
+      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}${onlyOf("l", Prisma.sql`select ref_key from report_headers where date >= ${salesFrom}::timestamp`)}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where r.date >= ${salesFrom}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
         and ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
@@ -358,7 +424,7 @@ export function turnoverSourceQuery(
       select r.date, ${movementStore}, l.nomenklatura_key,
         ${variant(Prisma.sql`l.harakteristika_key`)},
         -abs(l.kolichestvo::numeric), -abs(l.summa::numeric), false
-      from report_headers r join ${returnLines} l on l."_parent_ref_key" = r.ref_key
+      from report_headers r join ${returnLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where r.date >= ${salesFrom}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
         and ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
@@ -392,32 +458,11 @@ export function turnoverSourceQuery(
         jsonb_agg(jsonb_build_array(to_char(day, 'YYYY-MM-DD'), qty) order by day) as days
       from stock group by store_key, sku, characteristic
     ),
-    prior_movements as (
-      select ${movementStore} as store_key, l.nomenklatura_key as sku,
-        max(r.date::date) filter (where l.kolichestvo > 0) as day
-      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key
-      left join warehouse_map w on w.ref_key = l.sklad_key
-      where r.date < ${salesFrom}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
-        and ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
-      group by 1, 2
-      ${priorReturnSeed}
-    ),
-    last_sales as (
-      select store_key, sku, max(day) as day from prior_movements group by store_key, sku
-    ),
-    first_stock as (
-      select ${stockStore} as store_key, b.nomenklatura_key as sku, min(b.balance_period)::date as day
-      from ${balances} b left join warehouse_map w on w.ref_key = b.sklad_key
-      where b.balance_period <= ${params.to}::timestamp and b.kolichestvo_balance > 0
-        and ${itemCondition(Prisma.sql`b.nomenklatura_key`)}
-        and ${storeCondition(stockStore)} and ${scopeWarehouse(Prisma.sql`b.sklad_key`)}
-      group by 1, 2
-    ),
     ordered as (
       select ${orderStore} as store_key, l.nomenklatura_key as sku, d.date as at, d.ref_key,
         case when bool_or(l.kolichestvo is null) then null else sum(l.kolichestvo::numeric) end::text as qty,
         d.data_postupleniya::date as delivery
-      from ${orders} d join ${orderLines} l on l."_parent_ref_key" = d.ref_key
+      from ${orders} d join ${orderLines} l on l."_parent_ref_key" = d.ref_key${sameSchema("l", "d")}
       left join warehouse_map w on w.ref_key = d.sklad_key
       where d.posted = true and d.deletion_mark is not true and d.zakryt is not true
         and d.date < ${params.to}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
@@ -427,7 +472,7 @@ export function turnoverSourceQuery(
     received as (
       select d.zakaz_postavschiku_key as order_key, l.nomenklatura_key as sku, d.date as at,
         case when bool_or(l.kolichestvo is null) then null else sum(l.kolichestvo::numeric) end::text as qty
-      from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key
+      from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key${sameSchema("l", "d")}
       where d.posted = true and d.deletion_mark is not true and d.date < ${params.to}::timestamp
         and d.zakaz_postavschiku_key in (select ref_key from ordered)
         and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
@@ -437,7 +482,7 @@ export function turnoverSourceQuery(
       select ${orderStore} as store_key, l.nomenklatura_key as sku,
         case when bool_or(l.kolichestvo is null) then null else sum(l.kolichestvo::numeric) end::text as qty,
         case when bool_or(l.summa is null) then null else sum(l.summa::numeric) end::text as cost
-      from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key
+      from ${receipts} d join ${receiptLines} l on l."_parent_ref_key" = d.ref_key${sameSchema("l", "d")}
       left join warehouse_map w on w.ref_key = d.sklad_key
       where d.posted = true and d.deletion_mark is not true
         and d.date >= ${params.from}::timestamp and d.date < ${params.to}::timestamp
@@ -452,8 +497,6 @@ export function turnoverSourceQuery(
       'orders', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS.US'), ref_key, qty, to_char(delivery, 'YYYY-MM-DD'))) from ordered), '[]'::jsonb),
       'receipts', coalesce((select jsonb_agg(jsonb_build_array(order_key, sku, to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS.US'), qty)) from received), '[]'::jsonb),
       'purchases', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, qty, cost)) from purchases), '[]'::jsonb),
-      'lastSales', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(day, 'YYYY-MM-DD'))) from last_sales), '[]'::jsonb),
-      'firstStock', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(day, 'YYYY-MM-DD'))) from first_stock), '[]'::jsonb),
       'barcodes', coalesce((select jsonb_agg(jsonb_build_array(sku, codes)) from recorded_barcodes), '[]'::jsonb)
     ) as data
   `;

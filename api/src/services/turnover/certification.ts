@@ -3,7 +3,8 @@ import { isStandardTurnoverLayout } from "../turnover-domain.js";
 import { ZERO_AMOUNT, addTurnoverAmounts, decimalAmount, type Decimal } from "../turnover-decimal.js";
 import { type PhysicalStoreIndex } from "../turnover-stores.js";
 import { idleWindowVerdict, previousCalendarWindows } from "../turnover-scope-totals.js";
-import { evaluateCoverage, getReloadReadiness, type ReloadReadinessState } from "../reload-readiness.js";
+import { evaluateCoverage, type ReloadReadinessState } from "../reload-readiness.js";
+import { historyFor, type HistoryReadiness } from "../legacy-history.js";
 import { cleanKey, UNKNOWN } from "../turnover-catalog.js";
 import type { TurnoverIdleWindows } from "../turnover-types.js";
 import { shiftDate, dayCount, turnoverQuerySchema } from "./schema.js";
@@ -19,7 +20,7 @@ export const CERTIFIED_TURNOVER_TABLES = [
  * null without a ready ledger. Stock certified through D means closing snapshots
  * up to Balance(D), which is exactly the snapshot an exclusive end D needs.
  */
-export function certifiedTurnoverEnd(readiness: Awaited<ReturnType<typeof getReloadReadiness>>): string | null {
+export function certifiedTurnoverEnd(readiness: ReloadReadinessState): string | null {
   if (readiness.status !== "ready") return null;
   const ends = CERTIFIED_TURNOVER_TABLES.map((table) => readiness.sources.find((source) => source.table === table)?.verifiedThrough ?? null);
   return ends.some((end) => end === null) ? null : ends.sort()[0]!;
@@ -80,7 +81,7 @@ export type IdleWindows = {
 
 /** Certifies the previous calendar month and quarter and reads their evidence with a single query. */
 export async function loadIdleWindows(
-  db: SourceClient, readiness: ReloadReadinessState, params: NormalizedTurnoverRequest, storeIndex: PhysicalStoreIndex,
+  db: SourceClient, readiness: HistoryReadiness, params: NormalizedTurnoverRequest, storeIndex: PhysicalStoreIndex,
   selectedStoreKeys: ReadonlySet<string>, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[]
 ): Promise<IdleWindows> {
   const ranges = previousCalendarWindows(params.from);
@@ -89,7 +90,9 @@ export async function loadIdleWindows(
   const queried = keys.filter((_, index) => verified[index]);
   const states = new Map<string, IdleWindowState>();
   if (queried.length && sourceStoreKeys.length && catalogSkus.selected?.length !== 0) {
-    const packets = await queryPacket<IdleWindowSource[]>(db, idleWindowSourceQuery(params, catalogSkus, sourceStoreKeys, queried.map(key => ranges[key])));
+    const periods = queried.map(key => ranges[key]);
+    const history = historyFor(readiness, periods.map(({ from }) => from).sort()[0]!);
+    const packets = await queryPacket<IdleWindowSource[]>(db, idleWindowSourceQuery(params, catalogSkus, sourceStoreKeys, periods, history));
     queried.forEach((windowKey, index) => {
       const packet = packets[index]!;
       const closing = new Map<string, Decimal | null>();

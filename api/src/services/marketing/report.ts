@@ -3,10 +3,12 @@ import { prisma } from "../../prisma.js";
 import type { AttributionRow, MarketingParams, MarketingPromotion, MarketingPromotionItem, MarketingPromotionStore, MarketingReport, MarketingStore } from "./shared.js";
 import { DISCOUNT_TOLERANCE_PCT, EMPTY_REF, UNKNOWN_STORE, attributionTables, promotionOverlaps, promotionStatus, qualifiedTable, retailReportFilters } from "./shared.js";
 import { loadPromotionRules } from "./rules.js";
+import { sourceTables, type LegacyHistory } from "../legacy-history.js";
 
-export async function getMarketingReport(params: MarketingParams, readinessBinding?: string) {
-  const reportsTable = qualifiedTable("document_otchet_o_roznichnyh_prodazhah");
-  const itemsTable = qualifiedTable("document_otchet_o_roznichnyh_prodazhah_tovary");
+export async function getMarketingReport(params: MarketingParams, readinessBinding?: string, history: LegacyHistory | null = null) {
+  const { table, sameSchema } = sourceTables(history);
+  const reportsTable = table("document_otchet_o_roznichnyh_prodazhah");
+  const itemsTable = table("document_otchet_o_roznichnyh_prodazhah_tovary");
   const storesTable = qualifiedTable(attributionTables.stores);
   const nomenclatureTable = qualifiedTable(attributionTables.items);
   const whereSql = retailReportFilters(params);
@@ -66,7 +68,7 @@ export async function getMarketingReport(params: MarketingParams, readinessBindi
           coalesce(t.summa, 0)::float8 as revenue,
           (t.kolichestvo * t.tsena)::float8 as list_revenue
         from ${reportsTable} r
-        join ${itemsTable} t on t."_parent_ref_key" = r.ref_key
+        join ${itemsTable} t on t."_parent_ref_key" = r.ref_key${sameSchema("t", "r")}
         where ${whereSql}
           and coalesce(t.kolichestvo, 0) > 0
           and coalesce(t.tsena, 0) > 0

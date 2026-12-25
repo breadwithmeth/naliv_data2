@@ -155,6 +155,7 @@ test("default turnover population is filtered before daily, grouping and totals,
       return [{ data: { ...context, batchSkus: [...items.map(item => item.key), ...extraSkus] } }];
     }
     if (query.sql.includes("'kinds', coalesce")) return [{ data: { stores: [], kinds: [] } }];
+    if (query.sql.includes("'lastSales', coalesce")) return [{ data: { lastSales, firstStock } }];
     const keys = query.values.find(Array.isArray) as string[] | undefined;
     if (query.sql.includes("'recounts', coalesce")) {
       const batch = query.values.filter(Array.isArray).at(-1) as string[];
@@ -166,7 +167,7 @@ test("default turnover population is filtered before daily, grouping and totals,
     for (const key of keys) if (extraSkus.includes(key)) stock.push(["s", key, "", [["2026-11-04", "1"]]]);
     const page = {
       stock: stock.filter(row => keys.includes(String(row[1]))), sales: sales.filter(row => keys.includes(String(row[1]))),
-      orders, receipts, purchases, lastSales, firstStock, barcodes
+      orders, receipts, purchases, barcodes
     };
     if (extraSkus.length) {
       pageSizes.push(keys.length);

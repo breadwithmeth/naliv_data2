@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import type { CompensationIssue, CompensationTotals, MarketingCompensationReport } from "../api";
 import { formatNumber } from "../format";
 import { branchHasCalculatedRows, calculatedSubtotal } from "../../../api/src/services/marketing-compensation-presentation";
+import { legacyNote } from "../../../api/src/lib/legacy-note";
 import { money, noAmount, periodLabel, unavailableCoverage } from "./format";
 import { isIncomplete } from "./status";
 
@@ -12,6 +13,7 @@ export function CoverageSummary({ coverage, announce = false }: { coverage: Mark
     {coverage.status !== "unavailable" && coverage.from && coverage.toExclusive && <p className="compensation-note">
       <strong>В расчёте: {periodLabel(coverage.from, coverage.toExclusive)}</strong>
     </p>}
+    {coverage.legacyBefore && <p className="compensation-note">{legacyNote(coverage.legacyBefore)}</p>}
     {coverage.status === "partial" && <p className="compensation-note">В расчёт вошли только эти дни.</p>}
     {coverage.status === "unavailable" && <p className="compensation-note">{unavailableCoverage}</p>}
   </div>;

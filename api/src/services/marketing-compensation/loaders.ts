@@ -3,6 +3,7 @@ import { prisma } from "../../prisma.js";
 import type { CompensationActivity, CompensationBranch } from "../marketing-compensation-types.js";
 import { type ReceiptPriceSnapshot } from "../marketing-compensation-purchase-price.js";
 import type { Readiness, Json } from "./common.js";
+import type { SourceTables } from "../legacy-history.js";
 import { ZERO, names, table, ref, text, issue, totals } from "./common.js";
 
 export const CANDIDATE_BATCH_SIZE = 4096;
@@ -213,19 +214,19 @@ export async function queueCandidates(
 
 /** One period-wide orphan check on compact rule windows, independent of batch boundaries, quantity and assigned store. */
 // An explicitly assigned branch is valid by movement identity even if its display card is absent.
-export async function unassignedActivities(windows: DiagnosticWindow[], period: Window) {
+export async function unassignedActivities(windows: DiagnosticWindow[], period: Window, source: SourceTables) {
   if (!windows.length) return new Set<string>();
   const rows = await prisma.$queryRaw<Array<{ key: string }>>`
     with orphan_reports as materialized (
-      select r.ref_key, r.date, r.magazin_key as branch from ${table(names.reports)} r where r.posted is true and r.deletion_mark is not true
+      select r.ref_key, r.date, r.magazin_key as branch${source.schemaColumn("r")} from ${source.table(names.reports)} r where r.posted is true and r.deletion_mark is not true
         and r.date >= ${period.from}::timestamp and r.date < ${period.to}::timestamp
         and not exists (select 1 from ${table(names.stores)} s where s.ref_key = r.magazin_key and s.deletion_mark is not true)
     ), orphan_movements as (
       select r.branch, r.date, l.nomenklatura_key as item, coalesce(nullif(l.harakteristika_key, ${ZERO}), '') as characteristic
-      from orphan_reports r join ${table(names.sales)} l on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
+      from orphan_reports r join ${source.table(names.sales)} l on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key${source.sameSchema("l", "r")}
       union all
       select r.branch, r.date, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${ZERO}), '')
-      from orphan_reports r join ${table(names.returns)} l on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
+      from orphan_reports r join ${source.table(names.returns)} l on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key${source.sameSchema("l", "r")}
     ), windows as (
       select distinct * from jsonb_to_recordset(${JSON.stringify(windows)}::jsonb)
         as w("activityKey" text, "segmentKey" text, "from" timestamp, "to" timestamp, "branchKeys" text[])
@@ -240,10 +241,10 @@ export async function unassignedActivities(windows: DiagnosticWindow[], period: 
 }
 
 /** A window needs a posted report, not an item movement. Reuse this compact branch/day calendar across all batches. */
-export async function reportDays(period: Window) {
+export async function reportDays(period: Window, source: SourceTables) {
   const rows = await prisma.$queryRaw<Array<{ branch: string; days: string[] }>>`
     select branch, array_agg(day order by day) as days from (
-      select distinct magazin_key as branch, date::date::text as day from ${table(names.reports)}
+      select distinct magazin_key as branch, date::date::text as day from ${source.table(names.reports)} r
       where posted is true and deletion_mark is not true and ref_key is not null and magazin_key is not null
         and date >= ${period.from}::timestamp and date < ${period.to}::timestamp
     ) calendar group by branch
@@ -271,6 +272,6 @@ export type CalculatedSource = {
   fallback_from?: string | null; fallback_to?: string | null;
 };
 export type BatchContext = {
-  purchaseTitle: boolean; available: Set<string>; readiness: Readiness;
+  purchaseTitle: boolean; available: Set<string>; readiness: Readiness; source: SourceTables;
   daysByBranch: Map<string, string[]>; receiptPrices?: ReceiptPriceSnapshot;
 };

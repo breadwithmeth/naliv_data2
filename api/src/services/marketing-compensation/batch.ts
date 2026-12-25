@@ -2,11 +2,11 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../prisma.js";
 import type { CompensationIssue } from "../marketing-compensation-types.js";
 import { purchasePriceCte } from "../marketing-compensation-purchase-price.js";
-import { ZERO, names, table, text, issue, decimal, titlePercentageMessages, money, addIssue } from "./common.js";
+import { ZERO, names, text, issue, decimal, titlePercentageMessages, money, addIssue } from "./common.js";
 import type { Candidate, CalculatedSource, BatchContext } from "./loaders.js";
 import { loadByKeys, indexRows, hasReport } from "./loaders.js";
 
-export function valueBatch(candidates: Candidate[], { purchaseTitle, available, readiness, receiptPrices }: BatchContext) {
+export function valueBatch(candidates: Candidate[], { purchaseTitle, available, readiness, receiptPrices, source }: BatchContext) {
   const itemKeys = new Set<string>(), branchKeys = new Set<string>();
   const showSales = candidates.some(c => c.salesOnly);
   const showCompensation = candidates.some(c => !c.salesOnly);
@@ -25,7 +25,7 @@ export function valueBatch(candidates: Candidate[], { purchaseTitle, available, 
   const hasReturns = Prisma.sql`coalesce(bool_or((kind = 'return' and quantity <> 0) or (kind = 'sale' and quantity < 0)), false)`;
   const salesCte = Prisma.sql`
       reports as materialized (
-        select r.ref_key, r.magazin_key, r.date from ${table(names.reports)} r
+        select r.ref_key, r.magazin_key, r.date${source.schemaColumn("r")} from ${source.table(names.reports)} r
         where r.posted is true and r.deletion_mark is not true and r.date >= ${from}::timestamp and r.date < ${to}::timestamp
           and r.magazin_key = any(${[...branchKeys]}::text[])
           and exists (select 1 from branch_windows w where w."branchKey" = r.magazin_key
@@ -35,20 +35,20 @@ export function valueBatch(candidates: Candidate[], { purchaseTitle, available, 
         select r.magazin_key, r.date, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${ZERO}), '') as characteristic,
           l.kolichestvo as quantity, ${showCompensation ? Prisma.sql`l.tsena` : Prisma.sql`null::numeric`} as price,
           ${showSales ? Prisma.sql`l.summa as amount,` : Prisma.empty} 'sale'::text as kind
-        from ${table(names.sales)} l join reports r on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
+        from ${source.table(names.sales)} l join reports r on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key${source.sameSchema("l", "r")}
         where l.nomenklatura_key = any(${itemKeyList}::text[])
         union all
         select r.magazin_key, r.date, l.nomenklatura_key, coalesce(nullif(l.harakteristika_key, ${ZERO}), ''),
           -abs(l.kolichestvo), ${showCompensation ? Prisma.sql`(to_jsonb(l)->>'tsena')::numeric` : Prisma.sql`null::numeric`},
           ${showSales ? Prisma.sql`-abs(l.summa),` : Prisma.empty} 'return'::text
-        from ${table(names.returns)} l join reports r on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key
+        from ${source.table(names.returns)} l join reports r on coalesce(l._parent_ref_key, l.ref_key) = r.ref_key${source.sameSchema("l", "r")}
         where l.nomenklatura_key = any(${itemKeyList}::text[])
       )`;
   const badRetailPrice = Prisma.sql`m.price is null or m.price < 0 or m.price::text in ('NaN','Infinity','-Infinity')`;
   const retailPrice = Prisma.sql`case when not (m.unverified_return or ${badRetailPrice}) then m.price end`;
   const fallbackNeeded = Prisma.sql`p.known_price is null`;
   const pricedCte = !showCompensation ? Prisma.empty : purchaseTitle
-      ? purchasePriceCte({ table, available, zero: ZERO, itemKeys, branchKeys, from, to,
+      ? purchasePriceCte({ source, available, zero: ZERO, itemKeys, branchKeys, from, to,
         coverageSources: readiness.coverageSources, receiptPrices: receiptPrices ?? new Map() })
       : Prisma.sql`
         priced as (

@@ -4,6 +4,7 @@ import { once } from "node:events";
 import type { EventEmitter } from "node:events";
 import type { Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
+import { legacyNote } from "../lib/legacy-note.js";
 import type {
   CompensationActivity, CompensationBranch, CompensationIssue, CompensationRow,
   CompensationTotals, MarketingCompensationReport
@@ -112,12 +113,13 @@ function reportNote(report: MarketingCompensationReport, basis: CompensationBasi
   }
   const effective = `Период расчёта: ${period(coverage.from, coverage.toExclusive)} (включительно).`;
   const dates = coverage.status === "partial" ? `${requested}\n${effective} Дни вне расчётного периода не включены в суммы.` : effective;
+  const legacy = coverage.legacyBefore ? `\n${legacyNote(coverage.legacyBefore)}` : "";
   const missingRows = Math.max(report.totals.incompleteRows, report.excludedIncompleteRows ?? 0);
   const omissions = `${missingRows ? ` Строк без расчёта: ${missingRows}.` : ""}${report.excludedIncompleteBlocks ? ` Скрыто блоков: ${report.excludedIncompleteBlocks}.` : ""}`;
   const priceCaveat = report.calculationMode === "purchase-title"
     ? " Возврат — на дату и в магазине движения; цена поступления не привязана к проданной партии." : "";
   const replacement = report.calculationMode === "purchase-title" ? `\n${retailFallbackNotice}` : "";
-  return `${dates}\nРежим: ${basis.title}.${priceCaveat} Рассчитанная часть не заменяет полный итог.${omissions}${replacement}`;
+  return `${dates}${legacy}\nРежим: ${basis.title}.${priceCaveat} Рассчитанная часть не заменяет полный итог.${omissions}${replacement}`;
 }
 function totalRows(worksheet: ExcelJS.Worksheet, label: string, totals: CompensationTotals, hasCalculatedRows: boolean, filtered = false): void {
   const partial = incomplete(totals) || filtered;

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import type { SourceTables } from "./legacy-history.js";
 import type { ReloadReadinessState } from "./reload-readiness.js";
 
 export const PURCHASE_PRICE_SOURCES = {
@@ -102,13 +103,14 @@ function receiptCoverage(sources: ReloadReadinessState["coverageSources"]) {
 }
 
 type PurchasePriceContext = {
-  table: (name: string) => Prisma.Sql; available: Set<string>; zero: string;
+  source: SourceTables; available: Set<string>; zero: string;
   itemKeys: Set<string>; branchKeys: Set<string>; from: string; to: string;
   coverageSources: ReloadReadinessState["coverageSources"]; receiptPrices: ReceiptPriceSnapshot;
 };
 
 /** The replica establishes which receipt was last; the offline export supplies its exact decimal price and dimensions. */
-export function purchasePriceCte({ table, available, zero, itemKeys, branchKeys, from, to, coverageSources, receiptPrices }: PurchasePriceContext) {
+export function purchasePriceCte({ source, available, zero, itemKeys, branchKeys, from, to, coverageSources, receiptPrices }: PurchasePriceContext) {
+  const { table, sameSchema, schemaColumn } = source;
   const { documents, lines } = PURCHASE_PRICE_SOURCES;
   const coverage = receiptCoverage(coverageSources).filter(interval => interval.from < to && interval.to > from);
   const floor = coverage[0]?.from;
@@ -126,7 +128,7 @@ export function purchasePriceCte({ table, available, zero, itemKeys, branchKeys,
     replica_receipts as materialized (
       select h.magazin_key, l.nomenklatura_key, h.date, round(sum(l.summa) / sum(l.kolichestvo), 2) as price
       from ${table(documents)} h
-      join ${table(lines)} l on h.ref_key = coalesce(nullif(nullif(l._parent_ref_key, ''), ${zero}), l.ref_key)
+      join ${table(lines)} l on h.ref_key = coalesce(nullif(nullif(l._parent_ref_key, ''), ${zero}), l.ref_key)${sameSchema("l", "h")}
       where h.posted is true and h.deletion_mark is not true and h.date < ${to}::timestamp
         and h.magazin_key in (select magazin_key from purchase_keys)
         and l.nomenklatura_key in (select nomenklatura_key from purchase_keys)
@@ -162,14 +164,14 @@ export function purchasePriceCte({ table, available, zero, itemKeys, branchKeys,
       )
     ),
     receipt_headers as materialized (
-      select h.ref_key, h.magazin_key, h.date from ${table(documents)} h
+      select h.ref_key, h.magazin_key, h.date${schemaColumn("h")} from ${table(documents)} h
       where h.posted is true and h.deletion_mark is not true and h.date >= ${floor}::timestamp and h.date < ${to}::timestamp
         and h.magazin_key in (select magazin_key from purchase_keys)
     ),
     receipt_lines as materialized (
       select h.magazin_key, l.nomenklatura_key, h.date, e.characteristic, e.price, e."receiptKey" is null as missing_details
       from ${table(lines)} l
-      join receipt_headers h on h.ref_key = coalesce(nullif(nullif(l._parent_ref_key, ''), ${zero}), l.ref_key)
+      join receipt_headers h on h.ref_key = coalesce(nullif(nullif(l._parent_ref_key, ''), ${zero}), l.ref_key)${sameSchema("l", "h")}
       left join receipt_evidence e on e."receiptKey" = h.ref_key and e."receiptAt" = h.date and e."storeKey" = h.magazin_key
         and e."lineNumber" = l.line_number and e."itemKey" = l.nomenklatura_key
         and (e.quantity = l.kolichestvo or trunc(e.quantity) = l.kolichestvo)

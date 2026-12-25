@@ -6,6 +6,7 @@ import type { CompensationActivity, CompensationActivityOption, CompensationIssu
 import { type ReloadReadinessState } from "../reload-readiness.js";
 import { PURCHASE_PRICE_SOURCES } from "../marketing-compensation-purchase-price.js";
 import { RETAIL_REPORT_TABLES } from "../retail-report-coverage.js";
+import type { LegacyHistory } from "../legacy-history.js";
 
 export const ZERO = "00000000-0000-0000-0000-000000000000";
 export const DAY = 86_400_000;
@@ -47,7 +48,7 @@ export const compensationWorkbookQuerySchema = compensationQuerySchema.and(z.uni
 ]));
 export type Period = { from: Date; to: Date };
 export type Params = Period & Omit<MarketingCompensationRequest, "from" | "to">;
-export type Readiness = Pick<ReloadReadinessState, "returnPriceIntervals" | "coverageSources" | "status"> & Partial<Pick<ReloadReadinessState, "binding" | "sources">>;
+export type Readiness = Pick<ReloadReadinessState, "returnPriceIntervals" | "coverageSources" | "status"> & Partial<Pick<ReloadReadinessState, "binding" | "sources">> & { legacyHistory?: LegacyHistory };
 export type Json = Record<string, unknown>;
 export const ref = (v: unknown): string | null => typeof v === "string" && v && v !== ZERO ? v : null;
 export const text = (v: unknown): string | null => typeof v === "string" && v.trim() ? v.trim() : null;

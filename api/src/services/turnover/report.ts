@@ -4,25 +4,26 @@ import { ReportUnavailableError } from "../../lib/http.js";
 import { prisma } from "../../prisma.js";
 import { isStandardTurnoverLayout } from "../turnover-domain.js";
 import { buildPhysicalStoreIndex, isUsableWarehouse } from "../turnover-stores.js";
-import { businessToday, getReloadReadiness, readReloadReadiness, type ReloadReadinessState } from "../reload-readiness.js";
+import { businessToday } from "../reload-readiness.js";
+import { getHistoryReadiness, historyFor, readHistoryReadiness, type HistoryReadiness } from "../legacy-history.js";
 import { certifyTurnoverPriceSources } from "../turnover-price-source.js";
 import { buildTurnoverCatalogScope, EMPTY_GUID } from "../turnover-catalog.js";
 import type { TurnoverPreview, TurnoverReport, TurnoverOptions, TurnoverPreviewRow, TurnoverRequest, TurnoverRow, TurnoverRowDetail } from "../turnover-types.js";
 import { shiftDate, turnoverQuerySchema } from "./schema.js";
 import { type NormalizedTurnoverRequest, type Output, type ReportWith } from "./types.js";
-import { table, loadTurnoverCatalog, sortOptions, loadStoreDirectory } from "./sources.js";
+import { table, loadTurnoverCatalog, sortOptions, loadStoreDirectory, sourceStart } from "./sources.js";
 import { resolveTurnoverPeriod } from "./certification.js";
 import { buildTurnoverReport } from "./build.js";
 
-export async function getTurnoverReport(request: TurnoverRequest, reloadReader = getReloadReadiness): Promise<TurnoverReport> {
+export async function getTurnoverReport(request: TurnoverRequest, reloadReader = getHistoryReadiness): Promise<TurnoverReport> {
   return loadTurnoverReport(request, reloadReader, { kind: "report", rows: [] as TurnoverRow[] });
 }
 
-export async function getTurnoverPreview(request: TurnoverRequest, reloadReader = getReloadReadiness): Promise<TurnoverPreview> {
+export async function getTurnoverPreview(request: TurnoverRequest, reloadReader = getHistoryReadiness): Promise<TurnoverPreview> {
   return loadTurnoverReport(request, reloadReader, { kind: "preview", rows: [] as TurnoverPreviewRow[] });
 }
 
-export async function loadTurnoverReport<O extends Output>(request: TurnoverRequest, reloadReader: typeof getReloadReadiness, output: O): Promise<ReportWith<O>> {
+export async function loadTurnoverReport<O extends Output>(request: TurnoverRequest, reloadReader: typeof getHistoryReadiness, output: O): Promise<ReportWith<O>> {
   const query = turnoverQuerySchema.parse(request);
   const readiness = await reloadReader();
   const { params, requestedTo } = resolveTurnoverPeriod(query, readiness);
@@ -30,18 +31,19 @@ export async function loadTurnoverReport<O extends Output>(request: TurnoverRequ
 }
 
 export async function buildBoundReport<O extends Output>(
-  params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: ReloadReadinessState,
-  output: O, reader: typeof getReloadReadiness, scope = params
+  params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: HistoryReadiness,
+  output: O, reader: typeof getHistoryReadiness, scope = params
 ): Promise<ReportWith<O>> {
   const cutoff = `${shiftDate(businessToday(), 1)} 00:00:00`;
   const window = { from: params.from, to: params.to > params.comparisonTo ? params.to : params.comparisonTo, cutoff };
+  const earliest = sourceStart(params).salesFrom;
   const priced = params.mode !== "quantity" || isStandardTurnoverLayout(params);
-  const priceProof = (state: ReloadReadinessState) => priced ? certifyTurnoverPriceSources(state, window) : null;
+  const priceProof = (state: HistoryReadiness) => priced ? certifyTurnoverPriceSources(state, window, historyFor(state, earliest)) : null;
   const stale = () => Object.assign(new Error("Изменились данные или отбор отчёта. Загрузите отчёт заново."), { statusCode: 409 });
   const { generation: expected, auditGroup: _rowKey, ...selection } = scope;
   const { report, revision } = await prisma.$transaction(
     async db => {
-      const snapshot = reader === getReloadReadiness ? await readReloadReadiness(db) : readiness;
+      const snapshot = reader === getHistoryReadiness ? await readHistoryReadiness(db) : readiness;
       if (snapshot.binding !== readiness.binding) throw stale();
       const proof = priceProof(snapshot);
       const generation = createHash("sha256").update(JSON.stringify([
@@ -62,7 +64,7 @@ export async function buildBoundReport<O extends Output>(
     throw error;
   });
   // A cached read can return the pre-query generation for a full second.
-  const latest = await (reader === getReloadReadiness ? readReloadReadiness() : reader());
+  const latest = await (reader === getHistoryReadiness ? readHistoryReadiness() : reader());
   if (latest.binding !== readiness.binding || priceProof(latest)?.revision !== revision) throw stale();
   return report;
 }
@@ -102,7 +104,7 @@ export async function getTurnoverOptions(): Promise<TurnoverOptions> {
   };
 }
 
-export async function getTurnoverRow(request: TurnoverRequest, reloadReader = getReloadReadiness): Promise<TurnoverRowDetail> {
+export async function getTurnoverRow(request: TurnoverRequest, reloadReader = getHistoryReadiness): Promise<TurnoverRowDetail> {
   const query = turnoverQuerySchema.parse(request);
   const auditGroup = query.auditGroup;
   if (!auditGroup) throw Object.assign(new Error("Укажите строку отчёта"), { statusCode: 400 });
@@ -110,7 +112,7 @@ export async function getTurnoverRow(request: TurnoverRequest, reloadReader = ge
   const { params, requestedTo } = resolveTurnoverPeriod(query, readiness);
   let requestedStores = new Set(params.store);
   if (params.groupBy === "sku" && params.profile !== "sample" && params.store.length) {
-    const directory = await loadStoreDirectory(params.to);
+    const directory = await loadStoreDirectory(params.to, undefined, historyFor(readiness, params.from));
     const index = buildPhysicalStoreIndex(directory.stores, directory.active);
     requestedStores = new Set(params.store.map((key) => index.bySource.get(key) ?? key));
   }

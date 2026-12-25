@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { config } from "../config.js";
 import { ReportUnavailableError } from "../lib/http.js";
+import { legacyTable } from "./legacy-history.js";
 import { cleanKey, EMPTY_GUID } from "./turnover-catalog.js";
 import type { TurnoverPriceCertificate } from "./turnover-price-proof.js";
 import type { PhysicalStoreIndex } from "./turnover-stores.js";
@@ -69,8 +70,20 @@ export function buildPriceStores(
  * end with the report history; procurement ends at its own certified cutoff.
  */
 export async function loadPriceFacts(
-  db: Client, stores: string[], kinds: string[], batch: string[], until: string, { cutoff, floors }: TurnoverPriceCertificate
+  db: Client, stores: string[], kinds: string[], batch: string[], until: string, { cutoff, floors, legacyCostsBefore }: TurnoverPriceCertificate
 ): Promise<PriceFacts> {
+  // 1C registers the prices of a cost document from the first day of the document's month.
+  // The live copy of the older documents is stale, so that period is read from the legacy documents only.
+  const effective = Prisma.sql`date_trunc('month', d.date)`;
+  const legacyCosts = legacyCostsBefore ? Prisma.sql`
+      union all
+      (select distinct on (d.magazin_key, l.nomenklatura_key, 4, ${effective})
+        0, d.magazin_key, l.nomenklatura_key, ${variant(Prisma.sql`l.harakteristika_key`)}, ${effective}, l.tsena::text, d.ref_key,
+        coalesce(l.line_number::int, l."_parent_line_index"), 'accounting-register'
+      from ${legacyTable("document_ustanovka_sebestoimosti")} d join ${legacyTable("document_ustanovka_sebestoimosti_tovary")} l on l."_parent_ref_key" = d.ref_key
+      where d.posted is true and d.deletion_mark is not true and l.nomenklatura_key = any(${batch}::text[]) and d.magazin_key = any(${stores}::text[])
+        and ${effective} < ${legacyCostsBefore}::timestamp and ${effective} < ${until}::timestamp
+      order by d.magazin_key, l.nomenklatura_key, 4, ${effective}, d.date desc, d.ref_key desc, l."_parent_line_index" desc)` : Prisma.empty;
   return packet<PriceFacts>(db, Prisma.sql`
     with accounting as (
       select 0 as priority, c.magazin_key as store, c.nomenklatura_key as sku, ${variant(Prisma.sql`c.harakteristika_key`)} as variant,
@@ -86,6 +99,7 @@ export async function loadPriceFacts(
       where d.posted is true and d.deletion_mark is not true and d.date >= ${floors.costDocuments}::timestamp and d.date < ${until}::timestamp
         and l.nomenklatura_key = any(${batch}::text[])
         and (d.magazin_key = any(${stores}::text[]) or nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}) is null)
+      ${legacyCosts}
     ), purchase_prices as (
       select l.nomenklatura_key as sku, ${variant(Prisma.sql`l.harakteristika_key`)} as variant, l.vid_tseny_key as kind,
         ${variant(Prisma.sql`l.upakovka_key`)} as package, d.date as at, l.tsena::text as price, d.ref_key as document, coalesce(l.line_number::int, l."_parent_line_index") as line,

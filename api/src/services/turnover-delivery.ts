@@ -8,7 +8,7 @@ import { getTurnoverPreview, getTurnoverReport, getTurnoverRow, turnoverQuerySch
 import type { TurnoverPreview, TurnoverRequest, TurnoverStandardReport } from "./turnover-types.js";
 import { writeTurnoverWorkbook } from "./turnover-workbook.js";
 import { writeTurnoverSampleWorkbook } from "./turnover-sample-workbook.js";
-import { getReloadReadiness } from "./reload-readiness.js";
+import { getHistoryReadiness } from "./legacy-history.js";
 
 function workbookHeaders(params: TurnoverRequest, report: TurnoverStandardReport): ReportFileHeaders {
   const filename = `turnover_${params.from}_${report.params.to}.xlsx`;
@@ -24,7 +24,7 @@ function workbookHeaders(params: TurnoverRequest, report: TurnoverStandardReport
  * Builds the requested workbook completely on disk before anything is sent: a worker that runs
  * out of memory fails with an error response instead of delivering a truncated file.
  */
-export async function buildTurnoverWorkbookFile(query: unknown, reloadReader = getReloadReadiness, cache: ReportFileCache = reportFileCache) {
+export async function buildTurnoverWorkbookFile(query: unknown, reloadReader = getHistoryReadiness, cache: ReportFileCache = reportFileCache) {
   const params = turnoverQuerySchema.parse(query);
   const report = await getTurnoverReport(params, reloadReader);
   // Without a data generation the file is never reused; it is still complete before it is sent.
@@ -64,7 +64,7 @@ export async function deliverTurnover(
   query: unknown,
   output: Writable,
   headers: (values: Record<string, string>) => void,
-  reloadReader = getReloadReadiness,
+  reloadReader = getHistoryReadiness,
   cache: ReportFileCache = reportFileCache
 ): Promise<TurnoverPreview | undefined> {
   if (kind === "turnover-xlsx") {

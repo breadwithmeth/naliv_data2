@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { ReportUnavailableError } from "../lib/http.js";
+import type { LegacyHistory } from "./legacy-history.js";
 import type { ReloadReadinessState } from "./reload-readiness.js";
 
 type PriceSourceJob = {
@@ -32,7 +33,8 @@ const requirements = [
 
 type FloorKey = Extract<typeof requirements[number], { bound: "history" | "cutoff" }>["floorKey"];
 type PriceHistoryFloors = Record<FloorKey, string>;
-export type TurnoverPriceCertificate = { revision: string; cutoff: string; floors: PriceHistoryFloors };
+/** `legacyCostsBefore`: accounting prices effective before this day come from the legacy cost documents, not certified line by line. */
+export type TurnoverPriceCertificate = { revision: string; cutoff: string; floors: PriceHistoryFloors; legacyCostsBefore?: string };
 
 export function turnoverPriceSourceParent(tables: readonly string[]): string | undefined {
   return requirements.find(requirement => requirement.tables.some(table => tables.includes(table)))?.tables[0];
@@ -59,15 +61,33 @@ function newer(a: PriceSourceJob, b: PriceSourceJob): boolean {
   return order ? order > 0 : a.key > b.key;
 }
 
-/** Certify the history to value and cap procurement at the end of verified work. */
+/** First day of the contiguous verified jobs that contain the source horizon. */
+function verifiedRunStart(source: PriceSourceEvidence): string | undefined {
+  const { floor } = source;
+  if (!floor) return undefined;
+  let from = floor;
+  const before = source.jobs.filter(job => job.verification && !job.invalidScope && job.from !== null && job.to !== null && job.from < job.to && job.from < floor)
+    .sort((a, b) => b.to!.localeCompare(a.to!));
+  for (const job of before) {
+    if (job.to! < from) break;
+    if (job.from! < from) from = job.from!;
+  }
+  return from;
+}
+
+/**
+ * Certify the history to value and cap procurement at the end of verified work. With `history` the period before
+ * the certified accounting days is accepted from the legacy documents; every later day still needs its proof.
+ */
 export function certifyTurnoverPriceSources(
-  readiness: ReloadReadinessState, window: { from: string; to: string; cutoff: string }
+  readiness: ReloadReadinessState, window: { from: string; to: string; cutoff: string }, history: LegacyHistory | null = null
 ): TurnoverPriceCertificate {
   const historyEnd = exclusiveDay(window.to), cutoffEnd = exclusiveDay(window.cutoff);
   const revision = createHash("sha256").update("turnover-price-proof-v3");
   // Each required historical source must contribute its own floor or throw.
   const floors: Partial<PriceHistoryFloors> = {};
   let cutoff = window.cutoff;
+  let legacyCostsBefore: string | undefined;
   for (const requirement of requirements) {
     const { tables, bound, label } = requirement;
     const unavailable = () => new ReportUnavailableError(`Отчёт недоступен: не подтверждена загрузка источника «${label}» для расчёта стоимости.`);
@@ -77,6 +97,14 @@ export function certifyTurnoverPriceSources(
         !tables.every(table => source.tables.includes(table)) ||
         source.kind !== (bound === "reference" ? "reference" : requirement.kind)) throw unavailable();
     const limit = bound === "cutoff" ? cutoffEnd : historyEnd;
+    const liveStart = history && bound === "history" ? verifiedRunStart(source) : undefined;
+    if (bound === "history" && liveStart) {
+      floors[requirement.floorKey] = liveStart;
+      if (requirement.floorKey === "register") legacyCostsBefore = liveStart;
+      revision.update(JSON.stringify([tables[0], "legacy", liveStart]));
+      // The whole valued period precedes the certified days: nothing of this source is left to prove.
+      if (historyEnd <= liveStart) continue;
+    }
     const scopes = new Map<string, PriceSourceJob>();
     for (const job of source.jobs) {
       // Accounting/recounts contribute at historical instants, while the latest
@@ -112,7 +140,8 @@ export function certifyTurnoverPriceSources(
       revision.update(JSON.stringify([key, from, to, verification.at, verification.sourceSha256, verification.businessSha256]));
     }
     if (bound !== "reference") {
-      const requiredFrom = source.floor && source.floor < window.from ? source.floor : window.from;
+      const requestedFrom = liveStart && window.from < liveStart ? liveStart : window.from;
+      const requiredFrom = source.floor && source.floor < requestedFrom ? source.floor : requestedFrom;
       const certified = intervals.find(interval => interval.from <= requiredFrom && interval.to >= requiredThrough);
       if (!certified) throw unavailable();
       floors[requirement.floorKey] = certified.from;
@@ -123,5 +152,5 @@ export function certifyTurnoverPriceSources(
       }
     }
   }
-  return { revision: revision.digest("hex"), cutoff, floors: floors as PriceHistoryFloors };
+  return { revision: revision.digest("hex"), cutoff, floors: floors as PriceHistoryFloors, ...(legacyCostsBefore ? { legacyCostsBefore } : {}) };
 }

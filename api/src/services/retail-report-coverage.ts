@@ -9,7 +9,8 @@ export const RETAIL_REPORT_TABLES = {
 const retailTables = Object.values(RETAIL_REPORT_TABLES);
 const DAY = 86_400_000;
 
-type RequestedRetailPeriod = { requestedFrom: string; requestedToExclusive: string };
+/** `legacyBefore`: days of the period before this date come from the legacy schema and were not compared with 1C. */
+type RequestedRetailPeriod = { requestedFrom: string; requestedToExclusive: string; legacyBefore?: string };
 export type RetailReportCoverage = RequestedRetailPeriod & (
   { status: "verified" | "partial"; from: string; toExclusive: string }
   | { status: "unavailable"; from: null; toExclusive: null }

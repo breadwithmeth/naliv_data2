@@ -1,6 +1,6 @@
 import { ReportUnavailableError } from "../../lib/http.js";
 import type { CompensationActivity, MarketingCompensationReport } from "../marketing-compensation-types.js";
-import { getReloadReadiness, readReloadReadiness } from "../reload-readiness.js";
+import { getHistoryReadiness, historyFor, readHistoryReadiness, sourceTables } from "../legacy-history.js";
 import { projectCompensationReport } from "../marketing-compensation-presentation.js";
 import { parseCompensationTitlePercentage } from "../marketing-compensation-percentage.js";
 import { loadReceiptPrices, type ReceiptPriceSnapshot } from "../marketing-compensation-purchase-price.js";
@@ -20,7 +20,7 @@ function refuseUncertifiedWorkbook(): never {
 /** Segments come from the materialized 1C membership register, not guessed XML conditions. */
 export async function getMarketingCompensationReport(
   input: Params & { acceptedPeriod?: Window },
-  reloadReader: () => Promise<Readiness> = getReloadReadiness,
+  reloadReader: () => Promise<Readiness> = getHistoryReadiness,
   receiptPrices?: ReceiptPriceSnapshot
 ): Promise<MarketingCompensationReport> {
   const params = compensationQuerySchema.parse(input);
@@ -50,11 +50,14 @@ export async function getMarketingCompensationReport(
     report.issues.push(issue("retail_coverage_unavailable", "В запрошенном периоде нет подтверждённых закрытых дней розничных продаж и возвратов."));
     return projectCompensationReport(report);
   }
+  const history = historyFor(readiness, report.from);
+  if (history) coverage = report.coverage = { ...coverage, legacyBefore: history.liveFrom };
+  const source = sourceTables(history);
   const effective = accepted ? scope : { from: new Date(coverage.from), to: new Date(coverage.toExclusive) };
   const finish = async () => {
     if (readiness.binding !== undefined) {
       // Bypass the short-lived metadata cache: a reload during the last batch must invalidate the result.
-      const latest = await (reloadReader === getReloadReadiness ? readReloadReadiness() : reloadReader());
+      const latest = await (reloadReader === getHistoryReadiness ? readHistoryReadiness() : reloadReader());
       if (latest.binding !== readiness.binding) throw Object.assign(new Error("Данные изменились во время расчёта. Обновите отчёт."), { statusCode: 503 });
     }
     return projectCompensationReport(report);
@@ -88,8 +91,8 @@ export async function getMarketingCompensationReport(
   let batchContext: BatchContext | undefined;
   const flush = async () => {
     batchContext ??= {
-      readiness, purchaseTitle, available,
-      daysByBranch: await reportDays(report)
+      readiness, purchaseTitle, available, source,
+      daysByBranch: await reportDays(report, source)
     };
     if (purchaseTitle && !batchContext.receiptPrices && batch.some(c => !c.salesOnly)) {
       batchContext.receiptPrices = receiptPrices ?? await loadReceiptPrices(readiness.binding);
@@ -179,7 +182,7 @@ export async function getMarketingCompensationReport(
     ahead.delete(index);
   }
   if (batch.length) await flush();
-  const unassigned = await unassignedActivities(orphanWindows, report);
+  const unassigned = await unassignedActivities(orphanWindows, report, source);
   for (const activity of report.activities) if (unassigned.has(activity.key)) {
     activity.issues.push(issue("missing_branch", "Есть движения товаров активности с неопределённым филиалом за её расчётный интервал."));
   }

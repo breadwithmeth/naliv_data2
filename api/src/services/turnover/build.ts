@@ -2,7 +2,9 @@ import { z } from "zod";
 import { evaluateTurnoverRisks, exactTurnoverRatios, exactTurnoverSales, hasTurnoverAmount, includeTurnoverRow, isStandardTurnoverLayout, planTurnoverTransfers } from "../turnover-domain.js";
 import { ZERO_AMOUNT, addTurnoverAmounts, amountNumber, chronologicalTurnoverStock, decimalAmount, getTurnoverAmount, multiplyTurnoverAmounts, subtractTurnoverAmounts, sumTurnoverAmounts, turnoverAmounts, type Decimal } from "../turnover-decimal.js";
 import { buildPhysicalStoreIndex, isUsableWarehouse } from "../turnover-stores.js";
-import { evaluateCoverage, type ReloadReadinessState } from "../reload-readiness.js";
+import { evaluateCoverage } from "../reload-readiness.js";
+import { legacyNote } from "../../lib/legacy-note.js";
+import { historyFor, type HistoryReadiness } from "../legacy-history.js";
 import { buildPriceStores, loadPriceDirectory, loadPriceFacts } from "../turnover-price-source.js";
 import type { TurnoverPriceCertificate } from "../turnover-price-proof.js";
 import { Valuation, type PriceKind, type PriceStore } from "../turnover-valuation.js";
@@ -14,22 +16,23 @@ import { config } from "../../config.js";
 import { prisma } from "../../prisma.js";
 import { consumeBatchesInOrder } from "./batches.js";
 import { shiftDate, dayCount, datesBetween } from "./schema.js";
-import { type Item, type ReceiptFact, type SourceContext, type FactBatch, type SourceClient, type NormalizedTurnoverRequest, type Exposure, type StockValue, type DailyFact, type ExactDay, type CalculatedPair, type Pair, type Output, type ReportWith } from "./types.js";
-import { FACT_BATCH_SKUS, pairKey, loadTurnoverCatalog, sortOptions, matchesCatalogSearch, loadStoreDirectory, turnoverSourceQuery, queryPacket } from "./sources.js";
+import { type Item, type ReceiptFact, type SourceContext, type FactBatch, type PositionAges, type SourceClient, type NormalizedTurnoverRequest, type Exposure, type StockValue, type DailyFact, type ExactDay, type CalculatedPair, type Pair, type Output, type ReportWith } from "./types.js";
+import { FACT_BATCH_SKUS, pairKey, loadTurnoverCatalog, sortOptions, matchesCatalogSearch, loadStoreDirectory, positionAgesQuery, sourceStart, turnoverSourceQuery, queryPacket } from "./sources.js";
 import { categoryAncestors, minimumForStore, dailyDto, mergeDaily, salesChanges, daysOfStock, aggregateRows, type Atom, type PreviewInputs, buildTurnoverTotals, averageUsesEstimate, previewRow } from "./calc.js";
 import { IDLE_STOCK_SOURCES, supplierReceiptSource, sourcesVerified, indexIdleActivity, loadIdleWindows } from "./certification.js";
 
 export async function buildTurnoverReport<O extends Output>(
-  params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: ReloadReadinessState, output: O, db: SourceClient,
+  params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: HistoryReadiness, output: O, db: SourceClient,
   priceProof: TurnoverPriceCertificate | null
 ): Promise<ReportWith<O>> {
   const sourceTo = params.to > params.comparisonTo ? params.to : params.comparisonTo;
   const period = { from: new Date(params.from), to: new Date(params.to) };
+  const history = historyFor(readiness, sourceStart(params).salesFrom);
   const certifyIdleStock = sourcesVerified(readiness, IDLE_STOCK_SOURCES, period);
   const certifyPurchases = sourcesVerified(readiness, [supplierReceiptSource], period);
   const standardQuantity = params.mode === "quantity" && isStandardTurnoverLayout(params);
   const includeCosts = params.mode !== "quantity" || standardQuantity;
-  const [directory, catalog] = await Promise.all([loadStoreDirectory(sourceTo, db), loadTurnoverCatalog(db, true)]);
+  const [directory, catalog] = await Promise.all([loadStoreDirectory(sourceTo, db, history), loadTurnoverCatalog(db, true)]);
   const { items, categories: categoryOptions, blockedSkuKeys, categoryMatcher, isExcludedCategory } = buildTurnoverCatalogScope(catalog.items, catalog.groups);
   const matchesCategory = params.category.length ? categoryMatcher(params.category) : undefined;
   const search = params.search?.toLocaleLowerCase("ru");
@@ -57,7 +60,7 @@ export async function buildTurnoverReport<O extends Output>(
   // stock recorded under a non-selling duplicate is still counted.
   const sourceStoreKeys = selectedPhysical.flatMap((store) => store.sourceKeys);
   const sourceSql = (batch: string[] | null) => turnoverSourceQuery(params,
-    { selected: selectedSkus, blocked: blockedSkuKeys }, sourceStoreKeys, certifyIdleStock, batch);
+    { selected: selectedSkus, blocked: blockedSkuKeys }, sourceStoreKeys, certifyIdleStock, batch, history);
   const source = await queryPacket<SourceContext>(db, sourceSql(null));
   const rootGroups = buildTurnoverRootGroups(items);
   const physicalWarehouses = source.warehouses
@@ -173,8 +176,8 @@ export async function buildTurnoverReport<O extends Output>(
     return `${params.groupBy}/${group ?? UNKNOWN}/${token}`;
   };
 
-  const priceHistoryFrom = priceProof && [priceProof.floors.register, priceProof.floors.costDocuments, priceProof.floors.recounts].sort().at(-1)!;
-  function processBatch(factsBatch: FactBatch, valuation: Valuation | null) {
+  const priceHistoryFrom = priceProof && (priceProof.legacyCostsBefore ? history!.from : [priceProof.floors.register, priceProof.floors.costDocuments, priceProof.floors.recounts].sort().at(-1)!);
+  function processBatch(factsBatch: FactBatch, keys: string[], valuation: Valuation | null) {
     // Valuation keys are raw legal-entity references, not physical outlet keys.
     const pricedAmount = (store: string, sku: string, variant: string | null, at: string, inclusive: boolean, quantity: Decimal | null) => {
       const point = quantity && !quantity.isZero() && priceHistoryFrom && at.slice(0, 10) >= priceHistoryFrom
@@ -283,11 +286,11 @@ export async function buildTurnoverReport<O extends Output>(
     factsBatch.orders.length = 0;
     // Full prior history seeds the observed assortment, even when a SKU is now
     // absent from every sparse snapshot. Grouping never changes this population.
-    for (const [store, sku, date] of factsBatch.lastSales) {
+    for (const key of keys) for (const [store, sku, date] of lastSales.get(key) ?? []) {
       const pair = getPair(store, sku);
       if (date) pair.positiveDates.push(date);
     }
-    for (const [store, sku, date] of factsBatch.firstStock) {
+    for (const key of keys) for (const [store, sku, date] of firstStock.get(key) ?? []) {
       const pair = getPair(store, sku);
       const day = shiftDate(date, -1);
       if (!pair.firstStock || day < pair.firstStock) pair.firstStock = day;
@@ -302,8 +305,7 @@ export async function buildTurnoverReport<O extends Output>(
         : { quantity, cost };
     }
     factsBatch.purchases.length = 0;
-    factsBatch.lastSales.length = 0;
-    factsBatch.firstStock.length = 0;
+    for (const key of keys) { lastSales.delete(key); firstStock.delete(key); }
     for (const pair of pairs.values()) {
       for (const [date, sale] of pair.sales) if (sale.positive) pair.positiveDates.push(date);
       pair.positiveDates.sort();
@@ -539,6 +541,14 @@ export async function buildTurnoverReport<O extends Output>(
   const priceStoreKeys = priced.stores.map(({ key }) => key);
   const assignedKinds = new Set([...priced.stores, ...priced.donors].map(({ priceKind }) => priceKind).filter((kind): kind is string => !!kind));
   const priceKinds: PriceKind[] = (priceDirectory?.kinds ?? []).filter(({ key }) => assignedKinds.has(key));
+  const bySku = <T extends [string, string, string | null]>(rows: T[]) => {
+    const groups = new Map<string, T[]>();
+    for (const row of rows) { const group = groups.get(row[1]); if (group) group.push(row); else groups.set(row[1], [row]); }
+    return groups;
+  };
+  const ages = batchSkus.length ? await queryPacket<PositionAges>(db, positionAgesQuery(params, sourceStoreKeys, batchSkus, history))
+    : { lastSales: [], firstStock: [] };
+  const lastSales = bySku(ages.lastSales), firstStock = bySku(ages.firstStock);
   const batches: string[][] = [];
   for (let offset = 0; offset < batchSkus.length; offset += FACT_BATCH_SKUS) batches.push(batchSkus.slice(offset, offset + FACT_BATCH_SKUS));
   // Batches are read on several connections that share this transaction's snapshot and are
@@ -551,8 +561,8 @@ export async function buildTurnoverReport<O extends Output>(
         ? await loadPriceFacts(client, priceStoreKeys, priceKinds.map(({ key }) => key), keys, sourceTo, priceProof)
         : null
     }),
-    ({ facts, priceFacts }) => {
-      processBatch(facts, priceProof && priceFacts
+    ({ facts, priceFacts }, index) => {
+      processBatch(facts, batches[index]!, priceProof && priceFacts
         ? new Valuation(priced.stores, priced.donors, priceKinds, priceFacts, priceProof.cutoff)
         : null);
     },
@@ -635,6 +645,7 @@ export async function buildTurnoverReport<O extends Output>(
   const missingStockDates = expectedDates.filter((date) => !snapshots.has(shiftDate(date, 1)));
   const observedDays = expectedDates.length - missingStockDates.length;
   const warningSet = new Set<string>();
+  if (history) warningSet.add(`${legacyNote(history.liveFrom)} Последняя продажа товара до этой даты ищется не раньше ${history.from.split("-").reverse().join(".")}.`);
   if (!certifyIdleStock) warningSet.add("Нельзя подтвердить отсутствие продаж, возвратов и закупок: за выбранный период загрузка розничных отчётов, чеков или поступлений не полностью проверена.");
   if (!params.includeIncomplete) {
     if (!standardQuantity) warningSet.add("Итоги рассчитаны по включённым товарам и магазинам. В выборку входят и остатки без продаж и закупок. Нерассчитанные значения не заменены нулями.");
@@ -707,7 +718,9 @@ export async function buildTurnoverReport<O extends Output>(
     },
     methodology: [
       ...(priceProof ? [
-        `История себестоимости подтверждена с ${priceHistoryFrom}; более ранние продажи не оцениваются.`,
+        priceProof.legacyCostsBefore
+          ? `История себестоимости подтверждена с ${priceProof.legacyCostsBefore}; до этой даты применяются архивные документы установки себестоимости с начала их месяца.`
+          : `История себестоимости подтверждена с ${priceHistoryFrom}; более ранние продажи не оцениваются.`,
         `Закупочные цены — из подтверждённой загрузки до ${priceProof.cutoff} (не включая этот момент).`
       ] : []),
       "Период API [from,to), правая граница исключена; даты — сохранённые календарные даты 1С без пересчёта часового пояса. Текущий остаток означает конец выбранного периода, не сегодняшний остаток.",

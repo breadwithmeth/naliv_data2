@@ -3,6 +3,7 @@ import { Fragment, useMemo, useState } from "react";
 import type { MarketingPromotion, MarketingReport } from "../api";
 import { MetricLabel } from "../MetricHint";
 import { formatDate, formatDecimal, formatMoney, formatNumber } from "../format";
+import { legacyNote } from "../../../api/src/lib/legacy-note";
 import type { PromotionSortKey } from "./MarketingReports";
 import { promotionStatusLabels, promotionStatusOptions, formatDiscountPct, formatPromotionPeriod } from "./MarketingReports";
 import { MetricCard } from "./MetricCard";
@@ -18,7 +19,7 @@ export function MarketingReportBody({ report, view }: { report: MarketingReport;
   const [expandedStores, setExpandedStores] = useState<Record<string, boolean>>({});
 
   const summary = report.summary;
-  const { status: coverageStatus, from, toExclusive, requestedFrom, requestedToExclusive } = report.reloadCoverage;
+  const { status: coverageStatus, from, toExclusive, requestedFrom, requestedToExclusive, legacyBefore } = report.reloadCoverage;
   const inclusivePeriod = (start: string, end: string) => {
     const lastDay = new Date(Date.parse(end) - 86_400_000).toISOString().slice(0, 10);
     return `${formatDate(`${start}T00:00:00`)} — ${formatDate(`${lastDay}T00:00:00`)}`;
@@ -102,6 +103,7 @@ export function MarketingReportBody({ report, view }: { report: MarketingReport;
       <p className={`metric-note${coverageStatus === "partial" ? " warning" : ""}`} role="note">
         Данные за {inclusivePeriod(from, toExclusive)}, включительно.
         {coverageStatus === "partial" ? ` Выбран период ${inclusivePeriod(requestedFrom, requestedToExclusive)}. Остальные даты не вошли в расчёт.` : ""}
+        {legacyBefore ? ` ${legacyNote(legacyBefore)}` : ""}
       </p>
       {view === "summary" ? <>
       <section className="metric-grid report-metric-grid six-metrics" aria-label="Метрики маркетинга">

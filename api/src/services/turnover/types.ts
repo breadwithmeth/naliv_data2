@@ -24,9 +24,12 @@ export type SourceContext = {
 export type CatalogSkuScope = { selected: string[] | null; blocked: ReadonlySet<string> };
 export type FactBatch = {
   stock: StockFact[]; sales: SaleFact[]; orders: OrderFact[]; receipts: ReceiptFact[]; purchases: PurchaseFact[];
+  barcodes: [sku: string, codes: string[]][];
+};
+/** Whole-history facts of every position, read once per report. */
+export type PositionAges = {
   lastSales: [store: string, sku: string, date: string | null][];
   firstStock: [store: string, sku: string, date: string][];
-  barcodes: [sku: string, codes: string[]][];
 };
 export type SourceClient = Pick<Prisma.TransactionClient, "$queryRaw">;
 export type NormalizedTurnoverRequest = TurnoverRequest & {
