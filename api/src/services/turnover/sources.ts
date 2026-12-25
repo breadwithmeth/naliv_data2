@@ -89,6 +89,28 @@ export async function loadStoreDirectory(to?: string, db: SourceClient = prisma,
   };
 }
 
+/**
+ * Shop days whose shift was closed late. 1C dates a retail report (and the shift closing) by the moment it is
+ * formed, and a shift lasts at most 24 hours, so a shop day D may legitimately have no report dated D when its
+ * cheques were closed the next morning. A day counts as covered only when EVERY posted cheque of D is linked to a
+ * posted report formed on D or on D+1: a later closing, a missing link or a report outside the loaded window
+ * (`report_headers`) keeps the day unknown, because that is an open or lost shift, not a late one. Sales stay on the
+ * report's own date; the covered day itself carries no sales. Needs the `report_headers` CTE.
+ */
+function lateClosedDaysSql(
+  checks: Prisma.Sql, storeKey: Prisma.Sql, storeFilter: Prisma.Sql, from: string, to: string
+): Prisma.Sql {
+  return Prisma.sql`
+    select ${storeKey} as store_key, d.date::date as day
+    from ${checks} d
+    left join report_headers rh on rh.ref_key = d.otchet_o_roznichnyh_prodazhah_key
+    where d.posted = true and d.deletion_mark is not true
+      and d.date >= ${from}::timestamp and d.date < ${to}::timestamp and ${storeFilter}
+    group by 1, 2
+    having bool_and(rh.ref_key is not null and rh.date::date >= d.date::date and rh.date::date <= d.date::date + 1)`;
+}
+
+
 export const warehouseCondition = (warehouse: string | undefined, expression: Prisma.Sql) =>
   warehouse ? Prisma.sql`${expression} = ${warehouse}` : Prisma.sql`true`;
 export const unknownReference = (expression: Prisma.Sql) =>
@@ -200,11 +222,13 @@ export function idleWindowSourceQuery(
       select r.ref_key, r.date, r.magazin_key${schemaColumn("r")} from ${reports} r
       where r.posted = true and r.deletion_mark is not true and r.date < ${params.from}::timestamp
     ),
+    late_closed_days as (${lateClosedDaysSql(table("document_chek_kkm"), kkmStore, storeIn(kkmStore), earliest, params.from)}),
     sales_coverage as (
       select coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key, r.date::date as day
       from report_headers r where r.date >= ${earliest}::timestamp
       union ${movementDays(saleLines)}
       union ${movementDays(returnLines)}
+      union select store_key, day from late_closed_days
     ),
     receipt_days as (
       select distinct ${kkmStore} as store_key, d.date::date as day
@@ -291,9 +315,11 @@ export function positionAgesQuery(
 // for more than one already eligible SKU batch.
 export function turnoverSourceQuery(
   params: NormalizedTurnoverRequest, catalogSkus: CatalogSkuScope, sourceStoreKeys: string[],
-  certifyIdleStock: boolean, batch: string[] | null, history: LegacyHistory | null
+  certifyIdleStock: boolean, batch: string[] | null, history: LegacyHistory | null,
+  /** `partition` streams one series of every SKU, a row per batch; `series: false` leaves both series out of a batch packet. */
+  { series = true, partition }: { series?: boolean; partition?: "stock" | "sales" } = {}
 ): Prisma.Sql {
-  const { table, sameSchema, onlyOf, schemaColumn } = sourceTables(history);
+  const { table, sameSchema, schemaColumn } = sourceTables(history);
   const balances = table("accumulation_register_tovary_na_skladah_balance");
   const reports = table("document_otchet_o_roznichnyh_prodazhah");
   const saleLines = table("document_otchet_o_roznichnyh_prodazhah_tovary");
@@ -352,11 +378,17 @@ export function turnoverSourceQuery(
       where d.posted = true and d.deletion_mark is not true and d.zakryt is not true
         and d.date < ${params.to}::timestamp and ${storeCondition(orderStore)} and ${scopeWarehouse(Prisma.sql`d.sklad_key`)}
     ` : undefined;
+    const kkmStore = Prisma.sql`coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN})`;
     return Prisma.sql`
     with ${headerCtes},
+    late_closed_days as (${lateClosedDaysSql(
+      table("document_chek_kkm"), kkmStore, storeCondition(kkmStore), salesFrom, sourceTo
+    )}),
     sales_coverage as (
       select coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key,
         r.date::date as day from report_headers r
+      union
+      select store_key, day from late_closed_days
       union
       select ${movementStore}, r.date::date
       from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
@@ -371,12 +403,11 @@ export function turnoverSourceQuery(
         and ${scopeWarehouse(Prisma.sql`l.sklad_key`)} and ${storeCondition(movementStore)}
     ),
     receipt_days as (
-      select distinct coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) as store_key,
-        d.date::date as day
+      select distinct ${kkmStore} as store_key, d.date::date as day
       from ${table("document_chek_kkm")} d
       where d.posted = true and d.deletion_mark is not true
         and d.date >= ${salesFrom}::timestamp and d.date < ${sourceTo}::timestamp
-        and ${storeCondition(Prisma.sql`coalesce(nullif(nullif(d.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN})`)}
+        and ${storeCondition(kkmStore)}
     )
     select jsonb_build_object(
       'batchSkus', ${candidates ? Prisma.sql`coalesce((select jsonb_agg(sku order by sku)
@@ -390,6 +421,10 @@ export function turnoverSourceQuery(
       'idleStockActivity', ${idleStockActivity},
       'salesDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD'))) from sales_coverage where day >= ${salesFrom}::date), '[]'::jsonb),
       'receiptDays', coalesce((select jsonb_agg(jsonb_build_array(store_key, to_char(day, 'YYYY-MM-DD'))) from receipt_days), '[]'::jsonb),
+      'lateClosedDays', coalesce((select jsonb_agg(jsonb_build_array(l.store_key, to_char(l.day, 'YYYY-MM-DD')))
+        from late_closed_days l where l.day >= ${salesFrom}::date and not exists (
+          select 1 from report_headers r where r.date::date = l.day
+            and coalesce(nullif(nullif(r.magazin_key, ''), ${EMPTY_GUID}), ${UNKNOWN}) = l.store_key)), '[]'::jsonb),
       'bounds', jsonb_build_object(
         'firstStock', (select to_char(min(balance_period)::date - 1, 'YYYY-MM-DD') from ${balances}),
         'lastStock', (select to_char(max(balance_period)::date - 1, 'YYYY-MM-DD') from ${balances}),
@@ -410,13 +445,12 @@ export function turnoverSourceQuery(
       ) distinct_codes group by sku
     )` : Prisma.sql`
     recorded_barcodes as (select null::text as sku, '{}'::text[] as codes where false)`;
-  return Prisma.sql`
-    with ${headerCtes}, batch_items as materialized (select unnest(${batch}::text[]) as ref_key),
+  const movementCtes = Prisma.sql`
     movements as materialized (
       select r.date as at, ${movementStore} as store_key, l.nomenklatura_key as sku,
         ${variant(Prisma.sql`l.harakteristika_key`)} as characteristic,
         l.kolichestvo::numeric as qty, l.summa::numeric as revenue, coalesce(l.kolichestvo, 0) > 0 as positive
-      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}${onlyOf("l", Prisma.sql`select ref_key from report_headers where date >= ${salesFrom}::timestamp`)}
+      from report_headers r join ${saleLines} l on l."_parent_ref_key" = r.ref_key${sameSchema("l", "r")}
       left join warehouse_map w on w.ref_key = l.sklad_key
       where r.date >= ${salesFrom}::timestamp and ${itemCondition(Prisma.sql`l.nomenklatura_key`)}
         and ${storeCondition(movementStore)} and ${scopeWarehouse(Prisma.sql`l.sklad_key`)}
@@ -440,7 +474,8 @@ export function turnoverSourceQuery(
       select store_key, sku, characteristic,
         jsonb_agg(jsonb_build_array(to_char(at, 'YYYY-MM-DD HH24:MI:SS.US'), qty, revenue, positive, revenue_activity) order by at) as days
       from timed_sales group by store_key, sku, characteristic
-    ),
+    )`;
+  const stockCtes = Prisma.sql`
     stock as (
       select b.balance_period::date as day, ${stockStore} as store_key, b.nomenklatura_key as sku,
         ${variant(Prisma.sql`b.harakteristika_key`)} as characteristic,
@@ -457,7 +492,21 @@ export function turnoverSourceQuery(
       select store_key, sku, characteristic,
         jsonb_agg(jsonb_build_array(to_char(day, 'YYYY-MM-DD'), qty) order by day) as days
       from stock group by store_key, sku, characteristic
-    ),
+    )`;
+  if (partition) {
+    const [ctes, source] = partition === "sales" ? [movementCtes, Prisma.raw("sales_series")] : [stockCtes, Prisma.raw("stock_series")];
+    return Prisma.sql`
+    with ${headerCtes}, batch_items as materialized (
+      select ref_key, ((position - 1) / ${FACT_BATCH_SKUS}::int)::int as batch
+      from unnest(${batch}::text[]) with ordinality as listed(ref_key, position)
+    ), ${ctes}
+    select i.batch, jsonb_agg(jsonb_build_array(s.store_key, s.sku, s.characteristic, s.days)) as data
+    from (select * from ${source} offset 0) s join batch_items i on i.ref_key = s.sku
+    group by i.batch order by i.batch`;
+  }
+  return Prisma.sql`
+    with ${headerCtes}, batch_items as materialized (select unnest(${batch}::text[]) as ref_key),
+${series ? Prisma.sql`${movementCtes}, ${stockCtes},` : Prisma.empty}
     ordered as (
       select ${orderStore} as store_key, l.nomenklatura_key as sku, d.date as at, d.ref_key,
         case when bool_or(l.kolichestvo is null) then null else sum(l.kolichestvo::numeric) end::text as qty,
@@ -492,8 +541,8 @@ export function turnoverSourceQuery(
     ),
     ${barcodeCte}
     select jsonb_build_object(
-      'stock', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, characteristic, days)) from stock_series), '[]'::jsonb),
-      'sales', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, characteristic, days)) from sales_series), '[]'::jsonb),
+      'stock', ${series ? Prisma.sql`coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, characteristic, days)) from stock_series), '[]'::jsonb)` : Prisma.sql`'[]'::jsonb`},
+      'sales', ${series ? Prisma.sql`coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, characteristic, days)) from sales_series), '[]'::jsonb)` : Prisma.sql`'[]'::jsonb`},
       'orders', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS.US'), ref_key, qty, to_char(delivery, 'YYYY-MM-DD'))) from ordered), '[]'::jsonb),
       'receipts', coalesce((select jsonb_agg(jsonb_build_array(order_key, sku, to_char(at, 'YYYY-MM-DD"T"HH24:MI:SS.US'), qty)) from received), '[]'::jsonb),
       'purchases', coalesce((select jsonb_agg(jsonb_build_array(store_key, sku, qty, cost)) from purchases), '[]'::jsonb),
@@ -506,4 +555,25 @@ export async function queryPacket<T>(db: SourceClient, query: Prisma.Sql): Promi
   const rows = await db.$queryRaw<{ data: T }[]>(query);
   if (!rows[0]?.data) throw new Error("Источник отчёта оборачиваемости не вернул данные");
   return rows[0].data;
+}
+
+/**
+ * Reads a batch-numbered series through a server cursor: the table is read and sorted once for the whole report,
+ * while this process holds one batch at a time. Must be called with rising batch numbers inside a transaction.
+ */
+export async function openSeries<T>(db: SourceClient, partition: "stock" | "sales", query: Prisma.Sql): Promise<(batch: number) => Promise<T[]>> {
+  const cursor = Prisma.raw(`turnover_${partition}`);
+  // All rows are fetched, so plan for the total cost instead of a fast first row.
+  await db.$queryRaw(Prisma.sql`select set_config('cursor_tuple_fraction', '1', true)`);
+  // The planner underestimates the item list and would look up every item's stock by index: minutes of random reads.
+  if (partition === "stock") await db.$queryRaw(Prisma.sql`select set_config('enable_nestloop', 'off', true)`);
+  await db.$queryRaw(Prisma.sql`declare ${cursor} no scroll cursor for ${query}`);
+  let row: { batch: number; data: T[] } | undefined, ended = false;
+  return async batch => {
+    while (!ended && (!row || row.batch < batch)) {
+      [row] = await db.$queryRaw<{ batch: number; data: T[] }[]>(Prisma.sql`fetch 1 from ${cursor}`);
+      ended = !row;
+    }
+    return row?.batch === batch ? row.data : [];
+  };
 }

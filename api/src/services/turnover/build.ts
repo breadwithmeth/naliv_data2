@@ -7,19 +7,22 @@ import { legacyNote } from "../../lib/legacy-note.js";
 import { historyFor, type HistoryReadiness } from "../legacy-history.js";
 import { buildPriceStores, loadPriceDirectory, loadPriceFacts } from "../turnover-price-source.js";
 import type { TurnoverPriceCertificate } from "../turnover-price-proof.js";
-import { Valuation, type PriceKind, type PriceStore } from "../turnover-valuation.js";
+import { Valuation, type PriceFacts, type PriceKind, type PriceStore } from "../turnover-valuation.js";
 import { buildTurnoverCatalogScope, cleanKey, UNKNOWN } from "../turnover-catalog.js";
 import { AtomicTurnoverCalendar } from "../turnover-history.js";
 import { buildTurnoverRootGroups, compareTurnoverPresentationRows, turnoverUnitLabels } from "../turnover-presentation.js";
 import type { TurnoverReport, TurnoverPreviewRow, TurnoverRow, TurnoverSales, TurnoverWindow } from "../turnover-types.js";
 import { config } from "../../config.js";
 import { prisma } from "../../prisma.js";
-import { consumeBatchesInOrder } from "./batches.js";
+import { TURNOVER_TIMEOUT_MS, consumeBatchesInOrder, consumeLanesInOrder, groupedLane, type BatchRunner } from "./batches.js";
 import { shiftDate, dayCount, datesBetween } from "./schema.js";
-import { type Item, type ReceiptFact, type SourceContext, type FactBatch, type PositionAges, type SourceClient, type NormalizedTurnoverRequest, type Exposure, type StockValue, type DailyFact, type ExactDay, type CalculatedPair, type Pair, type Output, type ReportWith } from "./types.js";
-import { FACT_BATCH_SKUS, pairKey, loadTurnoverCatalog, sortOptions, matchesCatalogSearch, loadStoreDirectory, positionAgesQuery, sourceStart, turnoverSourceQuery, queryPacket } from "./sources.js";
+import { type Item, type ReceiptFact, type SourceContext, type FactBatch, type StockFact, type SaleFact, type PositionAges, type SourceClient, type NormalizedTurnoverRequest, type Exposure, type StockValue, type DailyFact, type ExactDay, type CalculatedPair, type Pair, type Output, type ReportWith } from "./types.js";
+import { FACT_BATCH_SKUS, pairKey, loadTurnoverCatalog, sortOptions, matchesCatalogSearch, loadStoreDirectory, openSeries, positionAgesQuery, sourceStart, turnoverSourceQuery, queryPacket } from "./sources.js";
 import { categoryAncestors, minimumForStore, dailyDto, mergeDaily, salesChanges, daysOfStock, aggregateRows, type Atom, type PreviewInputs, buildTurnoverTotals, averageUsesEstimate, previewRow } from "./calc.js";
 import { IDLE_STOCK_SOURCES, supplierReceiptSource, sourcesVerified, indexIdleActivity, loadIdleWindows } from "./certification.js";
+
+/** Up to this many batches are read through indexes; more items are cheaper to read in one ordered pass. */
+const INDEXED_BATCHES = 16;
 
 export async function buildTurnoverReport<O extends Output>(
   params: NormalizedTurnoverRequest, requestedTo: string | null, readiness: HistoryReadiness, output: O, db: SourceClient,
@@ -59,8 +62,8 @@ export async function buildTurnoverReport<O extends Output>(
   // A physical shop includes every source legal entity at its address, so
   // stock recorded under a non-selling duplicate is still counted.
   const sourceStoreKeys = selectedPhysical.flatMap((store) => store.sourceKeys);
-  const sourceSql = (batch: string[] | null) => turnoverSourceQuery(params,
-    { selected: selectedSkus, blocked: blockedSkuKeys }, sourceStoreKeys, certifyIdleStock, batch, history);
+  const sourceSql = (batch: string[] | null, parts?: Parameters<typeof turnoverSourceQuery>[6]) => turnoverSourceQuery(params,
+    { selected: selectedSkus, blocked: blockedSkuKeys }, sourceStoreKeys, certifyIdleStock, batch, history, parts);
   const source = await queryPacket<SourceContext>(db, sourceSql(null));
   const rootGroups = buildTurnoverRootGroups(items);
   const physicalWarehouses = source.warehouses
@@ -91,6 +94,11 @@ export async function buildTurnoverReport<O extends Output>(
   const { byStore: activityByStore, network: activityInNetwork } = certifyIdleStock
     ? indexIdleActivity(source.idleStockActivity, storeIndex, selectedStoreKeys)
     : { byStore: new Map<string | null, Set<string | null>>(), network: new Set<string | null>() };
+  const lateClosedShiftDays = new Set<string>();
+  for (const [sourceStore, date] of source.lateClosedDays ?? []) {
+    const store = storeIndex.bySource.get(sourceStore) ?? sourceStore;
+    if (date >= params.from && date < params.to && selectedStoreKeys.has(store)) lateClosedShiftDays.add(`${store}|${date}`);
+  }
   source.salesDays.length = source.receiptDays.length = source.idleStockActivity.length = 0;
   const unassignedActivity = activityByStore.get(null);
   const certifiedEmptyDays = new Map<string, boolean>();
@@ -160,6 +168,8 @@ export async function buildTurnoverReport<O extends Output>(
   const atomicRows: TurnoverRow[] = [];
   const standardHistory = params.profile === "summary" && params.groupBy === "sku" && params.sort === "name"
     ? new AtomicTurnoverCalendar(calendar(params.from, params.to)) : undefined;
+  const consolidatedHistory = new AtomicTurnoverCalendar(calendar(params.from, params.to));
+  const consolidatedRows: TurnoverRow[] = [];
   const compactPreview = standardHistory && output.kind === "preview"
     ? { rows: output.rows, inputs: new Map<TurnoverPreviewRow, PreviewInputs>() } : undefined;
   const inputs = (row: Atom) => "windows" in row ? row : compactPreview!.inputs.get(row)!;
@@ -513,6 +523,14 @@ export async function buildTurnoverReport<O extends Output>(
         }
       }
     }
+    if (consolidateStores) {
+      // A batch holds every store of its SKUs, so their exact daily amounts can be compacted right away.
+      for (const row of rollUp(riskFiltered(batchRows))) {
+        if (row.daily.length) consolidatedHistory.retain(row, row.daily);
+        consolidatedRows.push(row);
+      }
+      groupedDaily.clear();
+    }
     for (const row of batchRows) {
       if (!compactPreview) { atomicRows.push(row); continue; }
       const preview = previewRow(row);
@@ -524,6 +542,25 @@ export async function buildTurnoverReport<O extends Output>(
         velocity: getTurnoverAmount(row.windows.find(window => window.days === params.horizon)!.sales, "averageDailyQty")
       });
     }
+  }
+
+  function rollUp(members: TurnoverRow[]): TurnoverRow[] {
+    const grouped = new Map<string, { name: string; rows: TurnoverRow[] }>();
+    for (const row of members) {
+      const name = consolidateStores ? row.name : params.groupBy === "store" ? row.storeName : params.groupBy === "category" ? row.categoryName : row.brandName;
+      const key = rollupKey(row, unitByRow.get(row.key)!);
+      const group = grouped.get(key);
+      if (group) group.rows.push(row); else grouped.set(key, { name, rows: [row] });
+    }
+    return [...grouped].map(([key, group]) => {
+      const row = aggregateRows(group.rows, consolidateStores ? `sample\u0000${key}/${params.from}/${params.to}` : key,
+        group.name, dayCount(params.from, params.to), params,
+        consolidateStores && idleNetworkSkus.has(key),
+        [...groupedDaily.get(key)!.values()].sort((a, b) => a.date.localeCompare(b.date)),
+        consolidateStores || retainSkuAudit || params.auditGroup === key);
+      if (consolidateStores && !params.warehouse) row.warehouseName = "Все склады";
+      return row;
+    });
   }
 
   function riskFiltered<R extends Atom>(rows: R[]): R[] {
@@ -551,61 +588,55 @@ export async function buildTurnoverReport<O extends Output>(
   const lastSales = bySku(ages.lastSales), firstStock = bySku(ages.firstStock);
   const batches: string[][] = [];
   for (let offset = 0; offset < batchSkus.length; offset += FACT_BATCH_SKUS) batches.push(batchSkus.slice(offset, offset + FACT_BATCH_SKUS));
-  // Batches are read on several connections that share this transaction's snapshot and are
-  // applied in order, so the result equals a sequential run.
-  await consumeBatchesInOrder(
-    batches,
-    async (client, keys) => ({
-      facts: await queryPacket<FactBatch>(client, sourceSql(keys)),
-      priceFacts: priceProof
-        ? await loadPriceFacts(client, priceStoreKeys, priceKinds.map(({ key }) => key), keys, sourceTo, priceProof)
-        : null
-    }),
-    ({ facts, priceFacts }, index) => {
-      processBatch(facts, batches[index]!, priceProof && priceFacts
-        ? new Valuation(priced.stores, priced.donors, priceKinds, priceFacts, priceProof.cutoff)
-        : null);
+  const runner: BatchRunner = {
+    primary: db,
+    concurrency: config.TURNOVER_PARALLEL_BATCHES,
+    exportSnapshot: async () => {
+      const [row] = await db.$queryRaw<Array<{ id: string }>>`select pg_export_snapshot() as id`;
+      if (!row || !/^[0-9A-F-]+$/i.test(row.id)) throw new Error("Не удалось получить снимок данных отчёта оборачиваемости");
+      return row.id;
     },
-    {
-      primary: db,
-      concurrency: config.TURNOVER_PARALLEL_BATCHES,
-      exportSnapshot: async () => {
-        const [row] = await db.$queryRaw<Array<{ id: string }>>`select pg_export_snapshot() as id`;
-        if (!row || !/^[0-9A-F-]+$/i.test(row.id)) throw new Error("Не удалось получить снимок данных отчёта оборачиваемости");
-        return row.id;
-      },
-      openWorker: async (snapshot, work) => {
-        await prisma.$transaction(async (client) => {
-          // The id was validated above: SET TRANSACTION SNAPSHOT accepts no bind parameters.
-          await client.$executeRawUnsafe(`set transaction snapshot '${snapshot}'`);
-          await work(client);
-        }, { isolationLevel: "RepeatableRead", timeout: 600_000 });
-      }
+    openWorker: async (snapshot, work) => {
+      await prisma.$transaction(async (client) => {
+        // The id was validated above: SET TRANSACTION SNAPSHOT accepts no bind parameters.
+        await client.$executeRawUnsafe(`set transaction snapshot '${snapshot}'`);
+        await work(client);
+      }, { isolationLevel: "RepeatableRead", timeout: TURNOVER_TIMEOUT_MS });
     }
-  );
+  };
+  const readFacts = (client: SourceClient, keys: string[], series = true) => queryPacket<FactBatch>(client, sourceSql(keys, { series }));
+  const readPrices = async (client: SourceClient, keys: string[]) => priceProof
+    ? loadPriceFacts(client, priceStoreKeys, priceKinds.map(({ key }) => key), keys, sourceTo, priceProof) : null;
+  const apply = (facts: FactBatch, priceFacts: PriceFacts | null, index: number) => {
+    processBatch(facts, batches[index]!, priceProof && priceFacts
+      ? new Valuation(priced.stores, priced.donors, priceKinds, priceFacts, priceProof.cutoff)
+      : null);
+  };
+  // Every connection shares this transaction's snapshot and batches are applied in order, so the
+  // result equals a sequential run. A few items are found by index; for a whole assortment both
+  // daily series are read once in table order, which random index reads per batch cannot match.
+  if (runner.concurrency < 3 || batches.length <= INDEXED_BATCHES) {
+    await consumeBatchesInOrder(batches, async (client, keys) => ({ facts: await readFacts(client, keys), priceFacts: await readPrices(client, keys) }),
+      ({ facts, priceFacts }, index) => apply(facts, priceFacts, index), runner);
+  } else {
+    await consumeLanesInOrder<[FactBatch, PriceFacts | null, StockFact[], SaleFact[]]>(batches.length, [
+      groupedLane(batches, (client, keys) => readFacts(client, keys, false), (facts, keys) => ({
+        stock: [], sales: [], orders: facts.orders.filter(row => keys.has(row[1])), receipts: facts.receipts.filter(row => keys.has(row[1])),
+        purchases: facts.purchases.filter(row => keys.has(row[1])), barcodes: facts.barcodes.filter(row => keys.has(row[0]))
+      })),
+      groupedLane(batches, readPrices, (facts, keys) => facts && ({
+        prices: facts.prices.filter(row => keys.has(row.sku)), recounts: facts.recounts.filter(row => keys.has(row.sku))
+      })),
+      client => openSeries<StockFact>(client, "stock", sourceSql(batchSkus, { partition: "stock" })),
+      client => openSeries<SaleFact>(client, "sales", sourceSql(batchSkus, { partition: "sales" }))
+    ], ([facts, priceFacts, stock, sales], index) => apply({ ...facts, stock, sales }, priceFacts, index), runner);
+  }
   const visibleFull = riskFiltered(atomicRows);
   let rows: TurnoverRow[];
-  if (params.groupBy === "sku" && !consolidateStores) rows = visibleFull;
-  else if (params.groupBy === "day") {
-    rows = [];
-  } else {
-    const grouped = new Map<string, { name: string; rows: TurnoverRow[] }>();
-    for (const row of visibleFull) {
-      const name = consolidateStores ? row.name : params.groupBy === "store" ? row.storeName : params.groupBy === "category" ? row.categoryName : row.brandName;
-      const key = rollupKey(row, unitByRow.get(row.key)!);
-      const group = grouped.get(key);
-      if (group) group.rows.push(row); else grouped.set(key, { name, rows: [row] });
-    }
-    rows = [...grouped].map(([key, group]) => {
-      const row = aggregateRows(group.rows, consolidateStores ? `sample\u0000${key}/${params.from}/${params.to}` : key,
-        group.name, dayCount(params.from, params.to), params,
-        consolidateStores && idleNetworkSkus.has(key),
-        [...groupedDaily.get(key)!.values()].sort((a, b) => a.date.localeCompare(b.date)),
-        consolidateStores || retainSkuAudit || params.auditGroup === key);
-      if (consolidateStores && !params.warehouse) row.warehouseName = "Все склады";
-      return row;
-    });
-  }
+  if (consolidateStores) rows = consolidatedRows;
+  else if (params.groupBy === "sku") rows = visibleFull;
+  else if (params.groupBy === "day") rows = [];
+  else rows = rollUp(visibleFull);
   const sortValue = (row: TurnoverRow): number | null => params.sort === "no-movement" ? row.daysWithoutMovement
     : params.sort === "sales-decline" ? row.quantityChange.pct
     : params.mode === "money" ? row.turnoverCost : row.turnoverQty;
@@ -661,6 +692,7 @@ export async function buildTurnoverReport<O extends Output>(
   if (!snapshots.has(params.from)) warningSet.add("Нет снимка точно на начало периода; начальные остатки неизвестны.");
   if (missingPeriodSales) warningSet.add("Не во все дни выбранного периода есть проведённый розничный отчёт магазина либо подтверждение пустого дня по отчётам и чекам; продажи соответствующих строк — н/д, а не ноль.");
   if (!standardQuantity && missingWindowSales) warningSet.add("Часть окон 7/14/30 дней не покрыта историей розничных отчётов; сравнение этих окон недоступно.");
+  if (lateClosedShiftDays.size) warningSet.add(`Смена закрыта на следующий день: для ${lateClosedShiftDays.size} дней магазинов (${new Set([...lateClosedShiftDays].map((entry) => entry.split("|")[0])).size}) нет отчёта за сам день, но все его чеки вошли в отчёт, сформированный не позднее следующего дня. День считается закрытым без продаж, продажи учтены в день формирования отчёта (дата 1С).`);
   if (receiptsWithoutRetailReport) warningSet.add("В части дней есть проведённые чеки, но нет розничного отчёта магазина (возможна незакрытая смена); продажи этих дней неизвестны, не заменены нулём и не смешаны с чеками.");
   if (missingMoney) warningSet.add("Часть денежных показателей недоступна из-за пропусков снимков или учётных цен. Нулевая, отрицательная или пустая цена не считается бесплатным товаром и не заменяется более старой ценой.");
   if (!standardQuantity && (!source.brands.length || missingBrand)) warningSet.add("Справочник брендов не заполнен или привязки отсутствуют. Бренд по названию товара не угадывается.");
@@ -727,6 +759,7 @@ export async function buildTurnoverReport<O extends Output>(
       "Снимок на следующую полночь — конец предыдущего рабочего дня. Начало и конец периода — точные снимки from и to. Средний остаток — взвешенное среднее только положительных дневных закрытий: крайние даты имеют вес ½, остальные — 1. При единственном закрытии вес 1. Пропуск делает результат неизвестным. SKU, отсутствующий в существующем сетевом снимке, имеет нулевой остаток.",
       "Продажи и возвраты — строки проведённых неудалённых отчётов о розничных продажах. Возвраты уменьшают количество и розничную сумму один раз, независимо от записанного знака. Перемещения, списания и корректировки не считаются продажами, но уже отражены в остатках.",
       "День без розничного отчёта считается нулевым только при проверенной полной загрузке розничных отчётов и чеков за этот день и отсутствии проведённых чеков физического магазина. Чеки при отсутствии отчёта могут означать незакрытую смену: такой день остаётся н/д. Непроверенные, текущие и будущие дни не превращаются в нули.",
+      "Закрытие смены: 1С датирует отчёт о розничных продажах моментом формирования, смена длится не более 24 часов. День без отчёта считается закрытым только если ВСЕ его проведённые чеки привязаны к проведённым отчётам, сформированным в тот же день или на следующий (строго D+1). Такой день не продаёт: продажи остаются на дате отчёта. Более позднее закрытие, чек без привязки или отчёт вне загруженного окна оставляют день н/д.",
       "Среднедневные продажи за произвольный период делятся на max(1,N−1). Оперативные окна делятся на настоящие 7/14/30 календарных дней; предыдущее окно той же длины непосредственно предшествует текущему. Процент при нулевой/отрицательной базе не рассчитывается.",
       "Стоимость: подтверждённая учётная цена (активный регистр точного магазина/SKU/характеристики → документ установки этого магазина → общий документ) имеет приоритет. Если учётной цены нет, применяется расчётная оценка: последняя известная назначенная закупочная цена на текущую дату (свой магазин → город → другая точка сети), затем историческая закупочная цена магазина и пересчёт товара. Оценка отмечена «расчётная» и не является бухгалтерской себестоимостью. Неизвестная характеристика не получает цену базовой характеристики.",
       "Розничные продажи и возвраты оцениваются на точное время отчёта, включая цену с тем же временем. Для снимка остатка цена ровно на его время не включается. Количество × цена — сопоставимая оценка по учётной цене, не фактическая стоимость партий. Выручка показана отдельно в исходных суммах 1С, с содержащимся в них НДС.",

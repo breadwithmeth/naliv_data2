@@ -19,6 +19,8 @@ export type SourceContext = {
   batchSkus: string[];
   idleStockActivity: [sku: string | null, headerStore: string | null, warehouseStore: string | null][];
   salesDays: [store: string, date: string][]; receiptDays: [store: string, date: string][];
+  /** Shop days covered only because their shift was closed on the next day (see `lateClosedDaysSql`). */
+  lateClosedDays?: [store: string, date: string][];
   bounds: { firstStock: string | null; lastStock: string | null; firstSales: string | null; lastSales: string | null };
 };
 export type CatalogSkuScope = { selected: string[] | null; blocked: ReadonlySet<string> };

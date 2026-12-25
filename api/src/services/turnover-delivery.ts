@@ -6,6 +6,7 @@ import { reportFileCache, turnoverWorkbookFileKey, type ReportFileCache, type Re
 import { isStandardTurnoverLayout } from "./turnover-domain.js";
 import { getTurnoverPreview, getTurnoverReport, getTurnoverRow, turnoverQuerySchema } from "./turnover.js";
 import type { TurnoverPreview, TurnoverRequest, TurnoverStandardReport } from "./turnover-types.js";
+import { packTurnoverPreview } from "./turnover-preview-wire.js";
 import { writeTurnoverWorkbook } from "./turnover-workbook.js";
 import { writeTurnoverSampleWorkbook } from "./turnover-sample-workbook.js";
 import { getHistoryReadiness } from "./legacy-history.js";
@@ -75,7 +76,7 @@ export async function deliverTurnover(
   if (kind === "turnover-preview") {
     const preview = await getTurnoverPreview(params, reloadReader);
     headers({});
-    await writeReportJson(preview, output);
+    await writeReportJson(packTurnoverPreview(preview), output);
     return preview;
   }
   const detail = await getTurnoverRow(params, reloadReader);

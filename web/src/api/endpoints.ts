@@ -1,5 +1,6 @@
 import type { CompensationActivityOption, MarketingCompensationReport } from "../../../api/src/services/marketing-compensation-types";
 import type { TurnoverOptions, TurnoverPreview, TurnoverRequest, TurnoverRowDetail } from "../../../api/src/services/turnover-types";
+import { unpackTurnoverPreview, type TurnoverPreviewWire } from "../../../api/src/services/turnover-preview-wire";
 import { ReportTransfer, authRequest, loadManagementSettings, managementRequest, request, saveManagementSetting } from "./client";
 import { downloadWorkbook } from "./download";
 import { appendReportParams, marketingCompensationParams, salesPlanParams, turnoverParams, yearComparisonParams } from "./helpers";
@@ -26,11 +27,11 @@ export const api = {
   turnoverOptions(signal?: AbortSignal): Promise<TurnoverOptions> {
     return request<TurnoverOptions>("/api/reports/turnover/options", { signal, cache: "no-store" });
   },
-  turnoverReport(filters: TurnoverRequest, signal?: AbortSignal, transfer?: ReportTransfer): Promise<TurnoverPreview> {
-    return request<TurnoverPreview>(`/api/reports/turnover?${turnoverParams(filters)}`, {
+  async turnoverReport(filters: TurnoverRequest, signal?: AbortSignal, transfer?: ReportTransfer): Promise<TurnoverPreview> {
+    return unpackTurnoverPreview(await request<TurnoverPreviewWire>(`/api/reports/turnover?${turnoverParams(filters)}`, {
       signal,
       cache: "no-store"
-    }, transfer);
+    }, transfer));
   },
   async turnoverRow(filters: TurnoverRequest, signal?: AbortSignal): Promise<TurnoverRowDetail> {
     if (!filters.auditGroup?.trim()) throw new Error("Для подробностей строки нужен её точный ключ.");

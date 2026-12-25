@@ -14,6 +14,7 @@ import { type NormalizedTurnoverRequest, type Output, type ReportWith } from "./
 import { table, loadTurnoverCatalog, sortOptions, loadStoreDirectory, sourceStart } from "./sources.js";
 import { resolveTurnoverPeriod } from "./certification.js";
 import { buildTurnoverReport } from "./build.js";
+import { TURNOVER_TIMEOUT_MS } from "./batches.js";
 
 export async function getTurnoverReport(request: TurnoverRequest, reloadReader = getHistoryReadiness): Promise<TurnoverReport> {
   return loadTurnoverReport(request, reloadReader, { kind: "report", rows: [] as TurnoverRow[] });
@@ -55,7 +56,7 @@ export async function buildBoundReport<O extends Output>(
       report.generation = generation;
       return { report, revision: proof?.revision };
     },
-    { isolationLevel: "RepeatableRead", timeout: 600_000 }
+    { isolationLevel: "RepeatableRead", timeout: TURNOVER_TIMEOUT_MS }
   ).catch((error: unknown) => {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010"
       && ["42P01", "42703", "3F000"].includes(String(error.meta?.code))) {

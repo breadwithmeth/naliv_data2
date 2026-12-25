@@ -530,6 +530,89 @@ test("turnover source boundaries retain historical daily cost, returns, gaps, un
     assert.equal(turnoverQuerySchema.safeParse({ ...params, comparisonFrom: "2026-08-02", comparisonTo: "2026-08-05" }).success, false);
     assert.equal(turnoverQuerySchema.safeParse({ ...params, comparisonFrom: "2026-07-20", comparisonTo: "2026-07-22" }).success, false);
     assert.equal(turnoverQuerySchema.safeParse({ ...params, norms: "not-json" }).success, false);
+    await t.test("the ordered pass returns exactly the series of the indexed batch query", async () => {
+      const { openSeries, queryPacket, turnoverSourceQuery } = await import("../src/services/turnover/sources.js");
+      const query = { ...turnoverQuerySchema.parse(params), comparisonFrom: "2026-07-29", comparisonTo: "2026-08-01" };
+      const scope = { selected: null, blocked: new Set<string>() }, stores = ["s1", "s2"], known = ["i1", "i2", "i3", "i4", "i5"];
+      // Unknown keys push the real items into the second batch and leave the first one empty.
+      const skus = [...Array.from({ length: 32 }, (_, index) => `absent-${index}`), ...known];
+      const expected = await queryPacket<Record<"stock" | "sales", unknown[]>>(tx, turnoverSourceQuery(query, scope, stores, false, known, null));
+      const sorted = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).sort();
+      for (const partition of ["stock", "sales"] as const) {
+        const read = await openSeries(tx, partition, turnoverSourceQuery(query, scope, stores, false, skus, null, { partition }));
+        assert.deepEqual(await read(0), []);
+        const rows = await read(1);
+        assert.ok(rows.length > 0);
+        assert.deepEqual(sorted(rows), sorted(expected[partition]));
+        assert.deepEqual(await read(2), []);
+      }
+    });
+    await t.test("a shift closed on the next day covers its day only when every cheque belongs to a report of D or D+1", async () => {
+      const certified = {
+        status: "reloading" as const, from: "2026-06-01", toExclusive: "2026-08-04",
+        completedJobs: 1, totalJobs: 2, sources: [], databaseBytes: 1, pauseAtBytes: 9_000_000_000,
+        binding: "turnover-fixture",
+        returnPriceIntervals: [],
+        coverageSources: (["retail", "receipts"] as const).map((key) => ({
+          source: { key, entity: key === "retail" ? "Document_ОтчетОРозничныхПродажах" : "Document_ЧекККМ",
+            kind: "dated" as const, tables: [key === "retail" ? "document_otchet_o_roznichnyh_prodazhah" : "document_chek_kkm"],
+            floor: "2026-06-01", required: true },
+          intervals: [{ from: "2026-06-01", to: "2026-08-04" }]
+        }))
+      };
+      const reader = async () => certified;
+      const lateWarning = /Смена закрыта на следующий день/;
+      const unclosedWarning = /чеки.*нет.*розничного отчёта/i;
+      const s2Sales = async () => {
+        const report = await getTurnoverReport({ ...params, store: [], sku: "i1" }, reader);
+        return { quantity: report.rows.find((value) => value.storeKey === "key:s2")!.periodSales.quantity, warnings: report.warnings };
+      };
+      const scenario = async (name: string, statements: string[], expectKnown: boolean) => {
+        await tx.$executeRawUnsafe(`savepoint ${name}`);
+        try {
+          for (const statement of statements) await tx.$executeRawUnsafe(statement);
+          const { quantity, warnings } = await s2Sales();
+          if (expectKnown) {
+            assert.equal(quantity, 0, `${name}: the covered day carries no sales`);
+            assert.ok(warnings.some((warning) => lateWarning.test(warning)), `${name}: late closing is disclosed`);
+            assert.ok(!warnings.some((warning) => unclosedWarning.test(warning)), `${name}: no unclosed-shift warning`);
+          } else {
+            assert.equal(quantity, null, `${name}: an open or lost shift stays unknown, never zero`);
+            assert.ok(warnings.some((warning) => unclosedWarning.test(warning)), `${name}: unclosed shift warning stays`);
+            assert.ok(!warnings.some((warning) => lateWarning.test(warning)), `${name}: no late-closing claim`);
+          }
+        } finally {
+          await tx.$executeRawUnsafe(`rollback to savepoint ${name}`);
+          await tx.$executeRawUnsafe(`release savepoint ${name}`);
+        }
+      };
+      const noReport = (day: string) => `delete from document_otchet_o_roznichnyh_prodazhah where date='${day}' and magazin_key='s2'`;
+      const cheque = (ref: string, at: string, link: string | null) =>
+        `insert into document_chek_kkm values ('${ref}','${at}',false,true,'s2',${link ? `'${link}'` : "null"})`;
+      await scenario("late_closed_d1", [
+        noReport("2026-08-02"),
+        cheque("late-1", "2026-08-02 09:10", "rr-s2-2026-08-03"),
+        cheque("late-2", "2026-08-02 23:32", "rr-s2-2026-08-03")
+      ], true);
+      await scenario("late_closed_d2", [
+        noReport("2026-08-01"),
+        cheque("late-3", "2026-08-01 12:00", "rr-s2-2026-08-03")
+      ], false);
+      await scenario("late_closed_partly_unlinked", [
+        noReport("2026-08-02"),
+        cheque("late-4", "2026-08-02 09:10", "rr-s2-2026-08-03"),
+        cheque("late-5", "2026-08-02 20:00", null)
+      ], false);
+      await scenario("late_closed_missing_report", [
+        noReport("2026-08-02"),
+        cheque("late-6", "2026-08-02 09:10", "no-such-report")
+      ], false);
+      await scenario("late_closed_unposted_report", [
+        noReport("2026-08-02"),
+        "insert into document_otchet_o_roznichnyh_prodazhah values ('late-unposted','2026-08-03 06:00','s2',false,false)",
+        cheque("late-7", "2026-08-02 09:10", "late-unposted")
+      ], false);
+    });
     await t.test("certified empty retail and receipt days are zero without hiding an unclosed shift", async () => {
       await tx.$executeRawUnsafe("savepoint certified_empty_sales");
       try {

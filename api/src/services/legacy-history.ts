@@ -20,7 +20,7 @@ const documents: Record<string, { header: string[]; lines: Record<string, string
     lines: { tovary: ["_id", ...soldLines], vozvraschennye_tovary: soldLines }
   },
   document_chek_kkm: {
-    header: ["ref_key", "date", "magazin_key", "posted", "deletion_mark"],
+    header: ["ref_key", "date", "magazin_key", "otchet_o_roznichnyh_prodazhah_key", "posted", "deletion_mark"],
     lines: { tovary: ["_parent_ref_key", "nomenklatura_key", "shtrihkod"] }
   },
   document_postuplenie_tovarov: {
@@ -44,11 +44,6 @@ export type SourceTables = {
   table: (name: string) => Prisma.Sql;
   /** Extra join condition that keeps lines with the header of their own schema; empty without history. */
   sameSchema: (line: string, header: string) => Prisma.Sql;
-  /**
-   * Restricts lines to the listed headers inside the index. Lines are found by item, and an item's legacy lines go
-   * back to 2019: without this every one of them is read from the table before the header rejects it.
-   */
-  onlyOf: (line: string, headerKeys: Prisma.Sql) => Prisma.Sql;
   /** Header column needed by `sameSchema` when headers pass through a CTE; starts with a comma. */
   schemaColumn: (header: string) => Prisma.Sql;
 };
@@ -56,7 +51,7 @@ export type SourceTables = {
 /** Without history every name is the plain live table, so reports of the live period run unchanged queries. */
 export function sourceTables(history: LegacyHistory | null): SourceTables {
   const live = (name: string) => Prisma.raw(quoted(config.PGSCHEMA, name));
-  if (!history) return { table: live, sameSchema: () => Prisma.empty, onlyOf: () => Prisma.empty, schemaColumn: () => Prisma.empty };
+  if (!history) return { table: live, sameSchema: () => Prisma.empty, schemaColumn: () => Prisma.empty };
   const both = (name: string, columns: string[], livePart = Prisma.empty, legacyPart = Prisma.empty) => {
     const select = Prisma.raw(columns.join(", "));
     return Prisma.sql`(select ${select}, false as is_legacy from ${live(name)} ${livePart}
@@ -70,7 +65,6 @@ export function sourceTables(history: LegacyHistory | null): SourceTables {
         : lines ? both(name, lines) : live(name);
     },
     sameSchema: (line, header) => Prisma.raw(` and ${line}.is_legacy = ${header}.is_legacy`),
-    onlyOf: (line, headerKeys) => Prisma.sql` and ${Prisma.raw(line)}."_parent_ref_key" = any(array(${headerKeys}))`,
     schemaColumn: header => Prisma.raw(`, ${header}.is_legacy`)
   };
 }
