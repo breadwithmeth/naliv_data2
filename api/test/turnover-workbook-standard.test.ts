@@ -59,7 +59,7 @@ test("standard XLSX keeps only products in the filter and one compact totals gri
 
   const lastPublic = 22;
   assertBodyFilter(sheet, lastPublic, 5);
-  const minimumWidths = [26, 28, 44, 13, 11, 11, 11, 11, 11, 24, 19, 19, 19, 19, 19];
+  const minimumWidths = [26, 28, 44, 13, 16, 24, 16, 24, 20, 11, 11, 11, 11, 11, 24, 19, 19, 19, 19];
   minimumWidths.forEach((width, index) => assert.ok(sheet.getColumn(index + 1).width! >= width, `column ${index + 1} did not shrink`));
   assert.ok(sheet.columns.slice(lastPublic).every(column => column.hidden), "ID and helper columns stay hidden");
   const ids = body.filter(candidate => candidate.hasValues).map(candidate => candidate.getCell(lastPublic + 1).value);
@@ -252,9 +252,9 @@ test("derived averages remain numeric at workbook precision without changing exa
   report.params.profile = "sample";
   const [main] = (await load(report)).worksheets;
   const product = namedRow(main, item.name);
-  assert.equal(product.getCell("J").type, ExcelJS.ValueType.Formula);
-  assert.equal(product.getCell("J").result, 13.3333333333333);
-  assert.match(product.getCell("K").formula!, new RegExp(`M${product.number}/J${product.number}`));
+  assert.equal(product.getCell("O").type, ExcelJS.ValueType.Formula);
+  assert.equal(product.getCell("O").result, 13.3333333333333);
+  assert.match(product.getCell("P").formula!, new RegExp(`D${product.number}/O${product.number}`));
   report.params.profile = "full";
   const analytical = (await load(report)).getWorksheet("Оборачиваемость")!;
   const meanColumn = (analytical.getRow(4).values as ExcelJS.CellValue[]).indexOf("Средний остаток");
@@ -378,39 +378,42 @@ test("standard workbook preserves compact headers, guarded half dates and static
     const money = mode === "money";
     const lastPublic = money ? 14 : 21;
     assert.deepEqual((main.getRow(1).values as ExcelJS.CellValue[]).slice(1, lastPublic + 1),
-      ["Группа", "Номенклатура", "Ед. учёта", "28.09.", "28.09. / 2", "29.09.", "30.09. / 2", "30.09.",
+      ["Группа", "Номенклатура", "Ед. учёта", ...(money ? [] : [calculationQtyHeader, retailHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader]), "28.09.", "28.09. / 2", "29.09.", "30.09. / 2", "30.09.",
         money ? "Сумма остатков за период, ₸" : "Сумма остатков за период",
         money ? "Средний товарный запас, ₸" : "Средний товарный запас",
-        "Коэффициент оборачиваемости", "Дней в периоде", money ? calculationCostHeader : calculationQtyHeader, "Дни оборота",
-        ...(money ? [] : [stockCostHeader, calculationCostHeader, excessHeader, retailHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader])]);
+        "Коэффициент оборачиваемости", "Дней в периоде", ...(money ? [calculationCostHeader] : []), "Дни оборота",
+        ...(money ? [] : [stockCostHeader, calculationCostHeader, excessHeader])]);
     const product = namedRow(main, row.name);
     const n = product.number;
     assert.equal(n, 2, "the product follows the original column headings directly");
     assert.equal(product.getCell("C").value, "л");
     assert.equal(product.getCell("B").value, "=1+1");
     assert.equal(product.getCell("B").type, ExcelJS.ValueType.String);
-    assert.equal(product.getCell("D").value, money ? 100 : 10);
-    assert.deepEqual(product.getCell("E").value, { formula: `IF(ISNUMBER(D${n}),D${n}/2,"")`, result: money ? 50 : 5 });
-    assert.deepEqual(product.getCell("G").value, { formula: `IF(ISNUMBER(H${n}),H${n}/2,"")`, result: money ? 100 : 10 });
-    assert.equal(product.getCell("I").result, money ? 300 : 30);
-    assert.equal(product.getCell("J").result, money ? 150 : 15);
-    assert.equal(product.getCell("K").result, 0.8);
-    assert.equal(product.getCell("L").value, 3);
-    assert.equal(cached(product.getCell("M")), money ? 120 : 12);
-    assert.equal(product.getCell("N").result, 3.75);
+    const at = (label: string) => product.getCell(headerColumn(main, label));
+    const [start, startHalf, endHalf, end] = money ? ["D", "E", "G", "H"] : ["I", "J", "L", "M"];
+    assert.equal(product.getCell(start!).value, money ? 100 : 10);
+    assert.deepEqual(product.getCell(startHalf!).value, { formula: `IF(ISNUMBER(${start}${n}),${start}${n}/2,"")`, result: money ? 50 : 5 });
+    assert.deepEqual(product.getCell(endHalf!).value, { formula: `IF(ISNUMBER(${end}${n}),${end}${n}/2,"")`, result: money ? 100 : 10 });
+    assert.equal(at(money ? "Сумма остатков за период, ₸" : "Сумма остатков за период").result, money ? 300 : 30);
+    assert.equal(at(money ? "Средний товарный запас, ₸" : "Средний товарный запас").result, money ? 150 : 15);
+    assert.equal(at("Коэффициент оборачиваемости").result, 0.8);
+    assert.equal(at("Дней в периоде").value, 3);
+    assert.equal(cached(at(money ? calculationCostHeader : calculationQtyHeader)), money ? 120 : 12);
+    assert.equal(at("Дни оборота").result, 3.75);
     if (!money) {
-      assert.equal(cached(product.getCell("O")), 150);
-      assert.equal(cached(product.getCell("P")), 120);
-      const excess = product.getCell("Q");
+      assert.deepEqual([retailHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader].map(label => cached(at(label))), [180, 4, 100, 80]);
+      assert.equal(cached(at(stockCostHeader)), 150);
+      assert.equal(cached(at(calculationCostHeader)), 120);
+      const excess = at(excessHeader);
       assert.equal(excess.type, ExcelJS.ValueType.Number, "product excess is static, not an Excel formula");
       assertExcess(excess, 80);
-      assert.equal(main.getCell("Q1").note, "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0");
+      assert.equal(main.getRow(1).getCell(headerColumn(main, excessHeader)).note, "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0");
     }
     assert.equal(main.pageSetup.orientation, "landscape");
     assert.equal(main.pageSetup.paperSize, 9);
     assert.equal(main.views[0]?.state, "frozen");
     assert.equal(main.views[0]?.ySplit, 1);
-    assert.equal(main.getColumn(4).hidden, true);
+    assert.equal(main.getColumn(start!).hidden, true);
     assertBodyFilter(main, lastPublic, n);
   }
 });

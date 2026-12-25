@@ -2,7 +2,7 @@ import { turnoverCoefficientBand } from "../../../api/src/services/turnover-doma
 import { TURNOVER_IDLE_LABEL, turnoverStandardDisplayValue } from "../../../api/src/services/turnover-presentation";
 import type { IdleTotals } from "../../../api/src/services/turnover-scope-totals";
 import {
-  COEFFICIENT_LABELS, COST_COLUMNS, IDLE_PRIOR_NOTE, IDLE_PRIOR_WINDOWS, IDLE_STOCK_NOTE, PARTIAL_COST_NOTE, PROFIT_FORMAT,
+  COEFFICIENT_LABELS, IDLE_PRIOR_NOTE, IDLE_PRIOR_WINDOWS, IDLE_STOCK_NOTE, PARTIAL_COST_NOTE, PROFIT_FORMAT,
   formatMetric, formatQuantity
 } from "./constants";
 import { priorShare } from "./helpers";
@@ -58,20 +58,18 @@ export function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, 
   metrics: StandardMetrics; columns: readonly GridColumn[]; periodDays: number; rowHeaders: string; only?: GridColumn["basis"];
   excess?: ExcessStock; purchase?: PurchaseCells;
 }) {
-  const moneyStart = columns.length - COST_COLUMNS.length;
   const cells = [];
   let gap = 0;
   const flush = (end: number) => {
     if (!gap) return;
     const from = end - gap;
-    cells.push(<td key={`gap${from}`} colSpan={gap} className={`${from >= moneyStart ? "turnover-money " : ""}turnover-total-gap`} />);
+    cells.push(<td key={`gap${from}`} colSpan={gap} className={`${columns[from].basis === "money" ? "turnover-money " : ""}turnover-total-gap`} />);
     gap = 0;
   };
   for (let index = 0; index < columns.length; index++) {
     const { column, basis, key, id } = columns[index];
-    // Quantity rows show the standard columns and the purchase quantity; the money row shows the other cost columns.
-    const applicable = only === undefined || (index < moneyStart ? only === "quantity"
-      : column.kind === "purchaseQty" ? only === "quantity" : only === "money");
+    // Quantity rows show the quantities and their ratios; the money row shows the amounts of all units.
+    const applicable = only === undefined || only === (column.kind === "purchaseQty" ? "quantity" : basis);
     if (!applicable) {
       gap++;
       continue;
@@ -98,7 +96,7 @@ export function StandardMetricCells({ metrics, columns, periodDays, rowHeaders, 
     } else {
       cells.push(column.kind === "coefficient"
         ? <CoefficientCell key={key} value={typeof value === "number" ? value : null} headers={headers} />
-        : <td key={key} headers={headers} className={`turnover-numeric${isMoney ? " turnover-money" : column.kind === "day" ? " turnover-preview-day" : ""}`}>
+        : <td key={key} headers={headers} className={`turnover-numeric${isMoney ? " turnover-money" : column.kind === "sales" ? " turnover-sold" : column.kind === "day" ? " turnover-preview-day" : ""}`}>
           <PreviewNumber value={value} format={!isMoney && (column.kind === "day" || column.kind === "sales" || column.kind === "weighted")
             ? formatQuantity : formatMetric} />
           {isMoney && (column.kind === "average" ? metrics.partialStockCost : column.kind === "sales" && metrics.partialSalesCost) &&

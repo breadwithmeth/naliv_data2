@@ -117,7 +117,7 @@
 }
 
 .turnover-preview-table {
-  --turnover-product-width: clamp(144px, 18cqi, 240px);
+  --turnover-product-width: clamp(144px, 16cqi, 240px);
   --turnover-metric-width: clamp(76px, calc((100cqi - var(--turnover-product-width)) / var(--turnover-metric-count)), 116px);
   --turnover-day-width: 80px;
   --turnover-row-height: calc(1.35em + 11px);
@@ -134,8 +134,25 @@
   width: var(--turnover-product-width);
 }
 
+/* Five amounts take the room that eight short columns do not need; together they keep the average width. */
 .turnover-preview-metric-column {
-  width: var(--turnover-metric-width);
+  width: calc(var(--turnover-metric-width) * 0.845);
+}
+
+.turnover-preview-money-column {
+  width: calc(var(--turnover-metric-width) * 1.248);
+}
+
+.turnover-preview-table .turnover-numeric {
+  padding-inline: 4px;
+}
+
+/* Keep the longest totals on one line where all columns share a laptop screen. */
+@container (max-width: 1500px) {
+  .turnover-preview-table .turnover-overall-total .turnover-numeric {
+    font-size: 12px;
+    letter-spacing: -0.02em;
+  }
 }
 
 .turnover-preview-day-column {
@@ -173,7 +190,8 @@
   color: #274756;
 }
 
-.turnover-preview-table :not(.turnover-money) + .turnover-money {
+.turnover-preview-table :not(.turnover-money, .turnover-sold) + .turnover-money,
+.turnover-preview-table .turnover-money + td:not(.turnover-money) {
   border-inline-start: 1px solid #adc5d2;
 }
 

@@ -3,7 +3,7 @@ import { ZERO_AMOUNT, addTurnoverAmounts, chronologicalTurnoverStock, getTurnove
 import { exactTurnoverRatios } from "../turnover-domain.js";
 import { formatTurnoverCoefficientRange } from "../turnover-coefficient-workbook.js";
 import { TurnoverExactFilterAmounts } from "../turnover-exact-filter-amounts.js";
-import { PROFIT_NOTE, RETAIL_LABEL, RETAIL_NOTE, turnoverUnitDisplayName, turnoverUnitLabels } from "../turnover-presentation.js";
+import { PROFIT_LABEL, PROFIT_NOTE, PURCHASE_LABEL, PURCHASE_QTY_LABEL, RETAIL_LABEL, RETAIL_NOTE, turnoverUnitDisplayName, turnoverUnitLabels } from "../turnover-presentation.js";
 import { idleWindowTotals, previewUnitKey, previousCalendarWindows, type IdleWindowKey } from "../turnover-scope-totals.js";
 import type { TurnoverStandardReport, TurnoverStandardRow } from "../turnover-types.js";
 import { EXCEL_NBSP, NOT_CALCULATED, PARTIAL, EXCLUDED, EMPTY, IDLE_NOT_CALCULATED, PROFIT_FORMAT, CURRENCY, MONEY_SUFFIX, AMOUNT_FORMAT, QUANTITY_FORMAT, STOCK_CENTS_BITS, STOCK_LIMIT, UNSAFE_STOCK_PEAK, productField, summaryField, type Bounds, type UnitAmount, type Position, type Stock, type Scope, type NamedScope, type StoreScope, type Layout, type MoneyField, type Sale, type Amount, type CellResult, type Measure, type GridValue, type GridStyle, amount, scope, namedScope, excelValue, literal, comma, unbreakable, russianNumber, fixedHundredths, ifNonempty, writeAmount, record } from "./helpers.js";
@@ -294,10 +294,10 @@ export class TurnoverFilterSummary {
       [store, "Магазин"], [category, "Категория"], [idle, "ТБД"], [unit, "Ед. учёта"], [quantity.column, quantity.label],
       [stock, "Средний запас, ₸"], [sales, "Себестоимость продаж, ₸"],
       [excess, "Излишек запаса, ₸", "Остаток на конец периода, ₸ минус себестоимость продаж за период, ₸; если меньше нуля — 0"],
-      [revenue, RETAIL_LABEL, RETAIL_NOTE], [purchaseQty, "Закуп, шт"], [purchase, "Закуп, ₸"], [profit, "Рентабельность, %", PROFIT_NOTE],
+      [revenue, RETAIL_LABEL, RETAIL_NOTE], [purchaseQty, PURCHASE_QTY_LABEL], [purchase, PURCHASE_LABEL], [profit, PROFIT_LABEL, PROFIT_NOTE],
       ...(ratios ? [...ratios.days.map(({ column, label }) => [column, label] as const), [ratios.weighted, "Сумма остатков за период"] as const,
         [ratios.average, "Средний товарный запас"] as const,
-        [ratios.coefficient, "Коэффициент оборачиваемости", "Продажи за период / средний товарный запас — отдельно по каждой единице учёта"] as const,
+        [ratios.coefficient, "Коэффициент оборачиваемости", "Продано / средний товарный запас — отдельно по каждой единице учёта"] as const,
         [ratios.periodDays, "Дней в периоде"] as const, [ratios.turnoverDays, "Дни оборота"] as const] : [])
     ];
     for (const [column, label, note] of labels) {

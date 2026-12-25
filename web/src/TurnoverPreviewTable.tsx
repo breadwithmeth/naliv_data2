@@ -9,7 +9,7 @@ import { previewExcessStockTotal, previewIdleTotals, previewMoneyTotals, preview
 import { useTurnoverPreviewViewport } from "./useTurnoverPreviewViewport";
 import { IdleBalanceCost } from "./turnover-preview/cells";
 import {
-  COST_COLUMNS, EMPTY_EXPANSION, EMPTY_FILTERS, FIXED_COLUMNS, IDLE_COST_LABEL, IDLE_PRIOR_NOTE, IDLE_PRIOR_WINDOWS,
+  COST_COLUMNS, EMPTY_EXPANSION, EMPTY_FILTERS, FIXED_COLUMNS, IDLE_COST_LABEL, IDLE_PRIOR_NOTE, IDLE_PRIOR_WINDOWS, PROFIT_COLUMNS,
   IDLE_SHARE_NOTE, IDLE_UNCERTIFIED_NOTE, INDICATORS_LABEL, PRODUCT_BLOCK_SIZE, TOTALS_SHOWN, VIRTUAL_CELL_LIMIT
 } from "./turnover-preview/constants";
 import { categoryIndex, countFilters, idleScope, percent, previewNotices, priorCount, priorShare, scopePurchase } from "./turnover-preview/helpers";
@@ -35,17 +35,18 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
   const filterId = `${tableId}-filters`;
   const totalsId = `${tableId}-totals`;
   const days = useMemo(() => turnoverStandardDates(report.params.from, report.params.to), [report.params.from, report.params.to]);
-  const columns = useMemo<GridColumn[]>(() => [
-    ...turnoverStandardColumns(showDays ? days : []).map((column, i) => ({
-      column, basis: "quantity" as const, id: `${tableId}-c${i}`,
+  const columns = useMemo<GridColumn[]>(() => {
+    const standard = turnoverStandardColumns(showDays ? days : []).map((column, i): GridColumn => ({
+      column, basis: "quantity", id: `${tableId}-c${i}`,
       label: column.kind === "day" && column.half ? `${column.label} ½` : column.label,
       key: column.kind === "day" ? `${column.date}:${column.half}` : column.kind
-    })),
-    ...COST_COLUMNS.map(column => ({
-      column, basis: "money" as const, id: `${tableId}-cost-${column.kind}`, key: `cost-${column.kind}`,
-      label: column.label, title: column.title
-    }))
-  ], [showDays, days, tableId]);
+    }));
+    const cost = (columns: typeof PROFIT_COLUMNS | typeof COST_COLUMNS) => columns.map((column): GridColumn => ({
+      column, basis: "money", id: `${tableId}-cost-${column.kind}`, key: `cost-${column.kind}`, label: column.label, title: column.title
+    }));
+    const sold = standard.find(({ column }) => column.kind === "sales")!;
+    return [sold, ...cost(PROFIT_COLUMNS), ...standard.filter(column => column !== sold), ...cost(COST_COLUMNS)];
+  }, [showDays, days, tableId]);
   const columnCount = columns.length + 1;
   const splitStores = report.params.profile !== "sample";
   const original = useMemo(() => categoryIndex(report.rows, splitStores), [report.rows, splitStores]);
@@ -336,12 +337,13 @@ export function TurnoverPreviewTable({ report: source, open = true }: { report: 
         <caption className="turnover-visually-hidden">Оборачиваемость: количество в единицах товара и стоимость в тенге</caption>
         <colgroup>
           <col className="turnover-preview-product-column" />
-          {columns.map(({ key, column }) => <col key={key} className={column.kind === "day" ? "turnover-preview-day-column" : "turnover-preview-metric-column"} />)}
+          {columns.map(({ key, column, basis }) => <col key={key} className={column.kind === "day" ? "turnover-preview-day-column"
+            : basis === "money" && column.kind !== "purchaseQty" && column.kind !== "profit" ? "turnover-preview-money-column" : "turnover-preview-metric-column"} />)}
         </colgroup>
         <thead><tr>
           <th scope="col">Номенклатура</th>
           {columns.map(({ key, label, column, id, basis, title }) => <th key={key} id={id} scope="col" title={title}
-            className={basis === "money" ? "turnover-money" : column.kind === "day" ? "turnover-preview-date" : undefined}>{label}</th>)}
+            className={basis === "money" || column.kind === "sales" ? "turnover-money" : column.kind === "day" ? "turnover-preview-date" : undefined}>{label}</th>)}
         </tr></thead>
         {index.stores.map(({ key, label, categories }) => {
           const subtotal = splitStores ? storeTotals.get(key) : undefined;

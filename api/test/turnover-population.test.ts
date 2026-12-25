@@ -391,7 +391,7 @@ test("default turnover population is filtered before daily, grouping and totals,
         assert.ok(costColumn > 0);
         const excessColumn = headers.indexOf("Излишек запаса, ₸");
         assert.ok(excessColumn > 0);
-        assert.deepEqual(headers.slice(excessColumn + 1, excessColumn + 5), ["Розничная стоимость, ₸", "Закуп, шт", "Закуп, ₸", "Рентабельность, %"]);
+        assert.deepEqual(headers.slice(itemColumn + 2, itemColumn + 7), ["Продано, шт", "Сумма продаж, ₸", "Закуплено, шт", "Сумма закупа, ₸", "Рентабельность, %"]);
         let idleTitle = 0;
         sheet.eachRow((row, number) => { if (row.getCell(1).value === "ТБД по периодам") idleTitle = number; });
         assert.ok(idleTitle > 0, "the prior-period ТБД table follows the totals grid");

@@ -110,13 +110,13 @@ export const visibleSubtotal = "Всего";
 export const emptyAmount = "—";
 export const stockCostHeader = "Средний запас, ₸";
 export const calculationCostHeader = "Себестоимость продаж, ₸";
-export const calculationQtyHeader = "Продажи за период";
+export const calculationQtyHeader = "Продано, шт";
 export const excessHeader = "Излишек запаса, ₸";
 export const notCalculated = "Не рассчитано";
-export const purchaseQtyHeader = "Закуп, шт";
-export const purchaseCostHeader = "Закуп, ₸";
+export const purchaseQtyHeader = "Закуплено, шт";
+export const purchaseCostHeader = "Сумма закупа, ₸";
 export const profitabilityHeader = "Рентабельность, %";
-export const retailHeader = "Розничная стоимость, ₸";
+export const retailHeader = "Сумма продаж, ₸";
 export const idleTableTitle = "ТБД по периодам";
 export const moneyFormat = '#,##0.00" ₸"';
 

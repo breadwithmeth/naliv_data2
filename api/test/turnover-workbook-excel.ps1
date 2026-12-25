@@ -18,13 +18,13 @@ $storeTotal = 'Итого'
 $visibleTotal = 'Всего'
 $emptyAmount = '—'
 $itemHeader = 'Номенклатура'
-$mainQty = 'Продажи за период'
+$mainQty = 'Продано, шт'
 $mainCost = 'Себестоимость продаж, ₸'
 $stockHeader = 'Средний запас, ₸'
 $excessHeader = 'Излишек запаса, ₸'
-$purchaseHeader = 'Закуп, ₸'
+$purchaseHeader = 'Сумма закупа, ₸'
 $profitHeader = 'Рентабельность, %'
-$retailHeader = 'Розничная стоимость, ₸'
+$retailHeader = 'Сумма продаж, ₸'
 $idleTitle = 'ТБД по периодам'
 $notCalculated = 'Не рассчитано'
 $noBreakSpace = [string][char]160
@@ -81,8 +81,8 @@ function Read-Layout($Sheet, [string[]]$ProductNames, [bool]$Money) {
     Assert-Equal ([bool]$layout.Purchase) (-not $Money) 'only quantity basis has the purchase columns'
     Assert-Equal ([bool]$layout.Profit) (-not $Money) 'only quantity basis has the profitability column'
     if (-not $Money) {
-        Assert-Equal $fields.ContainsKey('Закуп, шт') $true 'purchase quantity column'
-        Assert-Equal $Sheet.Cells.Item(1, $layout.Profit).Comment.Text() "(Розничная стоимость − Закуп) / Закуп × 100. Если закупа за период не было — пусто" 'profitability header note'
+        Assert-Equal $fields.ContainsKey('Закуплено, шт') $true 'purchase quantity column'
+        Assert-Equal $Sheet.Cells.Item(1, $layout.Profit).Comment.Text() "(Сумма продаж − Сумма закупа) / Сумма закупа × 100. Если закупа за период не было — пусто" 'profitability header note'
     }
     Assert-Equal ($fields.ContainsKey('Источник стоимости')) $false 'no provenance column'
     Assert-Equal $Sheet.Cells.Item(1, $width).Value2 $null 'sortable ID has no public heading'
@@ -350,7 +350,7 @@ function Assert-GridRow($Layout, [int]$Row) {
     Assert-Equal $line.Hidden $false "$context visible"
     Assert-Equal $line.RowHeight 15 "$context exactly one line"
     $metrics = @($Layout.TotalStock, $Layout.TotalCost, $Layout.TotalExcess, $Layout.UnitQuantity)
-    if (-not $Layout.Money) { $metrics += @($Layout.TotalPurchase, $Layout.TotalProfit, $Layout.TotalRetail, $Layout.Fields['Коэффициент оборачиваемости'], $Layout.Fields['Дни оборота'], $Layout.Fields['Средний товарный запас'], $Layout.Fields['Закуп, шт']) }
+    if (-not $Layout.Money) { $metrics += @($Layout.TotalPurchase, $Layout.TotalProfit, $Layout.TotalRetail, $Layout.Fields['Коэффициент оборачиваемости'], $Layout.Fields['Дни оборота'], $Layout.Fields['Средний товарный запас'], $Layout.Fields['Закуплено, шт']) }
     foreach ($col in @($Layout.Store, $Layout.Category, $Layout.Idle) + $metrics) {
         if (-not $col) { continue }
         $cell = $Layout.Sheet.Cells.Item($Row, $col)
@@ -444,7 +444,7 @@ function Assert-VisibleTotals($Layout) {
             $cell = { param($label) $sheet.Cells.Item($unit.Value, $fields[$label]).Value2 }
             $rows = @($members | Where-Object { $sheet.Cells.Item($_, $Layout.Unit).Value2 -ceq $unit.Key })
             if (-not $rows.Count) {
-                foreach ($label in 'Сумма остатков за период', 'Средний товарный запас', 'Коэффициент оборачиваемости', 'Дни оборота', 'Закуп, шт') {
+                foreach ($label in 'Сумма остатков за период', 'Средний товарный запас', 'Коэффициент оборачиваемости', 'Дни оборота', 'Закуплено, шт') {
                     Assert-Equal (& $cell $label) $emptyAmount "$context $label without products"
                 }
                 continue

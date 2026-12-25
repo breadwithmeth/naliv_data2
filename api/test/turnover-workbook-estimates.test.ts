@@ -155,7 +155,7 @@ test("standard exports retain signed estimated sales but omit estimate markers f
       assert.equal(cached(productCell(product, calculationQtyHeader)), 12);
       assertExcess(productCell(product, excessHeader), 200);
       assert.equal(productCell(namedRow(sheet, "Неизвестная себестоимость"), excessHeader).value, "n/a");
-      assertBodyFilter(sheet, headerColumn(sheet, profitabilityHeader), namedRow(sheet, "Бухгалтерская себестоимость").number);
+      assertBodyFilter(sheet, headerColumn(sheet, excessHeader), namedRow(sheet, "Бухгалтерская себестоимость").number);
     }
   }
 });
@@ -276,7 +276,7 @@ test("standard outline hides one chronological quantity group at 2, 3 and 366 da
     const bytes = await workbookBytes(report, `turnover-end-outline-${dayCount}.xlsx`);
     const zip = await JSZip.loadAsync(bytes);
     const main = await zip.file("xl/worksheets/sheet1.xml")!.async("string");
-    const detailsEnd = 3 + dayCount + 2;
+    const detailsEnd = 8 + dayCount + 2;
     assert.match(main, /<outlinePr\b[^>]*summaryRight="1"/);
     assert.match(main, /<sheetFormatPr\b[^>]*outlineLevelCol="1"/);
     assert.match(main, /<pane\b[^>]*xSplit="2"[^>]*ySplit="1"[^>]*state="frozen"/);
@@ -284,7 +284,7 @@ test("standard outline hides one chronological quantity group at 2, 3 and 366 da
     const column = (i: number) => columns.find(col => col.includes(`min="${i}"`));
     const hidden = columns.filter(col => col.includes('hidden="1"') && Number(/min="(\d+)"/.exec(col)![1]) <= detailsEnd);
     assert.equal(hidden.length, 1);
-    assert.match(hidden[0]!, new RegExp(`min="4" max="${detailsEnd}"[^>]*outlineLevel="1"`));
+    assert.match(hidden[0]!, new RegExp(`min="9" max="${detailsEnd}"[^>]*outlineLevel="1"`));
     assert.doesNotMatch(hidden[0]!, /collapsed=/);
     const collapsed = columns.filter(col => col.includes('collapsed="1"'));
     assert.deepEqual(collapsed, [column(detailsEnd + 1)]);
@@ -298,9 +298,9 @@ test("standard outline hides one chronological quantity group at 2, 3 and 366 da
     assert.equal(product.getCell(detailsEnd + 2).result, 10);
     assert.equal(product.getCell(detailsEnd + 3).result, 1.2);
     assert.equal(product.getCell(detailsEnd + 4).value, dayCount);
-    const range = `E${product.number}:${mainSheet.getColumn(detailsEnd - 1).letter}${product.number}`;
+    const range = `J${product.number}:${mainSheet.getColumn(detailsEnd - 1).letter}${product.number}`;
     assert.match(product.getCell(detailsEnd + 1).formula!, new RegExp(`COUNT\\(${range}\\)=${dayCount},SUMIF\\(${range},">0"\\)`));
-    assert.match(product.getCell(detailsEnd + 2).formula!, new RegExp(`COUNTIF\\(${range},">0"\\)-IF\\(E`));
+    assert.match(product.getCell(detailsEnd + 2).formula!, new RegExp(`COUNTIF\\(${range},">0"\\)-IF\\(J`));
     for (const col of [detailsEnd + 1, detailsEnd + 2]) {
       const cell = product.getCell(col);
       const formula = cell.formula!;
@@ -308,7 +308,7 @@ test("standard outline hides one chronological quantity group at 2, 3 and 366 da
       assert.doesNotMatch(formula, /SUMPRODUCT|MOD\(COLUMN/);
       assert.doesNotMatch(main, /<f t="array"/);
     }
-    assertBodyFilter(mainSheet, detailsEnd + 13, product.number);
+    assertBodyFilter(mainSheet, detailsEnd + 8, product.number);
   }
 });
 
@@ -334,7 +334,7 @@ test("quantity turnover is independent of valuation and partial sales cost never
   const main = standardSheet(await load(report, "turnover-end-recalculate.xlsx"));
   for (const product of report.rows) {
     const calc = namedRow(main, product.name);
-    assert.deepEqual([9, 10, 11, 13, 14].map(col => cached(calc.getCell(col))), [40, 20, 2, 40, 1.5]);
+    assert.deepEqual([14, 15, 16, 4, 18].map(col => cached(calc.getCell(col))), [40, 20, 2, 40, 1.5]);
   }
   assertBodyFilter(main, 21, namedRow(main, noCost.name).number);
   const valuedProduct = namedRow(main, complete.name);
@@ -356,7 +356,7 @@ test("quantity turnover is independent of valuation and partial sales cost never
   const body = main.getRows(2, filterEnd(main) - 1)!;
   for (const amount of [100, 300, 500, 900, 1234]) {
     assert.ok(body.every(candidate => !((candidate.values as ExcelJS.CellValue[])
-      .slice(1, 15).includes(amount))), "stock and turnover body columns remain quantity-only");
+      .slice(9, 19).includes(amount))), "stock and turnover body columns remain quantity-only");
   }
 
   Object.assign(report.params, { mode: "money", includeIncomplete: true });
@@ -379,8 +379,8 @@ test("standard workbook keeps confirmed idle stock without inventing turnover da
   product.daily = product.daily.map(day => ({ ...day, stockCost: null, salesQty: 0, salesCost: 0, revenue: 0 }));
   const sheet = standardSheet(await load(report));
   const data = namedRow(sheet, product.name);
-  assert.equal(data.getCell(14).value, "Без движения");
-  assert.equal(data.getCell(10).result, 15);
+  assert.equal(data.getCell(18).value, "Без движения");
+  assert.equal(data.getCell(15).result, 15);
   assert.deepEqual([calculationQtyHeader, calculationCostHeader].map(label => cached(productCell(data, label))), [0, 0]);
   assert.equal(productCell(data, excessHeader).value, null, "idle stock without closing valuation has no excess");
   assertExcess(totalsGrid(sheet).grand.excess, notCalculated);
@@ -388,6 +388,6 @@ test("standard workbook keeps confirmed idle stock without inventing turnover da
   report.rows = [{ ...product, averageCost: 150, closingCost: 200, turnoverCost: 0,
     daily: row.daily.map(day => ({ ...day, salesQty: 0, salesCost: 0 })) }];
   const priced = namedRow(standardSheet(await load(report)), product.name);
-  assert.equal(priced.getCell(14).value, "Без движения", "quantity days retain their idle label");
+  assert.equal(priced.getCell(18).value, "Без движения", "quantity days retain their idle label");
   assertExcess(productCell(priced, excessHeader), 200);
 });

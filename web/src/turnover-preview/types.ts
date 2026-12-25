@@ -3,12 +3,12 @@ import type { TurnoverStandardColumn, TurnoverStandardMetrics } from "../../../a
 import type {
   ExcessStockAmount, IdleTotals, IdleWindowKey, IdleWindowTotals, PreviewMoney, ProfitabilityTotal, PurchaseTotals, RevenueTotal
 } from "../../../api/src/services/turnover-scope-totals";
-import type { COST_COLUMNS } from "./constants";
+import type { COST_COLUMNS, PROFIT_COLUMNS } from "./constants";
 
 export type StandardMetrics = TurnoverStandardMetrics & Pick<TurnoverPreviewRow, "idleStock" | "stockCostEstimated">
   & Pick<PreviewMoney, "partialStockCost" | "partialSalesCost">;
 export type DisplayTotal = StandardMetrics & { unit: string | null; daily: readonly { unitKey?: string; date: string; quantity: number | null; stockCost: number | null }[] };
-export type GridColumn = { column: TurnoverStandardColumn | typeof COST_COLUMNS[number]; basis: "money" | "quantity"; label: string; key: string; id: string; title?: string };
+export type GridColumn = { column: TurnoverStandardColumn | typeof PROFIT_COLUMNS[number] | typeof COST_COLUMNS[number]; basis: "money" | "quantity"; label: string; key: string; id: string; title?: string };
 /** What the retail and purchase cells of one table row show. `total` rows print an unknown value as «—»; product rows leave it blank. */
 export type PurchaseCells = {
   revenue: string | null; revenuePartial?: boolean;

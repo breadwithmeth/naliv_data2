@@ -99,8 +99,8 @@ test("same-named stores retain independent subtotals and accessible cell headers
   }));
   const { dialog } = await view(t, data);
   const sectionSequence = () => dialog.locator("tbody tr").evaluateAll(rows => rows.map(row => {
-    if (row.matches(".turnover-quantity-total")) return row.querySelectorAll("td")[4].textContent;
-    if (row.matches(".turnover-money-total")) return `₸ ${row.querySelectorAll("td.turnover-money")[1].textContent}`;
+    if (row.matches(".turnover-quantity-total")) return row.querySelectorAll("td")[0].textContent;
+    if (row.matches(".turnover-money-total")) return `₸ ${row.querySelectorAll("td.turnover-money")[5].textContent}`;
     return row.getAttribute("data-turnover-boundary") ?? row.querySelector("th")?.firstChild?.textContent;
   }));
   await collapseAll(dialog).click();
@@ -112,8 +112,8 @@ test("same-named stores retain independent subtotals and accessible cell headers
   const item = data.rows[1];
   const product = productRow(dialog, 0);
   for (const [metric, label] of [
-    [product.locator("td").nth(4), "Продажи за период"],
-    [product.locator("td.turnover-money").nth(1), "Себестоимость продаж, ₸"]
+    [product.locator("td").nth(0), "Продано, шт"],
+    [product.locator("td.turnover-money").nth(5), "Себестоимость продаж, ₸"]
   ] as const) {
     const headerText = await metric.evaluate(cell => (cell.getAttribute("headers") ?? "").split(/\s+/).map(id => {
       const header = document.getElementById(id);

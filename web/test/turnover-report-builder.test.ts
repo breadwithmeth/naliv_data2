@@ -232,8 +232,8 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   const money = financialTotal(footer);
   const total = await quantityCells(quantity);
   const financial = await moneyCells(money);
-  assert.deepEqual(total.slice(-4, -2), ["31", "125 030"]);
-  assert.deepEqual(financial, ["100", "280 123,25", "0", "2 000 000", "", "1 000 000", "100,00 %"]);
+  assert.deepEqual([total[0], total.at(-2)], ["125 030", "31"]);
+  assert.deepEqual(financial, ["2 000 000", "", "1 000 000", "100,00 %", "100", "280 123,25", "0"]);
   const counted = new Set<string>();
   for (const block of await blocks.all()) {
     const blockStart = Number(await block.getAttribute("data-turnover-block"));
@@ -264,11 +264,12 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
     await item.waitFor({ state: "attached" });
     await scrollToRow(dialog, item, 0.6);
     const observed = await cells(item);
-    assert.equal(observed[0], String(10 + index % 7));
-    assert.equal(observed[32], String(40 + index % 7));
-    assert.deepEqual(observed.slice(-13), [
-      String(30 * (25 + index % 7)), String(20 + index % 5), "2,5", "31", String(salesAt(index)), "1,2",
-      String(200 + index % 11), String(250 + index % 13), "0", "400", "4", "200", "100,00 %"
+    assert.equal(observed[5], String(10 + index % 7));
+    assert.equal(observed[37], String(40 + index % 7));
+    assert.deepEqual(observed.slice(0, 5), [String(salesAt(index)), "400", "4", "200", "100,00 %"]);
+    assert.deepEqual(observed.slice(-8), [
+      String(30 * (25 + index % 7)), String(20 + index % 5), "2,5", "31", "1,2",
+      String(200 + index % 11), String(250 + index % 13), "0"
     ]);
     assert.equal(await dialog.locator(".turnover-preview-product").filter({ hasText: expected[index].name }).count(), 1);
   }
@@ -277,8 +278,8 @@ test("5,000 unique SKUs × 31 days have contiguous data in a bounded DOM from st
   assert.equal(await dialog.locator("thead .turnover-preview-date").count(), 0);
   const firstProduct = blocks.first().locator(".turnover-preview-product").first();
   await firstProduct.waitFor({ state: "attached" });
-  assert.deepEqual(await cells(firstProduct.locator("..")), ["750", "20", "2,5", "31", "25", "1,2", "200", "250", "0", "400", "4", "200", "100,00 %"]);
-  assert.deepEqual(await quantityCells(quantity), total.slice(-7));
+  assert.deepEqual(await cells(firstProduct.locator("..")), ["25", "400", "4", "200", "100,00 %", "750", "20", "2,5", "31", "1,2", "200", "250", "0"]);
+  assert.deepEqual(await quantityCells(quantity), [...total.slice(0, 2), ...total.slice(-5)]);
   assert.deepEqual(await moneyCells(money), financial);
   assert.equal(previews.count, 1);
 });

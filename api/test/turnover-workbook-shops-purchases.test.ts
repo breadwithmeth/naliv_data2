@@ -9,6 +9,7 @@ import {
   load,
   sheetValues,
   namedRow,
+  calculationQtyHeader,
   headerColumn,
   cached,
   filterEnd,
@@ -41,7 +42,8 @@ test("standard shops freeze context and hide only the contiguous daily columns i
     assert.equal(sheet.views[0]?.state, "frozen");
     assert.equal(sheet.views[0]?.xSplit, 3);
     assert.equal(sheet.views[0]?.ySplit, 1);
-    for (let col = 1; col <= (mode === "money" ? 15 : 18); col++) assert.equal(sheet.getColumn(col).hidden, col >= 5 && col <= 9);
+    for (let col = 1; col <= (mode === "money" ? 15 : 18); col++) assert.equal(sheet.getColumn(col).hidden,
+      mode === "money" ? col >= 5 && col <= 9 : col >= 10 && col <= 14);
   }
 });
 
@@ -64,7 +66,7 @@ test("standard sheet retains server group order rather than sorting product name
   sheet.eachRow(r => { if (products.has(String(r.getCell(3).value))) dataRows.push(r.number); });
   assert.equal(dataRows.length, 104);
   assert.deepEqual(dataRows.map(n => sheet.getCell(`C${n}`).value), report.rows.map(product => product.name));
-  assert.deepEqual(dataRows.map(n => cached(sheet.getCell(`N${n}`))), Array.from({ length: 104 }, (_, i) => i + 1));
+  assert.deepEqual(dataRows.map(n => cached(sheet.getCell(`E${n}`))), Array.from({ length: 104 }, (_, i) => i + 1));
 });
 
 test("standard stock formulas retain signed endpoints and count only in-stock days", async () => {
@@ -75,9 +77,9 @@ test("standard stock formulas retain signed endpoints and count only in-stock da
     turnoverQty: 0.6, turnoverCost: 0.6, turnoverQtyDays: 5, turnoverCostDays: 5 }];
   const [sheet] = (await load(report, "turnover-end-availability-formulas.xlsx")).worksheets;
   const product = namedRow(sheet, row.name);
-  assert.deepEqual([4, 8].map(col => product.getCell(col).value), [0, -4]);
-  assert.deepEqual([5, 7, 9, 10, 14].map(col => product.getCell(col).result), [0, -2, 20, 20, 5]);
-  assert.equal(product.getCell("L").value, 3);
+  assert.deepEqual([9, 13].map(col => product.getCell(col).value), [0, -4]);
+  assert.deepEqual([10, 12, 14, 15, 18].map(col => product.getCell(col).result), [0, -2, 20, 20, 5]);
+  assert.equal(product.getCell("Q").value, 3);
 });
 
 test("known zero stock and signed costs stay numeric while unavailable ratios remain recalculable", async () => {
@@ -89,10 +91,10 @@ test("known zero stock and signed costs stay numeric while unavailable ratios re
   }];
   const main = standardSheet(await load(report));
   const product = namedRow(main, row.name);
-  assert.deepEqual([9, 10, 11, 13, 14].map(col => cached(product.getCell(col))), [0, 0, "n/a", 12, "n/a"]);
+  assert.deepEqual([14, 15, 16, 4, 18].map(col => cached(product.getCell(col))), [0, 0, "n/a", 12, "n/a"]);
   assert.equal(cached(productCell(product, calculationCostHeader)), -15);
-  assert.match(product.getCell(11).formula!, new RegExp(`M${product.number}>=0,J${product.number}>0`));
-  assert.match(product.getCell(14).formula!, new RegExp(`ISNUMBER\\(K${product.number}\\),K${product.number}>0`));
+  assert.match(product.getCell(16).formula!, new RegExp(`D${product.number}>=0,O${product.number}>0`));
+  assert.match(product.getCell(18).formula!, new RegExp(`ISNUMBER\\(P${product.number}\\),P${product.number}>0`));
 });
 
 const profitFormat = '0.00"%"';
@@ -130,9 +132,12 @@ test("standard products show purchase and a profitability formula that is blank 
   const sheet = standardSheet(await load(report));
   const cell = (name: string, header: string) => productCell(namedRow(sheet, name), header);
   const order = (sheet.getRow(1).values as ExcelJS.CellValue[]).slice(1, 22);
-  assert.deepEqual(order.slice(-7), [stockCostHeader, calculationCostHeader, excessHeader, retailHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader]);
+  const unit = order.indexOf("Ед. учёта");
+  assert.deepEqual(order.slice(unit + 1, unit + 6), [calculationQtyHeader, retailHeader, purchaseQtyHeader, purchaseCostHeader, profitabilityHeader],
+    "everything the profitability needs stands together, right after the product");
+  assert.deepEqual(order.slice(-3), [stockCostHeader, calculationCostHeader, excessHeader]);
   assert.match(JSON.stringify(sheet.getRow(1).getCell(headerColumn(sheet, profitabilityHeader)).note) ?? "",
-    /\(Розничная стоимость − Закуп\) \/ Закуп × 100\. Если закупа за период не было — пусто/u);
+    /\(Сумма продаж − Сумма закупа\) \/ Сумма закупа × 100\. Если закупа за период не было — пусто/u);
 
   const profit = cell("Прибыль", profitabilityHeader);
   assert.equal(profit.type, ExcelJS.ValueType.Formula);

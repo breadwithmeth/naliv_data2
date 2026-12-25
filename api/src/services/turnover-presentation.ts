@@ -60,9 +60,14 @@ export function compareTurnoverPresentationRows(a: PresentationRow, b: Presentat
 }
 
 export const TURNOVER_IDLE_LABEL = "Без движения";
-export const RETAIL_LABEL = "Розничная стоимость, ₸";
+/** Everything the profitability is calculated from stands in one block, in this order. */
+export const SOLD_LABEL = "Продано, шт";
+export const RETAIL_LABEL = "Сумма продаж, ₸";
+export const PURCHASE_QTY_LABEL = "Закуплено, шт";
+export const PURCHASE_LABEL = "Сумма закупа, ₸";
+export const PROFIT_LABEL = "Рентабельность, %";
 export const RETAIL_NOTE = "Проданный за период товар по розничным ценам продажи за вычетом возвратов покупателей";
-export const PROFIT_NOTE = "(Розничная стоимость − Закуп) / Закуп × 100. Если закупа за период не было — пусто";
+export const PROFIT_NOTE = "(Сумма продаж − Сумма закупа) / Сумма закупа × 100. Если закупа за период не было — пусто";
 
 export type TurnoverStandardColumn =
   | { kind: "day"; date: string; index: number; half: boolean; label: string }
@@ -88,7 +93,7 @@ export function turnoverStandardColumns(days: readonly string[]): TurnoverStanda
   for (const [kind, label] of [
     ["weighted", "Сумма остатков за период"], ["average", "Средний товарный запас"],
     ["coefficient", "Коэффициент оборачиваемости"], ["periodDays", "Дней в периоде"],
-    ["sales", "Продажи за период"], ["turnoverDays", "Дни оборота"]
+    ["sales", SOLD_LABEL], ["turnoverDays", "Дни оборота"]
   ] as const) {
     columns.push({ kind, label });
   }

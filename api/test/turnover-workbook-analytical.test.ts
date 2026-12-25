@@ -77,13 +77,13 @@ test("coefficient bands cover ordinary coefficients without coloring turnover da
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(bytes);
     const main = workbook.worksheets[0];
-    const columns = profile === "sample" ? [[11, 14]] : [[14, 15], [21, 22]];
+    const columns = profile === "sample" ? [[16, 18]] : [[14, 15], [21, 22]];
     const products = profile === "sample" ? values.map((_, i) => namedRow(main, `Item ${i}`)) : values.map((_, i) => main.getRow(5 + i));
     const first = products[0].number;
     const colors = [undefined, "FFFEE2E2", "FFFEE2E2", "FFFEE2E2", "FFFEE2E2", "FFFFEDD5", "FFFFEDD5", "FFDCFCE7", "FFDCFCE7"];
     const zip = await JSZip.loadAsync(bytes);
     const xml = await zip.file(`xl/worksheets/sheet${main.id}.xml`)!.async("string");
-    if (profile === "sample") assert.match(String(main.getCell("K1").note), /Плохо .* Средне .* Хорошо/);
+    if (profile === "sample") assert.match(String(main.getCell("P1").note), /Плохо .* Средне .* Хорошо/);
     if (profile === "sample") {
       const excessColumn = headerColumn(main, excessHeader);
       const excessLetter = main.getColumn(excessColumn).letter;
@@ -231,7 +231,7 @@ test("standard store totals include only exported products and honor incomplete 
   assert.equal(cached(totalsGrid(main).grand.quantities[0]), "12");
   report.params.includeIncomplete = true;
   const complete = standardSheet(await load(report));
-  assert.equal(namedRow(complete, "Без коэффициента").getCell(15).result, "n/a");
+  assert.equal(namedRow(complete, "Без коэффициента").getCell(19).result, "n/a");
   assert.equal(cached(totalsGrid(complete).grand.quantities[0]), "24");
 });
 
@@ -333,17 +333,17 @@ test("opt-in sample formulas retain original unavailable guards and cached finan
     daily: row.daily.map(day => ({ ...day, quantity: null, stockCost: null, salesQty: null, salesCost: null })) });
   const sheet = standardSheet(await load(report, "turnover-end-unavailable-formulas.xlsx"));
   const unknown = namedRow(sheet, "Unavailable financial row");
-  assert.equal(unknown.getCell(4).value, null);
-  assert.equal(unknown.getCell(5).result ?? "", "", "a blank endpoint is not a numeric half-zero");
-  assert.match(unknown.getCell(5).formula!, new RegExp(`ISNUMBER\\(D${unknown.number}\\)`));
-  for (const col of [9, 10, 11, 13, 14]) assert.equal(cached(unknown.getCell(col)), "n/a");
+  assert.equal(unknown.getCell(9).value, null);
+  assert.equal(unknown.getCell(10).result ?? "", "", "a blank endpoint is not a numeric half-zero");
+  assert.match(unknown.getCell(10).formula!, new RegExp(`ISNUMBER\\(I${unknown.number}\\)`));
+  for (const col of [14, 15, 16, 4, 18]) assert.equal(cached(unknown.getCell(col)), "n/a");
   assert.equal(cached(productCell(unknown, calculationCostHeader)), "n/a");
   const ordinary = namedRow(sheet, row.name);
   const n = ordinary.number;
-  assert.match(ordinary.getCell(11).formula!, new RegExp(`ISNUMBER\\(M${n}\\),ISNUMBER\\(J${n}\\),M${n}>=0,J${n}>0`));
-  assert.match(ordinary.getCell(14).formula!, new RegExp(`ISNUMBER\\(K${n}\\),K${n}>0`));
-  assert.equal(ordinary.getCell(11).result, 0.8);
-  assert.equal(ordinary.getCell(14).result, 3.75);
+  assert.match(ordinary.getCell(16).formula!, new RegExp(`ISNUMBER\\(D${n}\\),ISNUMBER\\(O${n}\\),D${n}>=0,O${n}>0`));
+  assert.match(ordinary.getCell(18).formula!, new RegExp(`ISNUMBER\\(P${n}\\),P${n}>0`));
+  assert.equal(ordinary.getCell(16).result, 0.8);
+  assert.equal(ordinary.getCell(18).result, 3.75);
 });
 
 test("standard products keep quantity and cost on the same row without renaming homonyms", async () => {
@@ -377,7 +377,7 @@ test("standard products keep quantity and cost on the same row without renaming 
     assert.deepEqual((product.values as ExcelJS.CellValue[]).slice(1, 5),
       ["Одинаковый магазин", "Пиво", "=Один товар", "л"]);
     assert.equal(cached(productCell(product, calculationCostHeader)), quantity * 10);
-    assert.deepEqual([10, 12, 14, 15].map(col => cached(product.getCell(col))),
+    assert.deepEqual([15, 17, 5, 19].map(col => cached(product.getCell(col))),
       [30, quantity / 15, quantity, 45 / quantity]);
   }
   const { totals, grand } = totalsGrid(sheet);
@@ -421,7 +421,7 @@ test("standard grid keeps keyed and unknown groups separate without store scopes
     assert.equal(sums.filter(total => total.label === "Без группы").length, 3);
     assert.equal(sums.filter(total => total.label === storeSubtotal).length, profile === "sample" ? 0 : 2);
     assert.equal(values.includes("g1"), false);
-    const coefficient = namedRow(sheet, "В").getCell(profile === "summary" ? 12 : 11);
+    const coefficient = namedRow(sheet, "В").getCell(profile === "summary" ? 17 : 16);
     assert.equal(coefficient.result, "n/a");
     assert.equal((coefficient.fill as ExcelJS.FillPattern)?.fgColor?.argb, undefined);
     report.rows = [];
