@@ -83,18 +83,22 @@ function verifiedStart({ source, intervals }: CoverageSource): string | null {
   return run && run.from <= source.floor && run.to > source.floor ? run.from : null;
 }
 
+/** First day from which both retail reports and cheques are verified up to their horizon, or null while either is not. */
+function verifiedLiveFrom(state: ReloadReadinessState): string | null {
+  const starts = RETAIL_KEYS.map(key => {
+    const source = state.coverageSources.find(value => value.source.key === key);
+    return source && !source.source.unavailable ? verifiedStart(source) : null;
+  });
+  return starts.some(start => start === null) ? null : starts.sort().at(-1)!;
+}
+
 /**
  * Adds the legacy period to the retail, cheque and supplier receipt horizons. Those days are complete copies but were
  * not compared with 1C line by line: consumers must show `legacyHistory` next to figures that include them.
  */
 export function withLegacyHistory(state: ReloadReadinessState, from: string | null): HistoryReadiness {
-  const starts = RETAIL_KEYS.map(key => {
-    const source = state.coverageSources.find(value => value.source.key === key);
-    return source && !source.source.unavailable ? verifiedStart(source) : null;
-  });
-  if (!from || starts.some(start => start === null)) return state;
-  const liveFrom = starts.sort().at(-1)!;
-  if (from >= liveFrom) return state;
+  const liveFrom = verifiedLiveFrom(state);
+  if (!from || !liveFrom || from >= liveFrom) return state;
   const legacy = { from, to: liveFrom };
   return {
     ...state, binding: `${state.binding}:legacy:${from}:${liveFrom}`, legacyHistory: { from, liveFrom },
@@ -123,7 +127,9 @@ async function legacyStart(db: Pick<Executor, "$queryRaw">): Promise<string | nu
 
 /** Reload readiness of the reports that can read the legacy period: turnover and marketing. */
 export async function readHistoryReadiness(db: Executor = prisma): Promise<HistoryReadiness> {
-  return withLegacyHistory(await readReloadReadiness(db), await legacyStart(db));
+  const state = await readReloadReadiness(db);
+  // Without verified live days the legacy period cannot be attached, so its tables are not read at all.
+  return verifiedLiveFrom(state) ? withLegacyHistory(state, await legacyStart(db)) : state;
 }
 export const getHistoryReadiness: () => Promise<HistoryReadiness> = createReloadReadinessReader(readHistoryReadiness);
 
