@@ -8,7 +8,7 @@ import { derivedPlan, type DerivedPlan } from "./derived.js";
 import { MARKSA_COLUMN, normativeColumn, purchasePlan, type ItemPrices, type PurchasePlan } from "./purchase.js";
 import { yearPlans, type YearPlan } from "./year.js";
 import { catalogEntries, monthlyChecks, monthlyPieces, monthlyTotals, normativeFlags, normatives, orderChecks, orderDays, salesLines, soldItems, storePrices, storeNames, type DateRange, type SaleRow } from "./source.js";
-import { hallReport, type HallReport } from "./hall.js";
+import { splitReport, type SplitReport } from "./split.js";
 import { groupStores } from "./stores.js";
 import { buildGroupTree, NO_GROUP, topGroup, type GroupNode } from "./tree.js";
 
@@ -91,8 +91,8 @@ export type SalesPlanReport = {
   checksPlan: NamedPlan | null;
   /** Receipts of customer orders. They are store receipts, so this plan is part of the store plans, not an addition. Null until loaded from 1C. */
   callCenter: { through: string | null; years: SalesPlanReport["lfl"]; plan: NamedPlan; /** Orders brought by delivery aggregators, part of the window sum. */ aggregatorShare: number } | null;
-  /** The stores without the call center: store plan and fact less those of `callCenter`. */
-  hall: HallReport | null;
+  /** Separate plans, facts and day schedules of the call center and of the stores without it; together they are the store plans. */
+  split: SplitReport | null;
   /** Days whose sold pieces split the group plans between items, inclusive. */
   purchasePeriod: { from: string; to: string };
   totalsByDay: { date: string; plan: number; actual: number | null }[];
@@ -345,32 +345,31 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     });
     return { ...plan, stores: rows, plan: sum(rows.map((r) => r.plan ?? 0)) };
   };
+  const orderDates = (orderCheckRows ?? []).map((r) => r.day).sort(), firstDay = orderDates[0] ?? "";
+  // Orders start in the middle of January 2025: an incomplete first month is left out, or it would show a false growth.
+  const partial = Number(firstDay.slice(8)) > 1 ? firstDay.slice(0, 7) : null;
   const callCenter = (): SalesPlanReport["callCenter"] => {
     const rows = orderCheckRows ?? [];
     if (!rows.length) return null;
-    const days = rows.map((r) => r.day).sort(), firstDay = days[0]!;
-    // Orders start in the middle of January 2025: an incomplete first month is left out, or it would show a false growth.
-    const partial = Number(firstDay.slice(8)) > 1 ? firstDay.slice(0, 7) : null;
     const monthsOf = (pick: (row: (typeof rows)[number]) => number) => rows.filter((row) => !partial || !row.day.startsWith(partial)).map((row) => ({ store: row.store, month: row.day.slice(0, 7), value: pick(row) }));
     const amounts = byStore(monthsOf((r) => r.amount));
     const inWindow = (orderRows ?? []).filter((r) => windowMonths.includes(r.day.slice(0, 7)));
     const fact = byStore(rows.filter((r) => factThrough && r.day.startsWith(month) && r.day <= factThrough).map((r) => ({ store: r.store, month, value: r.amount })));
     const windowAmount = sum(inWindow.map((r) => r.amount));
     return {
-      through: days.at(-1) ?? null,
+      through: orderDates.at(-1) ?? null,
       years: yearTables(lflYears(amounts, through, Number(firstDay.slice(0, 4))), byStore(monthsOf((r) => r.checks)))
         .map((y) => partial && y.year === Number(partial.slice(0, 4)) + 1 ? { ...y, totalGrowth: null } : y),
       plan: withManual(derive(amounts, query.growth, fact)), aggregatorShare: windowAmount > 0 ? sum(inWindow.filter((r) => r.aggregator).map((r) => r.amount)) / windowAmount : 0
     };
   };
   const calls = callCenter();
-  const callSales = new Map<string, Map<number, number>>(); // store -> day of the planned month -> receipts of orders
-  for (const row of orderCheckRows ?? []) {
-    if (!row.day.startsWith(month)) continue;
-    const key = storeGroups.get(row.store)?.key ?? row.store, day = Number(row.day.slice(8, 10)), at = callSales.get(key) ?? new Map<number, number>(); callSales.set(key, at);
-    at.set(day, (at.get(day) ?? 0) + row.amount);
-  }
-  const hall = calls && hallReport(stores, new Map(calls.plan.stores.map((s) => [s.key, s.plan ?? 0])), callSales);
+  const split = calls && splitReport({
+    stores, callPlans: new Map(calls.plan.stores.map((s) => [s.key, s.plan ?? 0])), baseMonth, baseMonths: baseMonths.filter((m) => m !== partial),
+    orders: (orderCheckRows ?? []).map((row) => ({ ...row, store: storeGroups.get(row.store)?.key ?? row.store }))
+  });
+  // The call center has its own schedule, so its plan to date comes from it.
+  if (calls && split) for (const row of calls.plan.stores) if (row.plan !== null) row.planToDate = split.stores.find((s) => s.key === row.key)!.calls.planToDate;
   const { stores: shares, ...networkFields } = network;
   return {
     month, daysInMonth, baseMonths, groupPeriod, factThrough,
@@ -378,6 +377,6 @@ export async function getSalesPlan(query: SalesPlanQuery): Promise<SalesPlanRepo
     newStoreCoefficient,
     lfl: yearTables(lfl, query.details ? pieces : null),
     checks: !query.details ? null : checksYears(checks, through).map((y) => ({ ...y, actual: named(y.actual), workbook: named(y.workbook) })),
-    checksPlan, callCenter: calls, hall, purchasePeriod, totalsByDay, stores: stores.map(withPurchase)
+    checksPlan, callCenter: calls, split, purchasePeriod, totalsByDay, stores: stores.map(withPurchase)
   };
 }

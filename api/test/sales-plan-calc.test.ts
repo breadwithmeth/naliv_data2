@@ -6,7 +6,7 @@ import { lflYears, networkPlan, planWindow } from "../src/services/sales-plan/ne
 import { buildGroupTree, type CatalogEntry } from "../src/services/sales-plan/tree.js";
 import { checksYears } from "../src/services/sales-plan/checks.js";
 import { networkCoefficient, newStorePlans } from "../src/services/sales-plan/new-stores.js";
-import { hallReport } from "../src/services/sales-plan/hall.js";
+import { splitReport } from "../src/services/sales-plan/split.js";
 import { derivedPlan } from "../src/services/sales-plan/derived.js";
 import { yearPlans } from "../src/services/sales-plan/year.js";
 import { orderDaysOf } from "../src/services/sales-plan/order-days.js";
@@ -253,11 +253,20 @@ test("a new store is planned from the previous month and the coefficient", () =>
   assert.ok(finished.plan !== null && !finished.projected && Math.abs(finished.plan - 330) < 1e-9);
 });
 
-test("plan and fact without the call center: orders leave both sides", () => {
-  const day = (n: number, plan: number, actual: number | null) => ({ date: `2026-12-0${n}`, day: n, plan, actual });
-  const hall = hallReport([{ key: "a", name: "A", plan: 100, days: [day(1, 40, 50), day(2, 60, null)] }, { key: "none", name: "B", plan: 0, days: [day(1, 0, 10), day(2, 0, null)] }],
-    new Map([["a", 25]]), new Map([["a", new Map([[1, 20]])]]));
-  assert.deepEqual(hall.stores[0], { key: "a", name: "A", plan: 100, callPlan: 25, hallPlan: 75, planToDate: 30, actual: 30, callActual: 20 });
-  assert.deepEqual([hall.stores[1]!.hallPlan, hall.stores[1]!.actual], [0, 10]);
-  assert.deepEqual(hall.days, [{ date: "2026-12-01", plan: 30, actual: 40 }, { date: "2026-12-02", plan: 45, actual: null }]);
+test("the store plan splits into the call center and the points on every day", () => {
+  // Thirty days of 10; orders of the base month fell 50% / 30% / 20% into the ten-day periods.
+  const days = Array.from({ length: 30 }, (_, i) => ({ day: i + 1, date: `2026-11-${String(i + 1).padStart(2, "0")}`, plan: 10, actual: i < 2 ? 12 : null }));
+  const orders = [["2025-11-01", 50], ["2025-11-15", 30], ["2025-11-30", 20], ["2026-11-01", 5]].map(([day, amount]) => ({ store: "a", day: day as string, amount: amount as number }));
+  const store = (key: string, isNew: boolean) => ({ key, name: key, isNew, plan: 300, baseSales: 250, days });
+  const split = splitReport({ stores: [store("a", false), store("new", true), store("none", false)], callPlans: new Map([["a", 100], ["new", 250]]), orders, baseMonths: ["2025-11", "2024-11"], baseMonth: "2025-11" });
+  const near = (values: number[], expected: number[]) => values.forEach((v, i) => assert.ok(Math.abs(v - expected[i]!) < 1e-9, `${v} is not ${expected[i]}`));
+  const [a, fresh, none] = split.stores as [typeof split.stores[number], typeof split.stores[number], typeof split.stores[number]];
+  assert.deepEqual([split.shareMonths, a.sharesFrom], [["2025-11"], "own"]);
+  near(a.calls.periods, [50, 30, 20]); near(a.points.periods, [50, 70, 80]);
+  near([a.calls.plan, a.points.plan, a.calls.base!, a.points.base!], [100, 200, 100, 150]);
+  near([a.calls.planToDate!, a.calls.actual!, a.points.planToDate!, a.points.actual!], [10, 5, 10, 19]);
+  // 50% of 250 is more than the store plans for ten days: the shares of the store plan are used.
+  assert.equal(fresh.sharesFrom, "store"); near(fresh.calls.periods, [250 / 3, 250 / 3, 250 / 3]);
+  near([none.calls.plan, none.points.plan, none.points.actual!], [0, 300, 24]);
+  for (const s of split.stores) near(s.calls.days.map((d, i) => d.plan + s.points.days[i]!.plan), days.map((d) => d.plan));
 });
