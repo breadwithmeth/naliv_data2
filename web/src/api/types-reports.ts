@@ -422,6 +422,8 @@ export type SalesPlanDerived = {
   growth: number; windowSum: number; yearGrowth: number | null; monthShare: number; target: number; plan: number;
   stores: { key: string; name: string; isNew: boolean; base: number; window: number; share: number; yearGrowth: number | null; plan: number | null; planToDate: number | null; actual: number | null }[];
 };
+/** The call center or the stores without it; `periods` are the three ten-day plans. */
+export type SalesPlanSplitPart = { plan: number; periods: [number, number, number]; planToDate: number | null; actual: number | null; base: number | null; days: { plan: number; actual: number | null }[] };
 export type SalesPlanReport = {
   month: string; daysInMonth: number; baseMonths: string[];
   groupPeriod: { from: string; to: string };
@@ -434,10 +436,7 @@ export type SalesPlanReport = {
   newStoreCoefficient: { year: number; value: number } | null;
   lfl: SalesPlanLflYear[]; checks: SalesPlanChecksYear[] | null; checksPlan: SalesPlanDerived | null;
   callCenter: { through: string | null; years: SalesPlanLflYear[]; plan: SalesPlanDerived; aggregatorShare: number } | null;
-  hall: {
-    stores: { key: string; name: string; plan: number; callPlan: number; hallPlan: number; planToDate: number | null; actual: number | null; callActual: number | null }[];
-    days: { date: string; plan: number; actual: number | null }[];
-  } | null;
+  split: { shareMonths: string[]; dates: string[]; stores: { key: string; name: string; plan: number; calls: SalesPlanSplitPart; points: SalesPlanSplitPart; sharesFrom: "own" | "network" | "store" }[] } | null;
   purchasePeriod: { from: string; to: string };
   totalsByDay: { date: string; plan: number; actual: number | null }[];
   stores: SalesPlanStore[];

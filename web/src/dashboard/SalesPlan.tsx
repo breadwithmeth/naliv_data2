@@ -4,6 +4,7 @@ import { api } from "../api";
 import { DaysSheet, GroupsSheet, PurchaseSheet } from "./SalesPlanStoreSheets";
 import { PlanFactSheet } from "./SalesPlanFact";
 import { mergeManualPlans, readManualPlans, saveManualPlans, type ManualPlans } from "./manual-plans";
+import { PartSwitch, SplitDaysSheet, SplitPlanSheet, type SalesPart } from "./SalesPlanSplit";
 import { DerivedPlanSheet } from "./SalesPlanDerived";
 import { ChecksSheet, hundredths, SalesSheet } from "./SalesPlanYears";
 import type { SalesPlanReport } from "../api";
@@ -42,6 +43,7 @@ export function SalesPlan() {
   const [state, setState] = useState<LoadState<SalesPlanReport>>({ status: "idle" });
   const [details, setDetails] = useState<"idle" | "loading" | "error">("idle");
   const [tab, setTab] = useState<Tab>("plan");
+  const [salesPart, setSalesPart] = useState<SalesPart>("all");
   const [selected, setSelected] = useState<string | null>(null);
   const [download, setDownload] = useState<{ status: "idle" | "loading" | "error"; error?: string }>({ status: "idle" });
 
@@ -99,7 +101,9 @@ export function SalesPlan() {
 
   const report = state.data;
   const store = report?.stores.find((s) => s.key === selected) ?? null;
-  const perStore = tab === "days" || tab === "groups" || tab === "purchase";
+  // Before the orders are loaded from 1C there is nothing to split.
+  const split = report?.split?.stores.length ? report.split : null, part = split ? salesPart : "all";
+  const perStore = tab === "days" && part === "all" || tab === "groups" || tab === "purchase";
   const waiting = details === "error"
     ? <div className="empty-state" role="alert">Не удалось загрузить чеки, штуки и закуп. План рассчитан полностью.</div>
     : <p className="context-note" role="status">Считаем чеки, штуки и закуп…</p>;
@@ -119,14 +123,17 @@ export function SalesPlan() {
         <div className="sheet-tabs" role="tablist" aria-label="Листы">
           {tabs.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} className={tab === key ? "active" : ""} onClick={() => setTab(key)}>{label}</button>)}
         </div>
+        {split && (tab === "plan" || tab === "fact" || tab === "days") ? <PartSwitch value={part} onChange={setSalesPart} /> : null}
         {perStore ? <label className="plan-store">Магазин <select value={selected ?? ""} onChange={(event) => setSelected(event.target.value)}>{report.stores.map((s) => <option key={s.key} value={s.key}>{s.name}</option>)}</select></label> : null}
-        {tab === "plan" ? <PlanSheet report={report} selected={selected} draft={draft} overrides={overrides}
+        {split && part !== "all" && tab === "plan" ? <SplitPlanSheet report={report} split={split} part={part} /> : null}
+        {split && part !== "all" && tab === "days" ? <SplitDaysSheet report={report} split={split} part={part} /> : null}
+        {tab === "plan" && part === "all" ? <PlanSheet report={report} selected={selected} draft={draft} overrides={overrides}
           onOpen={(key) => { setSelected(key); setTab("days"); }} onDraft={(key, text) => setDraft((d) => ({ ...d, [key]: text }))}
           onApply={() => applyPlans(mergeManualPlans(overrides, draft))} onReset={() => applyPlans({})} /> : null}
-        {tab === "fact" ? <PlanFactSheet report={report} currentMonth={currentMonth()} onMonth={changeMonth} /> : null}
+        {tab === "fact" ? <PlanFactSheet report={report} part={part} currentMonth={currentMonth()} onMonth={changeMonth} /> : null}
         {tab === "sales" ? <>{report.lfl.some((y) => !y.units) ? waiting : null}<SalesSheet years={report.lfl} /></> : null}
         {tab === "checks" ? report.checks && report.checksPlan ? <><DerivedPlanSheet key={report.checksPlan.growth} report={report} plan={report.checksPlan} kind="checks" onGrowth={setChecksGrowth} /><ChecksSheet years={report.checks} /></> : waiting : null}
-        {store && tab === "days" ? <DaysSheet store={store} report={report} /> : null}
+        {store && tab === "days" && part === "all" ? <DaysSheet store={store} report={report} /> : null}
         {store && tab === "groups" ? <GroupsSheet key={store.key} store={store} report={report} /> : null}
         {store && tab === "purchase" ? store.purchase && store.purchaseYear ? <PurchaseSheet key={store.key} store={store} month={report.month} period={report.purchasePeriod} mode={purchaseMode} onMode={setPurchaseMode} /> : waiting : null}
         {tab === "calls" ? report.callCenter ? <>
